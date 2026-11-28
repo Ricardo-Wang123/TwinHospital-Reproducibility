@@ -10,6 +10,8 @@ from decimal import Decimal, InvalidOperation
 from .regimen import normalize_frequency
 
 VERSION = 'native_order_encoding_preflight_v2'
+# OpenHIS RequestStatus.java lists these as signed medication states.
+VALID_SIGNED_REQUEST_STATES = frozenset({'ACTIVE', 'VERIFIED', 'COMPLETED'})
 
 
 class OrderEncodingError(ValueError):

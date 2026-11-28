@@ -13,7 +13,8 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 import requests
 from .chart import HistoryChart
-from .order_encoding import encode_items, preflight as preflight_encoding, OrderEncodingError
+from .order_encoding import (OrderEncodingError, VALID_SIGNED_REQUEST_STATES, encode_items,
+                             preflight as preflight_encoding)
 
 class NativeError(RuntimeError): pass
 class NativeBlocked(NativeError): pass
@@ -111,10 +112,7 @@ ROLE_SETTINGS={
  'cashier':('songzixi','322663815429754880','8200000000000000209'),
  'pharmacist':('zhengzhihe','8100000000000000018','8200000000000000210'),
 }
-VALID_SIGNED_REQUEST_STATES=frozenset({'ACTIVE','VERIFIED','COMPLETED'})
 SIGNED_REQUEST_POLICY_VERSION='native-signed-request-state-2'
-# Source: OpenHIS RequestStatus.java. HOLD/CANCELLED/STOPPED are explicitly
-# distinct from an active/verified/completed signed request. No non-DRAFT shortcut.
 
 class NativeOpenHISPort:
     backend_name='openhis_whale_native'

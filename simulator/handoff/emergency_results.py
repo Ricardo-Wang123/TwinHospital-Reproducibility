@@ -12,8 +12,8 @@ from sandbox.experiments.linked.contracts import digest, runtime_case
 from sandbox.experiments.linked.ed_order_actions import INDICATION_POLICY, indication_scope
 from sandbox.experiments.linked.ed_treatment_review import PROTOCOL as PRIMARY_DECISION_PROTOCOL
 from sandbox.experiments.linked.emergency import DESIGN, observed_clinical_stages, verified_closure
-from sandbox.experiments.linked import scenario_design
-from sandbox.experiments.linked.linked_acceptance import BASELINE_LABEL, attempt_label
+from sandbox.experiments.linked import assignment_repeat, scenario_design
+from sandbox.experiments.linked.linked_acceptance import BASELINE_LABEL, attempt_label, linked_profiles
 from sandbox.experiments.linked.contracts import linked_config_id
 from sandbox.experiments.linked.workflow_events import trace_counts
 from . import ed_metrics, order_actions
@@ -515,7 +515,24 @@ def write_report(batch, case_rows, reference_path, output):
     if len({c['case_id'] for c in frozen}) != len(frozen) or any(
             c['case_id'] not in cases or c['group'] != cases[c['case_id']]['group'] for c in frozen):
         raise ValueError('Frozen case list and supplied manifest differ')
-    expected = {(c['case_id'], p['config_id']): (c['group'], p['config_id']) for c in frozen for p in profiles.values()}
+    # 重跑只按冻结计划选中的病例和条件计数，未生成轨迹的计划项也保留。
+    if design.get('version') == assignment_repeat.VERSION:
+        available, _ = linked_profiles(spec['models']['tool_models'], factorial=True, scenario_design=DESIGN)
+        validated = assignment_repeat.freeze(design, design['assignment_plan'], frozen, available,
+                                             plan_sha256=design['assignment_plan_sha256'])
+        rows = validated['assignment_plan']['assignments']
+        selected_labels = {row['profile'] for row in rows}
+        for label in selected_labels:
+            conditions = available[label]
+            profile = profiles.get(label, {})
+            if (profile.get('config_id') != linked_config_id(conditions)
+                    or profile.get('conditions') != {task: value.to_dict() for task, value in conditions.items()}):
+                raise ValueError('Frozen plan differs from the archived clinical conditions')
+        profiles = {label: profile for label, profile in profiles.items() if label in selected_labels}
+        expected = {(row['case_id'], row['config_id']): (row['group'], row['config_id']) for row in rows}
+    else:
+        expected = {(c['case_id'], p['config_id']): (c['group'], p['config_id'])
+                    for c in frozen for p in profiles.values()}
     planned = len(expected)
     if not planned or design.get('planned_unique_encounters', planned) != planned:
         raise ValueError('Frozen assignment denominator differs')

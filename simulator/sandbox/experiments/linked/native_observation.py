@@ -24,6 +24,7 @@ TABLES=('adm_patient','adm_patient_identifier','adm_encounter','adm_encounter_di
 WRITES=frozenset(('/patient/createPatient','/outpatientRegistration/preRegisterSettlement','/outpatientRegistration/payRegisterFee',
  '/doctorStationEncounterManage/startOutpatientReception','/doctorStationDiagnosis/saveDoctorDiagnosis',
  '/doctorStationAdvice/saveDoctorStationAdviceDraftBatch','/doctorStationAdvice/signDoctorStationAdviceBatch',
+ '/doctorStationAdvice/withdrawDoctorStationAdviceBatch',
  '/document/create','/document/save','/document/submit','/document/changeLockState',
  '/outpatientCharge/preSettleOutpatientCharges','/outpatientCharge/confirmOutpatientChargeSettlement',
  # Printing may update billing metadata; conservatively observe as a potential write.

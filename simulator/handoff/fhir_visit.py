@@ -3,18 +3,54 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from html import escape
 import json
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
+from sandbox.experiments.linked.contracts import digest
+from sandbox.experiments.linked.order_encoding import OrderEncodingError, VALID_SIGNED_REQUEST_STATES, encode_items
+
 from .mimic_fhir import write_private
 
 
 BASE = "https://twinhospital.invalid"
+DEFAULT_CATALOG = Path(__file__).resolve().parents[1] / "deploy/openhis-experiment/catalog_mapping.json"
 
 
-def signed_document(run, receipts, formulary):
+def verify_medication_lines(items, native_ids, rows, doctor_id, catalog_mapping):
+    if not items:
+        return
+    if catalog_mapping is None:
+        catalog_mapping = json.loads(DEFAULT_CATALOG.read_bytes())
+    try:
+        encoded = encode_items(items, catalog_mapping)["medications"]
+    except OrderEncodingError as exc:
+        raise ValueError(f"Cannot verify the signed prescription against the native catalogue: {exc}") from exc
+
+    # 签署回执里的行号顺序对应处方顺序，查询返回的行可以乱序。
+    for index, (native_id, medication) in enumerate(zip(native_ids, encoded, strict=True), 1):
+        row = rows[native_id]
+        fields = {"productDefinitionId": medication["medicationDefinitionId"],
+                  **{key: medication[key] for key in ("unitCode", "doseUnitCode", "methodCode", "rateCode")}}
+        mismatches = [key for key, value in fields.items() if str(row.get(key)) != str(value)]
+        if row.get("statusEnum") not in VALID_SIGNED_REQUEST_STATES:
+            mismatches.append("statusEnum")
+        if row.get("signedById") and str(row["signedById"]) != str(doctor_id):
+            mismatches.append("signedById")
+        for key in ("dose", "quantity"):
+            try:
+                equal = Decimal(str(row.get(key))) == Decimal(str(medication[key]))
+            except InvalidOperation:
+                equal = False
+            if not equal:
+                mismatches.append(key)
+        if mismatches:
+            raise ValueError(f"Signed prescription line {index} differs from the native readback ({', '.join(mismatches)})")
+
+
+def signed_document(run, receipts, formulary, *, catalog_mapping=None):
     verified = {}
     for row in receipts:
         result = row["result"]
@@ -39,13 +75,16 @@ def signed_document(run, receipts, formulary):
               if span.get("type") == "text"]
     if note["content"] not in bodies:
         raise ValueError("The attested text differs from the stored clinical document")
+    native_ids = list(map(str, order["native_ids"]))
+    rows_by_id = {str(row["requestId"]): row for row in native_orders}
     if (order["status"] != "signed" or business["status"] != "signed" or not business["readback_verified"]
             or business["logical_order_id"] != order["order_id"] or business["items"] != rx
-            or {str(i["requestId"]) for i in native_orders} != set(map(str, order["native_ids"]))
+            or len(native_ids) != len(rx) or len(rows_by_id) != len(native_orders) or rows_by_id.keys() != set(native_ids)
             or len(native_orders) != len(rx) or any(str(i["encounterId"]) != str(saved["encounterId"])
             or str(i["patientId"]) != str(saved["patientId"])
             or str(i.get("authoredById")) != str(consultation["doctor_id"]) for i in native_orders)):
         raise ValueError("The final prescription lacks a matching signed order readback")
+    verify_medication_lines(rx, native_ids, rows_by_id, consultation["doctor_id"], catalog_mapping)
     def uid(label):
         return str(uuid5(NAMESPACE_URL, f"{BASE}/{run['run_id']}/{label}"))
     def entry(resource):
@@ -139,16 +178,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("run", "receipts", "case", "output"):
         parser.add_argument("--"+field, required=True, type=Path)
+    parser.add_argument("--catalog", type=Path, help="Exact native medication mapping used for the run. "
+                        "Defaults to the bundle's catalog.json for shared formularies or the built-in mapping.")
     args = parser.parse_args()
     run = json.loads(args.run.read_bytes())
     case = json.loads(args.case.read_bytes())
     if case["case_id"] != run["case_id"]:
         raise ValueError("The run and case must match")
-    with args.receipts.open() as f:
-        from sandbox.experiments.linked.formulary_search import directory_for_case
-        directory = directory_for_case(case, args.case)
-        formulary = directory.products.values() if directory else case["formulary"]
-        doc = signed_document(run, (json.loads(line) for line in f if line.strip()), formulary)
+    from sandbox.experiments.linked.formulary_search import directory_for_case
+    directory = directory_for_case(case, args.case)
+    formulary = directory.products.values() if directory else case["formulary"]
+    catalog_path = args.catalog
+    if catalog_path is None and directory and run["artifacts"]["final_prescription"]["items"]:
+        catalog_path = args.case.resolve().parent.parent / "catalog.json"
+    catalog_mapping = json.loads(catalog_path.read_bytes()) if catalog_path is not None else None
+    if directory and catalog_mapping is not None and digest(catalog_mapping) != directory.mapping_hash:
+        raise ValueError("The native medication catalogue differs from the frozen formulary")
+    with args.receipts.open(encoding="utf-8") as f:
+        doc = signed_document(run, (json.loads(line) for line in f if line.strip()), formulary,
+                              catalog_mapping=catalog_mapping)
     write_private(args.output, doc)
 
 
