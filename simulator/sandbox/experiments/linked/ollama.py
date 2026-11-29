@@ -334,6 +334,19 @@ def response_format(messages):
     observation = json.loads(user)
     action = observation.get('action')
     correction = observation.get('schema_correction', {})
+    if action == 'review_medication_names':
+        return closed_object({'action': {'enum': [action]}, 'decision': {'enum': ['approve', 'return']},
+                              'reason': {'type': 'string', 'minLength': 1}})
+    if action in {'propose_medication_names', 'sign_medication_names'}:
+        choices = [formulary_lookup_format()]
+        if action == 'sign_medication_names':
+            choices.extend([history_query_format(observation),
+                            closed_object({'action': {'enum': ['ask']}, 'question': {'type': 'string'}})])
+        if available := observation['available_medication_names']:
+            choices.append(closed_object({'action': {'enum': [action]},
+                'medication_names': {'type': 'array', 'minItems': 1, 'items': {'enum': available}},
+                'reason': {'type': 'string', 'minLength': 1}}))
+        return {'oneOf': choices} if len(choices) > 1 else choices[0]
     if completion := observation.get('complete_native_instructions'):
         text = {'type': 'string', 'minLength': 1, 'maxLength': 400}
         instructions = closed_object(dict.fromkeys(completion['lines'], text))

@@ -44,6 +44,9 @@ ROLE_ACTIONS = {
     "pharmacist": ("review_prescription", "reconcile_medications"), "rx_ai": ("draft_prescription", "advise_prescription"),
     "scribe": ("document",),
 }
+ROLE_ACTIONS['doctor'] += ('propose_medication_names', 'sign_medication_names')
+ROLE_ACTIONS['rx_ai'] += ('propose_medication_names',)
+ROLE_ACTIONS['pharmacist'] += ('review_medication_names',)
 CONTRACTS = {
     "request_ed_source_inventory": {"response_actions": ["request_available_sources"], "required_response":
         "Ask which clinical records are available at this point. Return {action:'request_available_sources'}. "
@@ -121,6 +124,32 @@ CONTRACTS = {
     "document": {"response_actions": ["draft"], "required_response": "{action:'draft',content:{text:string,source_sequences:[integer]}}; return the actual note text. Use four headings in the encounter language: Subjective (reason for visit and reported history), Objective (observations and available results), Assessment, and Plan (including medication decisions and follow-up). Mark missing evidence as undocumented and keep planned actions distinct from completed ones."},
     "finalize_note": {"allowed_decisions": ["accept", "revise", "reject"], "required_response": "{decision:'accept'|'reject',reason:string} OR {decision:'revise',reason:string,content:{text:string,source_sequences:[integer]},finalized:boolean}. Review the CURRENT note against the actual encounter sources. Retain the Subjective, Objective, Assessment and Plan headings when revising the note. Accept authorizes signing the current text. Revise returns the full corrected text; finalized=true explicitly authorizes signing that corrected version after its saved content is read back. Use finalized=false when further clinical work is needed. Explain your judgment; manual JSON quotations of source records are not required. Preserve unknowns and do not invent findings or completed actions."},
 }
+
+
+CONTRACTS.update({
+    'propose_medication_names': {
+        'response_actions': ['propose_medication_names'],
+        'required_response': 'Return {action:"propose_medication_names",medication_names:[string],reason:string}. '
+        'Search for the drugs you are considering. Copy the exact catalogue name for each drug, including '
+        'capitalization. Review the physician selection when one is supplied. Use names only for the entries.',
+    },
+    'sign_medication_names': {
+        'response_actions': ['sign_medication_names', 'ask', 'read_history'],
+        'required_response': 'Return {action:"sign_medication_names",medication_names:[string],reason:string} '
+        'to sign a nonempty list. Copy each exact catalogue name once, including capitalization. Use only names '
+        'for the entries. Consider any advice and address any pharmacy return. You may ask the patient with '
+        '{action:"ask",question:string}, or read a specific chart record with '
+        '{action:"read_history",section:string,term:string,offset:integer,limit:integer}.',
+    },
+    'review_medication_names': {
+        'response_actions': ['review_medication_names'],
+        'allowed_decisions': ['approve', 'return'],
+        'required_response': 'Return {action:"review_medication_names",decision:"approve"|"return",reason:string}. '
+        'Review the actual signed names against the available medication history, allergies and primary problem. '
+        'Return only for a specific concern the prescribing physician needs to address. Include monitoring advice '
+        'in your reason when approval is appropriate.',
+    },
+})
 
 
 def contract_for(role, action):

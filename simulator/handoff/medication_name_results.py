@@ -1,0 +1,122 @@
+"""Compare the same signed lists with a MIMIC or clinician reference."""
+
+from collections import Counter
+from hashlib import sha256
+import json
+from pathlib import Path
+
+from sandbox.experiments.linked.contracts import WorkflowFailure
+from sandbox.experiments.linked.emergency import receipt, verified_closure
+from sandbox.experiments.linked.formulary_search import directory_for_case
+from sandbox.experiments.linked.scenario_design import execution_checks
+
+from .emergency_results import recorded_runs
+
+
+def exact_names(values):
+    if not isinstance(values, list) or any(not isinstance(name, str) or not name.strip() for name in values):
+        raise ValueError('Medication names must be an array of literal catalogue names.')
+    return set(values)
+
+
+def reference_names(reference):
+    if 'medication_names' in reference:
+        return exact_names(reference['medication_names'])
+    names = set().union(*(exact_names(order['drug']) for medication in reference['medication_evidence'].values()
+                          for order in medication['ed_orders']))
+    if not names:
+        raise ValueError('This MIMIC encounter has no documented primary-order names.')
+    return names
+
+
+def compare_names(signed, reference, directory):
+    observed = exact_names(signed)
+    if not observed or len(observed) != len(signed) or not observed <= directory:
+        raise ValueError('The approved list contains an invalid catalogue name or duplicate.')
+    expected = reference_names(reference)
+    unavailable = expected - directory
+    if unavailable and 'medication_names' in reference:
+        raise ValueError(f'Clinician reference includes names outside the catalogue: {sorted(unavailable)!r}')
+    return {'matched': sorted(expected & observed), 'missing_selectable': sorted((expected & directory) - observed),
+            'additional': sorted(observed - expected), 'unavailable_reference_names': sorted(unavailable),
+            'exact_match': None if unavailable else expected == observed}
+
+
+def write_medication_name_report(batch, case_rows, reference_path, output):
+    batch, output = Path(batch), Path(output)
+    spec = json.loads((batch / 'specification.json').read_bytes())
+    if spec.get('medication_names_only') is not True:
+        raise ValueError('Expected a medication-name comparison batch.')
+    cases = {case['case_id']: case for case in case_rows}
+    profiles = {profile['config_id']: profile for profile in spec['linked_acceptance']['profiles']}
+    frozen = {case['case_id']: case for case in spec['cases']}
+    expected = {(cid, config): {'case_id': cid, 'group': case['group'], 'config_id': config, 'status': 'not_run'}
+                for cid, case in frozen.items() for config in profiles}
+    if len(expected) != spec['linked_acceptance']['planned_unique_encounters'] or set(frozen) != set(cases):
+        raise ValueError('Frozen case or assignment set disagrees with the comparison.')
+    first = Path(next(iter(cases.values()))['path'])
+    directory = directory_for_case(json.loads(first.read_bytes()), first)
+    if directory is None:
+        raise ValueError('The comparison needs its frozen formulary.')
+    directory.require_mimic_products()
+    reference_bytes = Path(reference_path).read_bytes() if reference_path else None
+    gold = json.loads(reference_bytes) if reference_bytes is not None else None
+    if gold is not None:
+        if not set(frozen) <= gold.keys():
+            raise ValueError('The reference does not cover all frozen cases.')
+        for cid in frozen:
+            if 'medication_names' in gold[cid] and reference_names(gold[cid]) - directory.orderable_names:
+                raise ValueError(f'{cid}: clinician reference names must appear verbatim in the frozen catalogue.')
+    summary = json.loads((batch / 'batch_summary.json').read_bytes())
+    for case in summary['cases']:
+        for profile_label, attempt in case.get('attempts', {}).items():
+            row = expected.get((case['case_id'], attempt.get('config_id')))
+            if row is not None:
+                row.update(status=attempt['status'], attempt=profile_label)
+    for case, run, _, record in recorded_runs(batch, case_rows):
+        row = expected[case['case_id'], run['config_id']]
+        row.update(status=run['status'], error_type=run.get('error_type'), failure_reason=run.get('failure_reason'),
+                   workflow_events=run.get('workflow_event_summary', {}))
+        if run['status'] != 'completed':
+            continue
+        try:
+            proof = verified_closure(run)
+            checks = execution_checks(run, profiles[run['config_id']], spec['models'])
+            if (record.get('invalidated') or run.get('medication_names_only') is not True
+                    or run['medication_name_directory'] != directory.descriptor or not all(checks.values())
+                    or run['artifacts'].get('ed_closure') != proof):
+                raise ValueError('Closure or workflow check differs from the frozen run.')
+            if not set(proof['medication_names']) <= directory.orderable_names:
+                raise ValueError('The approved list contains a name outside the frozen catalogue.')
+            if gold is not None:
+                comparison = compare_names(proof['medication_names'], gold[case['case_id']], directory.orderable_names)
+            else:
+                comparison = None
+        except (WorkflowFailure, KeyError, TypeError, ValueError) as error:
+            row.update(status='verification_failed', failure_reason=str(error))
+            continue
+        versions = run['artifacts']['medication_name_versions']
+        row.update(medication_names=proof['medication_names'], locked_note_id=proof['document_id'],
+                   pharmacy_returns=sum(v['review']['decision'] == 'return' for v in versions),
+                   comparison=comparison)
+        billing = receipt(run, 'order.save', 'order_id', proof['order_id'])['data'].get('billing_quantity')
+        if billing is not None:
+            row['billing_quantity'] = billing
+    rows = list(expected.values())
+    statuses = dict(Counter(row['status'] for row in rows))
+    comparisons = [row['comparison'] for row in rows if row.get('comparison') is not None]
+    frozen_reference = sha256(reference_bytes).hexdigest() if reference_bytes is not None else None
+    report = {'planned': len(rows), 'assignment_statuses': statuses,
+              'medication_name_list_and_note_completed': statuses.get('completed', 0),
+              'reference_sha256': frozen_reference, 'catalogue': directory.descriptor,
+              'scored': len(comparisons),
+              'fully_selectable_references': sum(c['exact_match'] is not None for c in comparisons),
+              'exact_name_list_matches': sum(c['exact_match'] is True for c in comparisons),
+              **{key: sum(len(c[key]) for c in comparisons)
+                 for key in ('matched', 'missing_selectable', 'additional', 'unavailable_reference_names')}}
+    directory_path = output / (f'medication_names_{frozen_reference}' if frozen_reference else 'medication_names_workflow')
+    directory_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for file, payload in (('summary.json', report), ('assignments.private.json', rows)):
+        (directory_path / file).write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    print(json.dumps(report, ensure_ascii=False))
+    return report

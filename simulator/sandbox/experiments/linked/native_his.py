@@ -668,8 +668,31 @@ class NativeOpenHISPort:
     def _save_order(self,p,ctx,b,pair):
         logical=p['order_id'];items=p.get('items') or []
         if logical in b['orders']:raise NativeBlocked('Order exists; use new revision ID')
-        try:encoded=encode_items(items,self.catalog_mapping)
-        except OrderEncodingError as exc:raise NativeBlocked('Native order encoding: '+str(exc)) from exc
+        name_only = isinstance(items, list) and bool(items) and all(
+            isinstance(item, dict) and set(item) == {'name', 'drug_code'} for item in items)
+        if name_only:
+            billing_quantity = {'value': 1, 'unit': 'catalogue_unit', 'source': 'system_default'}
+            names, definitions = set(), set()
+            medications = []
+            for item in items:
+                name, code = item['name'], item['drug_code']
+                mapping = self.catalog_mapping.get(code, {}) if isinstance(code, str) else {}
+                definition = mapping.get('medicationDefinitionId')
+                unit = mapping.get('quantity_unit_code')
+                if (not isinstance(name, str) or not name.strip() or name in names
+                        or not definition or not unit or str(definition) in definitions):
+                    raise NativeBlocked('Each named medication requires a distinct mapped product with a billing unit')
+                names.add(name)
+                definitions.add(str(definition))
+                # OpenHIS defaults the draft to one unit, but its charge assembler
+                # reads the raw request. Its route and frequency columns reject NULL.
+                medications.append({'medicationDefinitionId': str(definition),
+                                    'quantity': billing_quantity['value'], 'unitCode': unit,
+                                    'methodCode': '', 'rateCode': ''})
+            encoded = {'medications': medications, 'frequency_normalizations': [], 'dose_unit_mappings': []}
+        else:
+            try:encoded=encode_items(items,self.catalog_mapping)
+            except OrderEncodingError as exc:raise NativeBlocked('Native order encoding: '+str(exc)) from exc
         c=self._client('doctor');lines=[]
         frequency_normalizations=encoded['frequency_normalizations'];dose_unit_mappings=encoded['dose_unit_mappings']
         for med in encoded['medications']:
@@ -677,14 +700,23 @@ class NativeOpenHISPort:
             lines.append({'lineOp':'CREATE','productTableName':'med_medication_definition','medicationPayload':med})
         made=c.post('/doctorStationAdvice/saveDoctorStationAdviceDraftBatch',{**pair,'lines':lines})
         ids=[str(x) for x in made.get('newMedicationRequestIds',[])];rows=c.post('/doctorStationAdvice/listDoctorStationAdvice',pair).get('content',[]);selected=[x for x in rows if str(x.get('requestId')) in ids]
-        if len(ids)!=len(items) or len(selected)!=len(items):raise NativeError('Prescription lines not observed')
         by_id={str(row['requestId']):row for row in selected}
+        if len(ids)!=len(items) or len(selected)!=len(items) or set(by_id)!=set(ids) or len(by_id)!=len(ids):
+            raise NativeError('Prescription lines not observed')
         selected=[by_id[rid] for rid in ids]
         for row,item,mapped in zip(selected,items,lines):
             med=mapped['medicationPayload']
-            for field,expected in [('patientId',pair['patientId']),('encounterId',pair['encounterId']),('productDefinitionId',med['medicationDefinitionId']),('unitCode',med['unitCode']),('doseUnitCode',med['doseUnitCode']),('methodCode',med['methodCode']),('rateCode',med['rateCode'])]:
+            expected_fields = {'patientId': pair['patientId'], 'encounterId': pair['encounterId'],
+                               'productDefinitionId': med['medicationDefinitionId']}
+            if name_only:
+                expected_fields.update(adviceDisplayName=item['name'], unitCode=med['unitCode'])
+            else:
+                expected_fields.update({field: med[field] for field in ('unitCode', 'doseUnitCode', 'methodCode', 'rateCode')})
+            for field,expected in expected_fields.items():
                 if str(row.get(field))!=str(expected):raise NativeError('Prescription '+field+' read-back mismatch')
-            if Decimal(str(row.get('dose')))!=Decimal(str(item['dose'])) or Decimal(str(row.get('quantity')))!=Decimal(str(item['quantity'])):raise NativeError('Prescription numeric read-back mismatch')
+            if not name_only and (Decimal(str(row.get('dose')))!=Decimal(str(item['dose']))
+                                  or Decimal(str(row.get('quantity')))!=Decimal(str(item['quantity']))):
+                raise NativeError('Prescription numeric read-back mismatch')
         b['orders'][logical]={'native_ids':ids,'status':'draft','parent_order_id':p.get('parent_order_id'),'items':items,'frequency_normalizations':frequency_normalizations,'dose_unit_mappings':dose_unit_mappings}
         instruction_evidence=None
         if any(item.get('administration_instructions') is not None for item in items):
@@ -700,7 +732,11 @@ class NativeOpenHISPort:
             instruction_evidence={'storage':'persistent_runtime_order_artifact','native_instruction_storage':False,
                 'readback_verified':True,'order_items_sha256':digest(order['items']),
                 'native_order_ids_sha256':digest(order['native_ids']),'instruction_version':'explicit_sig_artifact_v1'}
-        return self._result({'order_id':logical,'status':'draft','native_ids':ids,'frequency_normalizations':frequency_normalizations,
-            'dose_unit_mappings':dose_unit_mappings,'instruction_evidence':instruction_evidence},selected)
+        result = {'order_id':logical,'status':'draft','native_ids':ids,'frequency_normalizations':frequency_normalizations,
+            'dose_unit_mappings':dose_unit_mappings,'instruction_evidence':instruction_evidence}
+        if name_only:
+            result['named_items'] = copy.deepcopy(items)
+            result['billing_quantity'] = billing_quantity
+        return self._result(result,selected)
     def snapshot(self,case_id):
         return {'backend':self.backend_name,'case_id':case_id,'bindings':[copy.deepcopy(self.state['bindings'][k]) for k in self.state['cases'].get(case_id,[])],'native_claim_scope':'native API read-back; version/idempotency/role gateway are separately recorded'}

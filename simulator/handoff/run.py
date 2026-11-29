@@ -84,6 +84,8 @@ class RunConfig:
                    '--his-credentials', self.credentials, '--his-url', self.his_url,
                    '--workers', str(self.fields.get('workers', 1)), '--close-prescription-loop']
         command += ['--scenario-design', self.scenario_design, '--his-interface', self.his_interface]
+        if self.fields.get('medication_names_only'):
+            command += ['--medication-names-only']
         if self.fields.get('historical_examples'):
             command += ['--historical-examples', self.path('historical_examples'),
                         '--history-library-sha256', self.fields['history_library_sha256']]
@@ -301,11 +303,16 @@ def status(config):
         return
     report = read(path)
     rows = [r for case in report['cases'] for r in case.get('attempts', {}).values()]
+    endpoint = 'signed_ed_record_orders_and_disposition' if config.scenario_design == 'emergency-v1' else 'verified_payment'
+    if config.fields.get('medication_names_only'):
+        from sandbox.experiments.linked.medication_names import ENDPOINT
+
+        endpoint = ENDPOINT
     print(json.dumps({'batch': config.name, 'assignment_statuses': dict(Counter(row['status'] for row in rows)),
                       'runtime_native_complete': sum(row.get('native_complete') is True for row in rows),
                       'stopped_provider': report.get('stopped_provider'),
                       'native_observation_status': (report.get('native_observation') or {}).get('status'),
-                      'endpoint': ('signed_ed_record_orders_and_disposition' if config.scenario_design == 'emergency-v1' else 'verified_payment'),}, ensure_ascii=False))
+                      'endpoint': endpoint}, ensure_ascii=False))
 
 
 def main():
@@ -339,6 +346,11 @@ def main():
             from .emergency_results import verify_live
             verify_live(cfg)
         manifest = read(cfg.path('manifest'))
+        if cfg.fields.get('medication_names_only'):
+            from .medication_name_results import write_medication_name_report
+
+            return write_medication_name_report(cfg.batch, manifest['cases'], getattr(args, 'reference', None),
+                getattr(args, 'output', None) or cfg.base / 'ed_results')
         return write_report(cfg.batch, manifest['cases'], getattr(args, 'reference', None),
                             getattr(args, 'output', None) or cfg.base / 'ed_results')
     if args.action == 'audit':

@@ -251,6 +251,10 @@ def configure(args):
         fields['development_manifest'] = str(args.development_manifest.resolve())
     if args.quick:
         fields['quick'] = True
+    if getattr(args, 'medication_names_only', False):
+        if args.mode != 'comparison' or scenario_design != 'emergency-v1':
+            raise ValueError('--medication-names-only requires an ED comparison bundle.')
+        fields['medication_names_only'] = True
     if HISTORY_FILENAME in receipt['files']:
         fields['historical_examples'] = str(bundle / HISTORY_FILENAME)
         fields['history_library_sha256'] = receipt['files'][HISTORY_FILENAME]
@@ -324,6 +328,8 @@ def main():
     setup.add_argument('--assignment-plan', type=Path,
                        help='Repeat the exact case/configuration pairs of a prior audited assignment plan.')
     setup.add_argument('--quick', action='store_true', help='Run three predefined whole-visit configurations.')
+    setup.add_argument('--medication-names-only', action='store_true',
+                       help='Sign exact catalogue names for the ED medication-list pilot.')
     setup.add_argument('--provider', type=Path, default=ROOT / 'config/provider.example.json')
     setup.add_argument('--data-policy', type=Path)
     setup.add_argument('--his-interface', choices=('native', 'fhir-r4', 'wst-846'), default='fhir-r4')

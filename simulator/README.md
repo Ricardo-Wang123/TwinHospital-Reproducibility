@@ -122,6 +122,18 @@ Enter the API key at the hidden prompt. A loopback endpoint without authenticati
 
 ### Pilot and baseline visits
 
+For an ED medication-name pilot, add `--medication-names-only` to the comparison configuration. The
+physician and prescribing AI see exact catalogue names. The physician signs a nonempty name list,
+and the pharmacist reviews it. The adapter resolves each approved name to the first exact match in the
+frozen catalogue. OpenHIS receives the product identifier and one catalogue unit for its internal
+simulated billing. The readback records this quantity as a system default and scoring excludes it.
+The physician supplies only the drug name. Dose, route and frequency are left blank.
+Completion requires readback of the issued prescription and the locked note.
+Report these runs with the MIMIC reference file to compare the recorded primary-order names. Supply a
+clinician reference with a `medication_names` array for each case ID to score the same signed lists again.
+Capitalization is preserved in validation and scoring. Names absent from the selectable catalogue are
+reported as reference coverage gaps.
+
 Adding `--quick` to `handoff.inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. Set `--workers` at configuration time to select parallelism. [Workflow definitions](../study/README.md)
 
 To run one baseline visit per case, choose `--mode linked` with its own batch name and output directory. Use `provision`, `set-key`, `run --execute`, `status` and `audit --observe-native`. The batch directory includes `batch_summary.json` and an index to each encounter's `run.json`.

@@ -309,12 +309,23 @@ def post_signature_prescribing_path(run, condition, calls):
 
 def execution_checks(run, profile, models):
     from .actors import TOOL_ROLES
+    from .medication_names import verified_medication_names
     from .response_contracts import ROLE_ACTIONS
+    from .contracts import WorkflowFailure
 
     selected = profile['conditions']
     calls = completed_calls(run)
     events = run.get('events', [])
     artifacts = run.get('artifacts', {})
+    name_list = run.get('medication_names_only', False)
+    signed_names_verified = False
+    if name_list:
+        try:
+            verified_medication_names(run, str(run['patient_id']), str(run['encounter_id']))
+        except (WorkflowFailure, KeyError, TypeError, ValueError):
+            pass
+        else:
+            signed_names_verified = True
 
     def actions(role, action):
         return [c for c in calls if c.get('role') == role
@@ -388,7 +399,23 @@ def execution_checks(run, profile, models):
     rx_ok = rx_ok and (not ai_calls if ai_action is None else bool(actions('rx_ai', ai_action))
         and all(c['observation']['action'] == ai_action and c.get('model_family') == rx['model_family']
                 for c in ai_calls))
-    if run.get('ed_pharmacy_review'):
+    if name_list:
+        plans = actions('doctor', 'propose_medication_names')
+        suggestions = actions('rx_ai', 'propose_medication_names')
+        signatures = actions('doctor', 'sign_medication_names')
+        proposals = [c for c in plans + suggestions if c['response'].get('action') == 'propose_medication_names']
+        signed = [c for c in signatures if c['response'].get('action') == 'sign_medication_names']
+        roles = {'physician_prescribing': [], 'ai_first_prescribing': ['rx_ai'],
+                 'physician_first_prescribing': ['doctor', 'rx_ai']}[rx['workflow']]
+        route = sorted(proposals, key=lambda call: call['sequence'])
+        rx_ok = (signed_names_verified and bool(signed) and [c['role'] for c in route] == roles
+                 and all(c['sequence'] < signed[0]['sequence'] for c in route))
+        if len(route) == 2:
+            rx_ok = rx_ok and (route[1]['observation'].get('physician_initial_medication_names')
+                               == route[0]['response']['medication_names'])
+        if route and route[-1]['role'] == 'rx_ai' and signed:
+            rx_ok = rx_ok and signed[0]['observation'].get('medication_name_advice') == route[-1]['response']
+    elif run.get('ed_pharmacy_review'):
         product_route = not ai_calls if ai_action is None else bool(actions('rx_ai', ai_action)) and all(
             c['observation']['action'] == ai_action and c.get('model_family') == rx['model_family'] for c in ai_calls)
         rx_ok = product_route and post_signature_prescribing_path(run, rx, calls)
@@ -445,16 +472,20 @@ def execution_checks(run, profile, models):
                 content['ed_allergy_history'] = final['observation']['content']['ed_allergy_history']
             if 'ed_allergy_review' in artifacts:
                 content['ed_allergy_review'] = artifacts['ed_allergy_review']['final']
+            if name_list:
+                content['approved_medication_names'] = artifacts['approved_medication_names']
             edits = content == signed_note.get('content')
         endpoint_sequence = (next((e['sequence'] for e in events if e['event'] == 'ed_encounter_closed'), -1)
                              if run.get('scenario_design') == EMERGENCY else operations.get('payment.commit', -1))
+        prescription_completed = operations.get('order.attest', 0)
         doc_ok = (signed_note.get('status') == 'locked' and (accepts or edits) and
-                  0 < operations.get('order.attest', 0) < call_positions.get(starts[0]['sequence'], -1) and
+                  0 < prescription_completed < call_positions.get(starts[0]['sequence'], -1) and
                   writer['sequence'] < final['sequence'] and 0 < call_positions.get(final['sequence'], 0)
                   < operations.get('note.attest', -1) < endpoint_sequence)
     return {
         'runtime_reported_complete': run.get('status') == 'completed' and run.get('workflow_complete') is True
-            and run.get('native_complete') is True and run.get('evaluation_unit') == 'complete_encounter',
+            and run.get('native_complete') is True
+            and run.get('evaluation_unit') == 'complete_encounter',
         'exact_profile_identity': run.get('config_id') == profile['config_id'] and run.get('conditions') == selected,
         'model_routes': bool(calls) and all(
             c.get('role') in ROLE_ACTIONS and (c['role'] in TOOL_ROLES) == bool(c.get('model_family'))
@@ -463,7 +494,7 @@ def execution_checks(run, profile, models):
         'preconsult_condition_observed': pre_ok and all(c.get('role') in {'patient', 'doctor', 'preconsult_ai'} for c in calls
                                             if c.get('phase', '').startswith('preconsult')),
         'prescription_condition_observed': rx_ok,
-        'signed_medication_decision_consistent': signed_decision_consistency(run),
+        'signed_medication_decision_consistent': signed_names_verified if name_list else signed_decision_consistency(run),
         'documentation_condition_observed': doc_ok and not any(
             e.get('event') == 'realtime_note_available_during_consultation' for e in events),
     }
@@ -678,6 +709,18 @@ def measurements(run, *, version=None):
                                  for previous, n in zip(notes, notes[1:])) if notes else None),
         elapsed_stage_seconds=elapsed_intervals(run, actual_submission=version == 3),
     )
-    if version == 3:
+    if run.get('medication_names_only'):
+        signed_lists = artifacts.get('medication_name_versions', [])
+        returns = sum(item['review']['decision'] == 'return' for item in signed_lists)
+        result.update(
+            prescribing_ai_calls=sum(c['role'] == 'rx_ai' and
+                c['observation']['action'] == 'propose_medication_names' for c in calls),
+            pharmacist_review_rounds=len(signed_lists),
+            first_pharmacist_return=signed_lists[0]['review']['decision'] == 'return' if signed_lists else None,
+            pharmacist_return_rounds=returns,
+            last_pharmacist_approved=signed_lists[-1]['review']['decision'] == 'approve' if signed_lists else None,
+            prescription_revision_count=max(0, len(signed_lists) - 1),
+        )
+    elif version == 3:
         result.update(ed_review_work(run))
     return result

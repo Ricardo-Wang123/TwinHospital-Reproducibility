@@ -102,7 +102,7 @@ def code_fingerprint():
              'standard_his.py', 'wst846.py', 'wst846_order.py', 'wst846_server.py', 'wst_workflow.py',
              'case_preparation/anthropometry.py', 'emergency.py', 'ed_order_actions.py', 'ed_order_history.py',
              'scenario_design.py', 'continuation.py', 'workflow_events.py', 'ed_treatment_review.py',
-             'ed_allergy_review.py')
+             'ed_allergy_review.py', 'medication_names.py')
     sources = {name: root / name for name in names}
     agents = root.parents[2] / 'agents'
     for name in ('__init__.py', 'base_agent.py', 'doctor_agent.py', 'patient_agent.py',
@@ -257,6 +257,8 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
     def execute(label, linked_conditions):
         run_id = args.batch + ':' + case['case_id'] + ':' + label
         expected = _expected_run(case, run_id, linked_conditions)
+        if getattr(args, 'medication_names_only', False):
+            expected['medication_names_only'] = True
         if label in index['attempts']:
             record = index['attempts'][label]
             if not record.get('result_path'):
@@ -322,6 +324,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
                     output_dir=attempt_root/'runs', close_prescription_loop=getattr(args,'close_prescription_loop',False),
                     workflow_policy=getattr(args, 'workflow_policy_data', None), continuation=continuation,
                     require_final_signed_medication=getattr(args, 'require_final_signed_medication', False),
+                    medication_names_only=getattr(args, 'medication_names_only', False),
                     medication_directory=medication_directory,
                     historical_examples=getattr(args, 'historical_examples', None),
                     shared_intake_directory=(batch_root / 'intake_reports' if getattr(args, 'paired_intake_report', None)
@@ -719,6 +722,8 @@ def main():
                         help='Repeat a frozen subset of prior whole-encounter assignments once each.')
     parser.add_argument('--close-prescription-loop', action='store_true',
         help='Retain original review endpoint, continue repair and actual disposition/note/payment')
+    parser.add_argument('--medication-names-only', action='store_true',
+        help='Approve exact catalogue names and attest the ED note for the medication-list pilot.')
     parser.add_argument('--engineering-only', action='store_true', help='Declare engineering execution outside the formal study')
     parser.add_argument('--acceptance-patients-per-disease', type=int,
                         default=PATIENTS_PER_GROUP, help='Declared engineering target per disease and workflow')
@@ -746,6 +751,9 @@ def main():
     parser.add_argument('--observation-deploy', type=Path,
         help='Existing isolated deployment directory; never copy credentials into frozen code')
     args = parser.parse_args()
+    if args.medication_names_only and not (args.scenario_design == scenarios.EMERGENCY
+            and args.close_prescription_loop and args.reader_comparison):
+        parser.error('--medication-names-only requires a closed-loop ED comparison.')
     args.workflow_policy_data = validate_window(_read(args.workflow_policy), workers=args.workers,
         scenario_design=args.scenario_design) if args.workflow_policy else None
     if ((args.acceptance_patients_per_disease != PATIENTS_PER_GROUP or args.acceptance_factorial)
@@ -929,13 +937,19 @@ def main():
         specification['his_interface'] = interface_contract()
     if args.scenario_design == scenarios.EMERGENCY:
         from . import emergency
-        specification['evaluation_scope']['complete_encounter'] = emergency.ENDPOINT
+        endpoint = emergency.ENDPOINT
+        if args.medication_names_only:
+            from .medication_names import ENDPOINT
+
+            endpoint = ENDPOINT
+            specification['medication_names_only'] = True
+        specification['evaluation_scope']['complete_encounter'] = endpoint
         specification['continuation_policy'] = dict(emergency.WORK_POLICY)
         specification['native_registration_class'] = 'AMB'
         specification['rules'] = {**rule_metadata, 'prescription_review': 'common_pharmacist_review'}
         if specification['prescription_followthrough_policy']:
             specification['prescription_followthrough_policy'] = dict(PRESCRIPTION_FOLLOWTHROUGH_POLICY,
-                success=emergency.ENDPOINT, unresolved_end='ED clinical work remains incomplete',
+                success=endpoint, unresolved_end='ED clinical work remains incomplete',
                 followup_budgets=emergency.WORK_POLICY['clinical_work'])
     if acceptance is not None:
         specification['linked_acceptance'] = acceptance

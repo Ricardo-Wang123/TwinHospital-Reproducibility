@@ -26,6 +26,9 @@ class FormularyDirectory:
             raise ValueError('Duplicate product identity in the shared formulary')
         self.names = data['official_names']
         self.codes = data['official_formulary_codes']
+        self.orderable_names = frozenset(product['name'] for product in self.products.values())
+        self.searchable_names = [(name, ' '.join(terms(name))) for name in
+                                 sorted(self.orderable_names, key=lambda name: (name.casefold(), name))]
         self.entries = []
         for p in self.products.values():
             keys = [p['drug_code'], p['name'], p.get('source_formulary_code', ''), p.get('ingredient', '')]
@@ -55,6 +58,15 @@ class FormularyDirectory:
         return {'query': query, 'offset': offset, 'page_size': PAGE_SIZE, 'orderable_total': len(ranked),
                 'products': [r[-1] for r in ranked[offset:offset + PAGE_SIZE]],
                 'official_names': page(self.names), 'official_formulary_codes': page(self.codes)}
+
+    def search_names(self, query, offset=0):
+        words = terms(query)
+        if not words or len(query) > 120 or type(offset) is not int or offset < 0:
+            raise ValueError('A formulary query requires search terms and a nonnegative offset')
+        matches = [name for name, search_text in self.searchable_names if all(w in search_text for w in words)]
+        matches.sort(key=lambda name: (name != query.strip(), name.casefold() != query.strip().casefold()))
+        return {'query': query, 'offset': offset, 'page_size': PAGE_SIZE, 'total': len(matches),
+                'names': matches[offset:offset + PAGE_SIZE]}
 
 
 @lru_cache(maxsize=4)

@@ -6,6 +6,7 @@ from sandbox.experiments.linked.contracts import (
     WorkflowFailure,
     validate_prescription,
 )
+from sandbox.experiments.linked.medication_names import sign_and_review
 
 
 def run_visit(execution, conditions):
@@ -20,6 +21,9 @@ def run_visit(execution, conditions):
                 break
             consultation = execution.consult(resume=resuming)
             execution.record_care_decision(consultation)
+            if getattr(execution, 'medication_names_only', False):
+                approved = sign_and_review(execution, consultation, conditions['prescription'])
+                break
             no_action = (getattr(execution, 'independent_order_actions', False)
                          and consultation.get('ed_prescription_reassessment', {}).get('order_actions') == [])
             if not consultation["prescription"]["items"] and not no_action:

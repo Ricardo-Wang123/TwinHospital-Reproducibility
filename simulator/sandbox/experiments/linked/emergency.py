@@ -875,6 +875,9 @@ def signed_note(run, patient, encounter):
     if artifacts.get('ed_signed_order_history'):
         require(body.get('ed_signed_order_history') == artifacts['ed_signed_order_history'],
                 'locked ED note differs from the signed prescription decisions')
+    if run.get('medication_names_only'):
+        require(body.get('approved_medication_names') == artifacts.get('approved_medication_names'),
+                'locked ED note differs from the approved medication-name list')
     if artifacts.get('ed_allergy_updates'):
         require(body.get('ed_allergy_history', {}).get('updates') == artifacts['ed_allergy_updates'],
                 'signed note differs from the released allergy history')
@@ -886,6 +889,11 @@ def signed_note(run, patient, encounter):
 
 def verified_closure(run):
     patient, encounter = registered_encounter(run)
+    if run.get('medication_names_only'):
+        from .medication_names import ENDPOINT as NAMES_ENDPOINT, verified_medication_names
+
+        return {'endpoint': NAMES_ENDPOINT, 'patient_id': patient, 'encounter_id': encounter,
+                **verified_medication_names(run, patient, encounter), **signed_note(run, patient, encounter)}
     return {'endpoint': ENDPOINT, 'patient_id': patient, 'encounter_id': encounter,
             **signed_medications(run, patient, encounter), **signed_note(run, patient, encounter)}
 
@@ -899,7 +907,12 @@ def observed_clinical_stages(run):
     except missing:
         return {'reviewed_signed_prescription': False, 'locked_ed_note_with_disposition': False}
     result = {}
-    for name, evidence in [('reviewed_signed_prescription', signed_medications),
+    medication_evidence = signed_medications
+    if run.get('medication_names_only'):
+        from .medication_names import verified_medication_names
+
+        medication_evidence = verified_medication_names
+    for name, evidence in [('reviewed_signed_prescription', medication_evidence),
                            ('locked_ed_note_with_disposition', signed_note)]:
         try:
             evidence(run, patient, encounter)

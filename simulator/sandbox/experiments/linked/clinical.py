@@ -35,7 +35,7 @@ from .intake import patient_answer, intake_summary, shared_report
 from .json_boundary import DuplicateJSONKeyError
 from .patient_medications import HOME_MEDICATION, PRIOR_MEDICATION, with_medication_memory
 from .simulation_scope import POLICY as SIMULATION_SCOPE_POLICY
-from . import ed_allergy_review as allergies, emergency, scenario_design
+from . import ed_allergy_review as allergies, emergency, medication_names, scenario_design
 
 
 DEFAULT_LIMITS = {"preconsult_turns": 10,
@@ -126,6 +126,8 @@ def _response_shape_errors(role, observation, response, earlier_calls=()):
     if observation.get('formulary_search') and response.get('action') == 'search_formulary':
         from .formulary_search import query_errors
         return query_errors(response)
+    if observation['action'] in medication_names.DECISIONS:
+        return medication_names.response_errors(observation, response)
     if (observation['action'] in {'reassess_ed_prescription', 'revise_prescription'} and response.get('action') == 'request_medication_reconciliation'
             and response['action'] in observation.get('allowed_response_actions', [])):
         return shape_errors(role, 'locate_ed_prescribing_source', response)
@@ -295,7 +297,7 @@ class LinkedEncounterRunner:
                  timing=None, timing_source="constructed_uncalibrated", close_prescription_loop=False,
                  workflow_policy=None, continuation=None, medication_directory=None,
                  require_first_signed_medication=False, shared_intake_directory=None, historical_examples=None,
-                 require_final_signed_medication=False):
+                 require_final_signed_medication=False, medication_names_only=False):
         self.factory, self.backend = actor_factory, backend
         self.medication_directory = medication_directory
         self.output_dir = Path(output_dir) if output_dir else None
@@ -315,6 +317,7 @@ class LinkedEncounterRunner:
         self.historical_examples = historical_examples
         self.require_first_signed_medication = require_first_signed_medication
         self.require_final_signed_medication = require_final_signed_medication
+        self.medication_names_only = medication_names_only
         from .campaign import validate_window
         self.workflow_policy = validate_window(workflow_policy) if workflow_policy is not None else None
 
@@ -340,8 +343,9 @@ class LinkedEncounterRunner:
         }
         execution.result['continuation_policy'] = deepcopy(CONTINUATION_POLICY)
         if execution.emergency:
+            endpoint = medication_names.ENDPOINT if execution.medication_names_only else emergency.ENDPOINT
             execution.result['simulation_scope_policy'].update({
-                'business_completion': emergency.ENDPOINT,
+                'business_completion': endpoint,
                 'scope': 'Independent care simulation for a recorded ED encounter.',
                 'current_observations': 'Use the recorded triage measurements, ED workup and released '
                     'laboratory results at their stated times. An order for a test supplies no test finding.',
@@ -356,7 +360,7 @@ class LinkedEncounterRunner:
                 'Use documented patient-reported facts only. A missing interview supplies no symptom evidence.')
             follow = execution.result.get('prescription_followthrough_policy')
             if follow:
-                follow.update(success=emergency.ENDPOINT, unresolved_end='ED clinical work remains incomplete',
+                follow.update(success=endpoint, unresolved_end='ED clinical work remains incomplete',
                               followup_budgets=emergency.WORK_POLICY['clinical_work'])
         def visit():
             if execution.emergency and self.shared_intake_directory and conditions['preconsult'].model_family:
@@ -392,11 +396,16 @@ class _Execution:
         time_basis = self.case['his_initial'].get('time_basis', {})
         self.ed_checkpoints = list(time_basis.get('ed_order_checkpoints', []))
         self.single_prescription = time_basis.get('ed_prescribing_schedule') == therapy.SINGLE_PRESCRIPTION
+        self.medication_names_only = runner.medication_names_only
         self.longitudinal_allergy = (
             self.case['patient_initial'].get('allergy_history_policy') == allergies.LONGITUDINAL_POLICY)
         self.allergy_disclosed = set()
         if self.single_prescription and len(self.ed_checkpoints) != 1:
             raise ValueError('A single-prescription case must have exactly one prescribing checkpoint')
+        if self.medication_names_only and (
+                not self.emergency or not self.single_prescription or self.medication_directory is None
+                or not runner.close_prescription_loop or not self.case.get('ed_prescribing_target')):
+            raise ValueError('Medication-name runs require an aligned ED case, a primary diagnosis and a shared catalogue')
         order_protocol = time_basis.get('ed_order_action_protocol')
         self.primary_treatment_only = order_protocol == therapy.PROTOCOL
         self.post_signature_review = self.primary_treatment_only and time_basis.get('ed_pharmacy_review') == 'post_signature_review_v1'
@@ -479,6 +488,9 @@ class _Execution:
                             "raw_pages_retained_privately": True,
                             "duplicate_policy": "identical_stable_reference_and_expanded_clinical_values"},
                        "backend": type(runner.backend).__name__}
+        if self.medication_names_only:
+            self.result.update(medication_names_only=True,
+                               medication_name_directory=self.medication_directory.descriptor)
         if runner.workflow_policy is not None:
             self.result['workflow_policy_hash'] = digest(runner.workflow_policy)
             self.result['clock_policy'] = {
@@ -668,7 +680,7 @@ class _Execution:
                     "Read the verified IPS and return only {action:'report_read'}.")
             elif base['action'] in {'consult', 'assess', 'reassess_ed_prescription', 'revise_prescription',
                                     'locate_ed_prescribing_source', 'decide_ed_disposition', 'document',
-                                    'finalize_note'}:
+                                    'finalize_note', 'propose_medication_names', 'sign_medication_names'}:
                 base['evidence_use'] = (
                     'Use the opening IPS as trusted evidence. Search the current chart with a specific term '
                     'only when a missing fact could affect your decision. Use a patient question for things '
@@ -733,8 +745,9 @@ class _Execution:
                 'such as an allergen name or the recorded patient statement.')
         if observation.get('formulary_search'):
             base['allowed_response_actions'] = [*base['allowed_response_actions'], 'search_formulary']
+            query = 'drug name' if observation['action'] in medication_names.DECISIONS else 'drug name or code'
             base['required_response']['shape_description'] += (
-                ' You may first return {"action":"search_formulary","queries":["drug name or code"],"offset":0}. '
+                ' You may first return {"action":"search_formulary","queries":["' + query + '"],"offset":0}. '
                 'Use up to six searches per request; increment offset by page_size for more results.')
         if self.emergency:
             base['encounter_setting'] = 'emergency'
@@ -2303,7 +2316,7 @@ class _Execution:
                     self.ask_patient('doctor', '接诊快结束了，补充自己的过敏史。', 'consultation', volunteer_allergy=True)
                     require_assessment = True
                     continue
-                if self.emergency and self.scenario_conditions:
+                if self.emergency and self.scenario_conditions and not self.medication_names_only:
                     response = self.reassess_ed_prescription(response, initial_signing=self.prescribing_required)
                 response = self.resolve_diagnosis_coding(response)
                 normalized, code_changes = canonicalize(response.get('diagnoses'), self.diagnosis_catalogue)
@@ -2356,6 +2369,8 @@ class _Execution:
                         "persistence": "private_local_audit_journal" if self.directory else "in_memory_engineering_test"}
                 self.event("consultation_completed", content_hash=digest(response),
                            physician_dialogue_segments=len(self.physician_transcript()))
+                if self.medication_names_only:
+                    return response
                 eligibility = {"status": "prescription_observed" if candidate["items"] else
                                "not_applicable_to_observed_decision",
                     "decision": "prescription_issued" if candidate["items"] else "no_prescription_issued",
@@ -2712,7 +2727,9 @@ class _Execution:
     def prescribing_response(self, observation):
         condition = self.scenario_conditions['prescription']
         observation = deepcopy(observation)
-        if self.post_signature_review:
+        if self.medication_names_only:
+            observation.pop('formulary', None)
+        if self.post_signature_review or self.medication_names_only:
             assessment = self.respond('doctor', {**observation, 'action': 'assess',
                 'assessment_scope': 'Complete the working assessment from the reviewed encounter and historical chart. '
                     'Ask a focused question when the answer could change this assessment. Carry absent details forward '
@@ -3277,14 +3294,7 @@ class _Execution:
                 or checked['questions'] != self.ed_questions):
             raise WorkflowFailure('This complete ED prescription has no matching physician verification.')
 
-    def reassess_ed_prescription(self, consultation, *, initial_signing=False):
-        initial = consultation['prescription']
-        pending = None
-        attempts = self.result['artifacts'].get('prescribing_attempts', [])
-        if not self.prescribing_required and not initial['items'] and attempts:
-            pending = scenario_design.deferred_ed_proposal(attempts[-1])
-            if pending:
-                initial = pending
+    def prepare_ed_prescribing(self, *, initial_signing):
         if self.single_prescription:
             self.ed_prescribing_phase = 'reassessment'
         if (not initial_signing or self.single_prescription) and 'ed_reassessment_reports' in self.case['his_initial'] and (self.ed_checkpoints or 'reassessment' not in self.ed_review):
@@ -3298,6 +3308,16 @@ class _Execution:
             self.release_ed_labs('ed_reassessment')
         if self.prescribing_required:
             self.verify_prescribing_coverage()
+
+    def reassess_ed_prescription(self, consultation, *, initial_signing=False):
+        initial = consultation['prescription']
+        pending = None
+        attempts = self.result['artifacts'].get('prescribing_attempts', [])
+        if not self.prescribing_required and not initial['items'] and attempts:
+            pending = scenario_design.deferred_ed_proposal(attempts[-1])
+            if pending:
+                initial = pending
+        self.prepare_ed_prescribing(initial_signing=initial_signing)
         self.activity_stage = 'prescription'
         source_replies = self.ed_prescribing_replies
         require_initial = initial_signing and self.first_medication_required
@@ -4633,6 +4653,8 @@ class _Execution:
                 new_content.pop('ed_allergy_history', None)
             if self.result['artifacts'].get('ed_signed_order_history'):
                 new_content['ed_signed_order_history'] = deepcopy(self.result['artifacts']['ed_signed_order_history'])
+            if self.medication_names_only:
+                new_content['approved_medication_names'] = deepcopy(self.result['artifacts']['approved_medication_names'])
             if self.emergency and 'ed_disposition' in self.result['artifacts']:
                 new_content['ed_disposition'] = deepcopy(self.result['artifacts']['ed_disposition'])
             nonlocal version
