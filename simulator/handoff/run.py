@@ -239,7 +239,8 @@ def provision_his(config):
         from sandbox.experiments.linked.native_observation import IsolatedObservationDB
 
         database = IsolatedObservationDB(config.deploy)
-        if database.sql("SELECT to_regclass('th_observation_v1.control') IS NOT NULL;") == 'f':
+        installed = database.sql("SELECT to_regclass('th_observation_v1.control') IS NOT NULL;") == 't'
+        if not installed or database.sql("SELECT count(*) FROM th_observation_v1.control WHERE singleton;") != '1':
             database.install()
     verify_his(config)
 

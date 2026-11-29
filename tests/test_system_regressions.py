@@ -245,3 +245,21 @@ def test_fhir_export_uses_catalogue_from_frozen_bundle(tmp_path, signed_visit, m
     with pytest.raises(ValueError, match="differs from the frozen formulary"):
         export_fhir()
     assert not other_output.exists()
+def test_shared_intake_waits_for_a_contended_filesystem_lock(tmp_path, monkeypatch):
+    from sandbox.experiments.linked import intake
+
+    original_lock = intake.fcntl.flock
+    lock_calls = []
+
+    def contend_once(file, operation):
+        lock_calls.append(operation)
+        if len(lock_calls) == 1:
+            raise BlockingIOError(11, 'Resource temporarily unavailable')
+        return original_lock(file, operation)
+
+    monkeypatch.setattr(intake.fcntl, 'flock', contend_once)
+    identity = {'case_id': 'example', 'family': 'tool_a'}
+    saved = intake.shared_report(tmp_path, identity, 'first', lambda: ({'facts': ['reported']}, []))
+    cached = intake.shared_report(tmp_path, identity, 'second', lambda: pytest.fail('Report collected twice'))
+    assert len(lock_calls) == 3
+    assert saved == cached and cached['source_run_id'] == 'first'

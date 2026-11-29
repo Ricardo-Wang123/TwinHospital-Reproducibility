@@ -90,7 +90,7 @@ class IsolatedObservationDB:
     def value(self,query):return json.loads(self.sql('BEGIN READ ONLY; '+query+'; COMMIT;'))
     def install(self):
         existing=self.sql("SELECT to_regclass('th_observation_v1.control') IS NOT NULL;")
-        if existing=='t' and self.control().get('session_id'):
+        if existing=='t' and self.sql("SELECT session_id FROM th_observation_v1.control WHERE singleton;"):
             raise ObservationUnknown('Cannot install or revise observation functions during an active capture')
         self.sql((self.deployment_dir/'observation-v1.sql').read_text());return self.coverage()
     def coverage(self):
@@ -189,13 +189,14 @@ class CaptureSession:
             try:fcntl.flock(fd,fcntl.LOCK_EX);yield
             finally:os.close(fd)
     def log(self,event,**fields):
-        row={'event':event,'at':utc(),'clock_id':self.clock_id,'elapsed_seconds':time.monotonic()-self.origin,**fields}
-        data=(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n').encode()
-        fd=os.open(self.journal,os.O_CREAT|os.O_APPEND|os.O_WRONLY,0o600)
-        try:
-            fcntl.flock(fd,fcntl.LOCK_EX)
-            with os.fdopen(fd,'ab',closefd=False) as stream:stream.write(data);stream.flush();os.fsync(fd)
-        finally:os.close(fd)
+        with self._thread_lock:
+            row={'event':event,'at':utc(),'clock_id':self.clock_id,'elapsed_seconds':time.monotonic()-self.origin,**fields}
+            data=(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n').encode()
+            fd=os.open(self.journal,os.O_CREAT|os.O_APPEND|os.O_WRONLY,0o600)
+            try:
+                fcntl.flock(fd,fcntl.LOCK_EX)
+                with os.fdopen(fd,'ab',closefd=False) as stream:stream.write(data);stream.flush();os.fsync(fd)
+            finally:os.close(fd)
         return row
     def start(self,*,policy=None):
         with self.lock():
