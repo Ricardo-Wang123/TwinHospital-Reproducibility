@@ -978,7 +978,7 @@ class _Execution:
                     "for the precautions the pharmacist should review.")
             if action == 'reconcile_medications':
                 shape['shape_description'] += ' An ask goes to the patient. Use read_history for a question about a hospital record.'
-            elif action != 'first_intake_followup' and (
+            elif action not in {'first_intake_followup', 'sign_medication_names'} and (
                     'ask' in base['allowed_response_actions'] or 'ask' in contract.get('information_actions', [])):
                 base['question_recipients'] = {
                     'patient':'Patient experiences and personal recollection.',

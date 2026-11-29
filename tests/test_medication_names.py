@@ -156,15 +156,69 @@ class RecordedHIS:
                 'readback_verified': True, 'native_effect': True}
 
 
-def test_complete_name_workflows_and_rescoring(tmp_path):
-    directory = FormularyDirectory(catalogue())
-    case = {'case_id': 'example', 'patient_key': 'example', 'data_kind': 'mimic_derived', 'group': 'copd',
+def name_case(directory):
+    return {'case_id': 'example', 'patient_key': 'example', 'data_kind': 'mimic_derived', 'group': 'copd',
             'split': 'test', 'encounter_setting': 'emergency', 'ed_prescribing_target': DIAGNOSIS,
             'formulary': [], 'formulary_directory': directory.descriptor,
             'patient_initial': {'patient_facts': [{'fact_id': 'symptom', 'topic': 'reported_symptom',
                                                   'value': 'Fixture complaint', 'status': 'reported'}]},
             'his_initial': {'time_basis': {'ed_prescribing_schedule': 'single_prescription_v1',
                 'ed_order_checkpoints': [{'decision_seconds': 1, 'release_before_seconds': 1}]}}}
+
+
+@pytest.mark.parametrize('request_order', [('ask', 'read_history'), ('read_history', 'ask')])
+def test_doctor_receives_prescribing_clarifications_before_signature(tmp_path, request_order):
+    question = 'What additional detail can you confirm?'
+    patient_detail = 'Fictional patient clarification.'
+    chart_detail = 'Fictional chart medicine'
+    requests = {
+        'ask': {'action': 'ask', 'question': question},
+        'read_history': {'action': 'read_history', 'section': 'historical_orders',
+                         'term': chart_detail, 'offset': 0, 'limit': 5},
+    }
+
+    class ClarificationActors:
+        def session(self, scope, role, family):
+            return ClarificationRole(role, family, scope.endswith(':prescribing_names_signature_0'))
+
+    class ClarificationRole(RecordedRole):
+        def __init__(self, role, family, first_signature):
+            super().__init__(role, family)
+            self.requests = iter(request_order if first_signature else ())
+
+        def respond(self, observation):
+            if observation['action'] == 'sign_medication_names':
+                action = next(self.requests, None)
+                if action:
+                    return requests[action]
+            if observation['action'] == 'answer' and observation['question'] == question:
+                return {'action': 'answer', 'expressed_fact_ids': ['clarification'], 'unanswered': False}
+            return super().respond(observation)
+
+    directory = FormularyDirectory(catalogue())
+    case = name_case(directory)
+    case['patient_initial']['patient_facts'].append({
+        'fact_id': 'clarification', 'topic': 'reported_symptom', 'value': patient_detail, 'status': 'reported',
+    })
+    case['his_initial']['historical_orders'] = [{'drug_name': chart_detail}]
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
+    runner = LinkedEncounterRunner(ClarificationActors(), RecordedHIS(), medication_directory=directory,
+                                   close_prescription_loop=True, medication_names_only=True, output_dir=tmp_path)
+    run = runner.run_case(case, run_id='prescribing-clarifications', **next(iter(profiles.values())))
+    assert run['status'] == 'completed', run.get('failure_reason')
+    assert verified_closure(run)['medication_names'] == ['EXAMPLEMED']
+    first_signature = next(call for call in run['calls']
+                           if call['response'].get('action') == 'sign_medication_names')
+    context = first_signature['observation']['clinical_context']
+    assert any(turn['speaker_role'] == 'patient' and turn['text'] == patient_detail
+               for turn in context['conversation'])
+    assert chart_detail in json.dumps(context['hospital_history']['queried_pages'])
+    assert [row['request']['action'] for row in context['prescribing_clarifications']] == list(request_order)
+
+
+def test_complete_name_workflows_and_rescoring(tmp_path):
+    directory = FormularyDirectory(catalogue())
+    case = name_case(directory)
     profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
     batch = tmp_path / 'pilot'
     batch.mkdir()

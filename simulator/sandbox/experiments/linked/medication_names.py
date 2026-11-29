@@ -49,16 +49,17 @@ def choose(execution, role, observation, *, phase, family=None):
     available = set(observation.get('available_medication_names', ()))
     replies = []
     while True:
-        current = {**observation, 'clinical_context': execution.clinical_context(),
+        clinical_context = execution.clinical_context()
+        if execution.ed_prescribing_replies:
+            clinical_context['prescribing_clarifications'] = list(execution.ed_prescribing_replies.values())
+        current = {**observation, 'clinical_context': clinical_context,
                    'available_medication_names': sorted(available), 'medication_name_search_results': replies,
                    'formulary_search': {'orderable_names': len(directory.orderable_names)}}
         response = execution.role_response(role, current, phase=phase, family=family)
         action = response['action']
-        if action == 'read_history':
-            execution.read_history(response, 'prescribing_medication_names')
-        elif action == 'ask':
-            execution.activity('doctor', 'diagnostic')
-            execution.ask_patient('doctor', response['question'], 'consultation')
+        if action in {'read_history', 'ask'}:
+            execution.clarify_ed_prescription(response, observation['consultation'], {'items': []},
+                                              execution.ed_prescribing_replies)
         elif action == 'search_formulary':
             offset = response.get('offset', 0)
             replies = [directory.search_names(q, offset) for q in response['queries']]
