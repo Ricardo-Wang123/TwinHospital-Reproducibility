@@ -10,9 +10,24 @@ from .order_encoding import VALID_SIGNED_REQUEST_STATES
 DECISIONS = frozenset({'propose_medication_names', 'sign_medication_names', 'review_medication_names'})
 
 
+def lookup_key(request):
+    def text(key):
+        return ' '.join(str(request.get(key) or '').casefold().split())
+    if request.get('action') == 'ask':
+        return ('ask', text('question').rstrip('.?!。？！'))
+    if request.get('action') == 'read_history':
+        return ('read_history', text('section'), text('term'), text('encounter_key'),
+                request.get('offset', 0), request.get('limit', 5))
+    return None
+
+
 def response_errors(observation, response):
     action = observation['action']
     answer = response.get('action')
+    if answer in ('ask', 'read_history') and any(
+            lookup_key(response) == lookup_key(r) for r in observation.get('answered_requests', ())):
+        return ['That exact question or chart page already has a receipt. Use its answer, including an '
+                'unknown, and sign your decision or request a different available source.']
     if answer == 'read_history' and action == 'sign_medication_names':
         term = response.get('term')
         if (isinstance(term, str) and 0 < len(term.strip()) <= 128
@@ -48,6 +63,8 @@ def choose(execution, role, observation, *, phase, family=None):
     directory = execution.medication_directory
     available = set(observation.get('available_medication_names', ()))
     replies = []
+    searched = set()
+    repeated = set()
     while True:
         clinical_context = execution.clinical_context()
         if execution.ed_prescribing_replies:
@@ -55,6 +72,15 @@ def choose(execution, role, observation, *, phase, family=None):
         current = {**observation, 'clinical_context': clinical_context,
                    'available_medication_names': sorted(available), 'medication_name_search_results': replies,
                    'formulary_search': {'orderable_names': len(directory.orderable_names)}}
+        if role == 'doctor' and observation['action'] == 'sign_medication_names':
+            current['answered_requests'] = [r['request'] for r in execution.ed_prescribing_replies.values()
+                                            if r.get('request') and (r.get('owner') == 'patient' or
+                                                r.get('reply', {}).get('status') in
+                                                ('visible', 'already_visible', 'no_recorded_result'))]
+            current['decision_instruction'] = (
+                'The clinical context includes what each prior search or patient question returned. '
+                'Use available facts to decide now. Ask only for a different fact that would change '
+                'this decision. A documented unknown remains unknown.')
         response = execution.role_response(role, current, phase=phase, family=family)
         action = response['action']
         if action in {'read_history', 'ask'}:
@@ -63,6 +89,16 @@ def choose(execution, role, observation, *, phase, family=None):
         elif action == 'search_formulary':
             offset = response.get('offset', 0)
             replies = [directory.search_names(q, offset) for q in response['queries']]
+            request = (tuple(sorted(q.casefold().strip() for q in response['queries'])), offset)
+            if request in searched:
+                execution.event('medication_name_search_repeated', role=role, phase=phase,
+                                queries=response['queries'], offset=offset)
+                if request in repeated:
+                    raise WorkflowFailure('Repeated identical formulary search after the result was returned')
+                repeated.add(request)
+                observation = {**observation, 'search_feedback': 'This exact catalogue page was already '
+                               'returned. Select one of the retrieved names or use a different search.'}
+            searched.add(request)
             available.update(name for page in replies for name in page['names'])
             execution.event('medication_names_searched', role=role, phase=phase, offset=offset,
                             queries=response['queries'], returned=[page['names'] for page in replies])
@@ -92,6 +128,9 @@ def sign_and_review(execution, consultation, condition):
     else:
         execution.activity('doctor', 'prescription_drafting')
     versions = execution.result['artifacts'].setdefault('medication_name_versions', [])
+    execution.result['artifacts']['medication_name_review_protocol'] = 'signed_reason_and_source_receipts_v2'
+    previous_return = None
+    identical_rounds = 0
     for revision in execution.work_steps('prescription_revisions'):
         existing = [*context.get('physician_initial_medication_names', []),
                     *context.get('medication_name_advice', {}).get('medication_names', []),
@@ -103,13 +142,32 @@ def sign_and_review(execution, consultation, condition):
         version_id = execution.prefix + ':medication-names:' + str(revision + 1)
         signed = {'version_id': version_id, 'patient_id': execution.context['patient_id'],
                   'encounter_id': execution.context['encounter_id'], 'medication_names': deepcopy(names),
+                  'physician_reason': chosen['reason'],
                   'physician_call': execution.calls[-1]['sequence'],
                   'supersedes': versions[-1]['version_id'] if versions else None}
         execution.event('medication_names_signed', **signed, medication_names_sha256=digest(names))
         execution.activity('pharmacist', 'prescription_review')
-        review = execution.role_response('pharmacist',
-            {**context, 'action': 'review_medication_names', 'clinical_context': execution.clinical_context(),
-             'signed_medication_names': deepcopy(names), 'version_id': version_id},
+        clarifications = list(execution.ed_prescribing_replies.values())
+        evidence = {ref for lookup in execution.chart_search_receipts() for ref in lookup['record_refs']}
+        for item in clarifications:
+            reply = item['reply']
+            if item['owner'] == 'patient':
+                evidence.update(reply.get('expressed_fact_ids') or ())
+            else:
+                evidence.update(reply.get('record_refs') or ())
+                if reply.get('page_hash'):
+                    evidence.add(reply['page_hash'])
+        review_state = (tuple(sorted(names)), tuple(sorted(evidence)))
+        review_input = {**context, 'action': 'review_medication_names',
+                        'clinical_context': execution.clinical_context(),
+                        'signed_medication_names': deepcopy(names), 'signed_physician_reason': chosen['reason'],
+                        'prescribing_clarifications': deepcopy(clarifications), 'version_id': version_id}
+        if versions:
+            review_input['repeat_review'] = (
+                'Read the current signed rationale and the clarification receipts. Identify any remaining '
+                'specific problem with the selected drug names for the assigned ED condition. '
+                'Monitoring advice may accompany approval. Return a material unresolved concern explicitly.')
+        review = execution.role_response('pharmacist', review_input,
             phase=f'prescribing_names_review_{revision}')
         signed.update(review=deepcopy(review), pharmacist_call=execution.calls[-1]['sequence'])
         versions.append(signed)
@@ -130,7 +188,20 @@ def sign_and_review(execution, consultation, condition):
             execution.ed_prescribing_phase = 'closed'
             return approved
         execution.activity('doctor', 'prescription_revision')
-        context.update(returned_medication_names=deepcopy(names), pharmacist_return=deepcopy(review))
+        current_return = (review_state, ' '.join(chosen['reason'].casefold().split()),
+                          ' '.join(review['reason'].casefold().split()))
+        identical_rounds = identical_rounds + 1 if current_return == previous_return else 1
+        previous_return = current_return
+        if identical_rounds >= 3:
+            execution.event('medication_name_review_unresolved', version_id=version_id,
+                            reason=review['reason'], return_count=identical_rounds)
+            raise WorkflowFailure('Doctor and pharmacist repeated the identical signature and return '
+                                  'with unchanged evidence and rationale; no prescription approved')
+        context.update(returned_medication_names=deepcopy(names), pharmacist_return=deepcopy(review),
+                       prior_signed_reason=chosen['reason'],
+                       review_followup='Address the specific return in the new signature. Search an available '
+                                       'source if it can resolve the concern, or document the uncertainty and '
+                                       'make your own choice about the current regimen.')
     raise WorkflowFailure('The medication-name list has no final pharmacist approval')
 
 
@@ -151,6 +222,11 @@ def verified_medication_names(run, patient, encounter):
         physician = calls[version['physician_call']]
         pharmacist = calls[version['pharmacist_call']]
         sig, review = signatures[vid], reviews[vid]
+        if run['artifacts'].get('medication_name_review_protocol') == 'signed_reason_and_source_receipts_v2':
+            require(bool(version.get('physician_reason')) and version['physician_reason']
+                    == physician['response'].get('reason') == sig.get('physician_reason')
+                    == pharmacist['observation'].get('signed_physician_reason'),
+                    'pharmacy did not receive the signed rationale for this version')
         require(str(version['patient_id']) == patient and str(version['encounter_id']) == encounter
                 and version['supersedes'] == previous and (not index or vid != previous)
                 and physician['status'] == pharmacist['status'] == 'completed'

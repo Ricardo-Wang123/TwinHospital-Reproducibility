@@ -116,6 +116,20 @@ def review_measurements(observation):
                 yield ' '.join(f'{name} {value} {unit}'.split())
 
 
+def normalize_intake_receipt(response, observation):
+    """Resolve the doctor's explicit selection against this delivered report."""
+    if 'evidence_fact_id' not in response:
+        return response
+    selected = response['evidence_fact_id']
+    values = [fact.get('value') for fact in observation['handoff']['facts']
+              if isinstance(selected, str) and selected and fact.get('fact_id') == selected]
+    if len(values) != 1 or not isinstance(values[0], str) or not values[0].strip():
+        return {**response, 'evidence_quote': ''}
+    if 'evidence_quote' in response and response['evidence_quote'] != values[0]:
+        return {**response, 'evidence_quote': ''}
+    return {**response, 'evidence_quote': values[0]}
+
+
 def normalize_chart_receipt(response, observation):
     page = observation['page_number']
     if response.get('page_number') == str(page):

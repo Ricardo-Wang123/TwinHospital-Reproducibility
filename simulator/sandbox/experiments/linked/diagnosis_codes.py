@@ -17,6 +17,31 @@ SYSTEMS = {'ICD-10', 'ICD-10-CM'}
 CODE = re.compile(r'[A-Z][0-9][A-Z0-9](?:\.?[A-Z0-9]{1,4})?\Z')
 
 
+def display_candidates(entry, mappings, limit=6):
+    """Retrieve same-system vocabulary entries for a physician to compare."""
+    display = ' '.join(entry.get('display', '').casefold().split())
+    if not display:
+        return []
+    def tokens(value):
+        # Prefixes allow lexical variants such as "urine" and "urinary".
+        return {w[:4] for w in re.findall(r'[^\W_]+', value.casefold())
+                if w not in {'a', 'an', 'of', 'the', 'and', 'in', 'site', 'other', 'specified', 'unspecified'}}
+    wanted = tokens(display)
+    ranked = []
+    for item in mappings:
+        if item['system'] != entry['system']:
+            continue
+        candidate = ' '.join(item['display'].casefold().split())
+        if candidate == display:
+            score = 2.0
+        elif wanted and wanted <= (found := tokens(candidate)):
+            score = len(wanted) / len(found)
+        else:
+            continue
+        ranked.append((-score, item['code'], item))
+    return [item for _, _, item in sorted(ranked, key=lambda row: row[:2])[:limit]]
+
+
 def canonicalize(diagnoses, catalogue):
     """Never change a disease, system, certainty, primary flag or other field."""
     result = deepcopy(diagnoses)

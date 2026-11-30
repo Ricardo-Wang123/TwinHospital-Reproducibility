@@ -53,6 +53,24 @@ def test_capture_still_rejects_an_unclassified_operation(native_capture, monkeyp
     assert not session.meta_path.exists()
 
 
+def test_capture_retries_lock_before_writing_one_intent(native_capture, monkeypatch):
+    from sandbox.experiments.linked import file_lock
+    _, _, session = native_capture
+    original = file_lock.fcntl.flock
+    attempts = []
+    def contend(file, operation):
+        attempts.append(operation)
+        if len(attempts) in {1, 3, 4}:
+            raise BlockingIOError(11, 'Resource temporarily unavailable')
+        return original(file, operation)
+    monkeypatch.setattr(file_lock.fcntl, 'flock', contend)
+    monkeypatch.setattr(file_lock.time, 'sleep', lambda _: None)
+    with session.lock():
+        saved = session.log('fixture_note_write_intent')
+    assert len(attempts) == 5
+    assert [json.loads(line) for line in session.journal.read_text().splitlines()] == [saved]
+
+
 @pytest.fixture
 def ed_report_inputs(tmp_path):
     cases = [
@@ -246,9 +264,9 @@ def test_fhir_export_uses_catalogue_from_frozen_bundle(tmp_path, signed_visit, m
         export_fhir()
     assert not other_output.exists()
 def test_shared_intake_waits_for_a_contended_filesystem_lock(tmp_path, monkeypatch):
-    from sandbox.experiments.linked import intake
+    from sandbox.experiments.linked import file_lock, intake
 
-    original_lock = intake.fcntl.flock
+    original_lock = file_lock.fcntl.flock
     lock_calls = []
 
     def contend_once(file, operation):
@@ -257,7 +275,7 @@ def test_shared_intake_waits_for_a_contended_filesystem_lock(tmp_path, monkeypat
             raise BlockingIOError(11, 'Resource temporarily unavailable')
         return original_lock(file, operation)
 
-    monkeypatch.setattr(intake.fcntl, 'flock', contend_once)
+    monkeypatch.setattr(file_lock.fcntl, 'flock', contend_once)
     identity = {'case_id': 'example', 'family': 'tool_a'}
     saved = intake.shared_report(tmp_path, identity, 'first', lambda: ({'facts': ['reported']}, []))
     cached = intake.shared_report(tmp_path, identity, 'second', lambda: pytest.fail('Report collected twice'))

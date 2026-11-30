@@ -4,8 +4,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-import fcntl
-import time
+from .file_lock import acquire_exclusive
 from . import ed_allergy_review as allergies
 
 SHARED_REPORT_POLICY = 'frozen_patient_intake_report_v1'
@@ -20,15 +19,7 @@ def shared_report(directory, identity, run_id, collect, *, resume_collection=Fal
     key = digest(identity)
     path = folder / (key + '.json')
     with (folder / (key + '.lock')).open('a') as lock:
-        delay = 0.05
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                break
-            except BlockingIOError:
-                # Some shared filesystems return EAGAIN even for a blocking flock.
-                time.sleep(delay)
-                delay = min(delay * 2, 0.5)
+        acquire_exclusive(lock)
         saved = json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
         if saved is not None and (saved['identity'] != identity
                 or saved['report_hash'] != digest(saved['report'])

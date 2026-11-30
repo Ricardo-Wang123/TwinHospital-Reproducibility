@@ -6,13 +6,14 @@ sidecar protections are reported separately. Application LOCKED is not a CA sign
 """
 from __future__ import annotations
 import base64
-import copy, datetime as dt, fcntl, hashlib, json, os, secrets, threading, calendar
+import copy, datetime as dt, hashlib, json, os, secrets, threading, calendar
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 import requests
 from .chart import HistoryChart
+from .file_lock import acquire_exclusive
 from .order_encoding import (OrderEncodingError, VALID_SIGNED_REQUEST_STATES, encode_items,
                              preflight as preflight_encoding)
 
@@ -150,7 +151,7 @@ class NativeOpenHISPort:
         with self._lock:
             lockfd=os.open(self.root/'native.lock',os.O_CREAT|os.O_RDWR,0o600)
             try:
-                fcntl.flock(lockfd,fcntl.LOCK_EX)
+                acquire_exclusive(lockfd)
                 if self.state_path.exists():self.state=json.loads(self.state_path.read_text())
                 old=self.state['idempotency'].get(key) if op != 'order.history' else None
                 if old:
@@ -535,16 +536,13 @@ class NativeOpenHISPort:
                     missing.append({**entry,'reason':'exact_code_present_in_other_declared_system'})
                     candidate_pairs.append((entry,(mapping['system'],mapping['code'])))
                 else:
-                    display = ' '.join(entry.get('display', '').casefold().split())
-                    matches = [item for item in self.diagnosis_mapping.values() if display
-                               and item['system'] == entry['system']
-                               and ' '.join(item['display'].casefold().split()) == display]
-                    if len(matches) == 1:
-                        item = matches[0]
+                    from .diagnosis_codes import display_candidates
+                    matches = display_candidates(entry, self.diagnosis_mapping.values())
+                    for item in matches:
                         if item not in selected:
                             selected.append(item)
                         candidate_pairs.append((entry, (item['system'], item['code'])))
-                    missing.append({**entry, 'reason': 'exact_display_candidate' if len(matches) == 1
+                    missing.append({**entry, 'reason': 'display_candidates_for_review' if matches
                                     else 'not_in_configured_source_vocabulary'})
         c=self._client('doctor');verified={};evidence=[]
         for mapping in selected:

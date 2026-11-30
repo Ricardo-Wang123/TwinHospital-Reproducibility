@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from sandbox.experiments.linked import assignment_repeat
 from sandbox.experiments.linked.contracts import WorkflowFailure
 from sandbox.experiments.linked.emergency import receipt, verified_closure
 from sandbox.experiments.linked.formulary_search import directory_for_case
@@ -50,8 +51,13 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
     cases = {case['case_id']: case for case in case_rows}
     profiles = {profile['config_id']: profile for profile in spec['linked_acceptance']['profiles']}
     frozen = {case['case_id']: case for case in spec['cases']}
-    expected = {(cid, config): {'case_id': cid, 'group': case['group'], 'config_id': config, 'status': 'not_run'}
-                for cid, case in frozen.items() for config in profiles}
+    if spec['linked_acceptance'].get('version') == assignment_repeat.VERSION:
+        assignments = assignment_repeat.verified_rows(spec, list(frozen.values()), spec['scenario_design'])
+        pairs = [(row['case_id'], row['config_id']) for row in assignments]
+    else:
+        pairs = [(cid, config) for cid in frozen for config in profiles]
+    expected = {pair: {'case_id': pair[0], 'group': frozen[pair[0]]['group'], 'config_id': pair[1],
+                       'status': 'not_run'} for pair in pairs}
     if len(expected) != spec['linked_acceptance']['planned_unique_encounters'] or set(frozen) != set(cases):
         raise ValueError('Frozen case or assignment set disagrees with the comparison.')
     first = Path(next(iter(cases.values()))['path'])
@@ -71,8 +77,9 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
     for case in summary['cases']:
         for profile_label, attempt in case.get('attempts', {}).items():
             row = expected.get((case['case_id'], attempt.get('config_id')))
-            if row is not None:
-                row.update(status=attempt['status'], attempt=profile_label)
+            if row is None or profiles[attempt['config_id']]['label'] != profile_label:
+                raise ValueError('Recorded attempt falls outside its frozen assignment')
+            row.update(status=attempt['status'], attempt=profile_label)
     for case, run, _, record in recorded_runs(batch, case_rows):
         row = expected[case['case_id'], run['config_id']]
         row.update(status=run['status'], error_type=run.get('error_type'), failure_reason=run.get('failure_reason'),

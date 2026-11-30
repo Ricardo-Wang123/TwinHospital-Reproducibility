@@ -214,6 +214,88 @@ def test_doctor_receives_prescribing_clarifications_before_signature(tmp_path, r
                for turn in context['conversation'])
     assert chart_detail in json.dumps(context['hospital_history']['queried_pages'])
     assert [row['request']['action'] for row in context['prescribing_clarifications']] == list(request_order)
+    versions = run['artifacts']['medication_name_versions']
+    assert [v['review']['decision'] for v in versions] == ['return', 'approve']
+    calls = {c['sequence']: c for c in run['calls']}
+    for version in versions:
+        review = calls[version['pharmacist_call']]['observation']
+        assert review['signed_physician_reason'] == calls[version['physician_call']]['response']['reason']
+        assert review['prescribing_clarifications'] == context['prescribing_clarifications']
+    last = calls[versions[-1]['pharmacist_call']]['observation']
+    last['signed_physician_reason'] = 'Another prescription'
+    with pytest.raises(WorkflowFailure, match='signed rationale'):
+        verified_closure(run)
+
+
+def test_returned_chart_page_and_unanswered_question_do_not_repeat():
+    chart = {'action': 'read_history', 'section': 'historical_orders', 'term': 'Example', 'offset': 0, 'limit': 5}
+    ask = {'action': 'ask', 'question': 'Any other detail?'}
+    observation = {'action': 'sign_medication_names', 'answered_requests': [chart, ask]}
+    assert response_errors(observation, {**chart, 'term': ' example '})
+    assert response_errors(observation, {**ask, 'question': 'any other detail'})
+    assert not response_errors(observation, {**chart, 'offset': 5})
+    assert not response_errors(observation, {**ask, 'question': 'When did it start?'})
+
+
+@pytest.mark.parametrize('primary_needs_coding', [False, True])
+def test_native_coding_preserves_physician_findings_and_order(tmp_path, primary_needs_coding):
+    from sandbox.experiments.linked.diagnosis_codes import display_candidates
+    primary = {**DIAGNOSIS, 'primary': True, 'certainty': 'working'}
+    secondary = {**DIAGNOSIS, 'code': 'X00.17', 'display': 'Unmapped fixture finding',
+                 'primary': False, 'certainty': 'working'}
+    options = [{**DIAGNOSIS, 'code': 'R68.1'}, {**DIAGNOSIS, 'code': 'R68.2'}]
+    assert display_candidates(DIAGNOSIS, [*reversed(options), {**DIAGNOSIS, 'system': 'other'}]) == options
+
+    class Role(RecordedRole):
+        def respond(self, observation):
+            if observation['action'] == 'resolve_diagnosis_coding':
+                assert primary_needs_coding and observation['coding_options'] == options
+                return {'action': 'coded_diagnoses', 'coding_option': 1, 'reason': 'Selected the matching code'}
+            answer = super().respond(observation)
+            if observation['action'] == 'assess':
+                answer['diagnoses'] = [deepcopy(secondary),
+                    {**primary, 'code': 'R00.99'} if primary_needs_coding else deepcopy(primary)]
+            return answer
+
+    class Roles:
+        def session(self, scope, role, family):
+            return Role(role, family)
+
+    class HIS(RecordedHIS):
+        def execute(self, operation, payload, context):
+            result = super().execute(operation, payload, context)
+            if operation == 'diagnosis.catalogue' and payload.get('codes') and primary_needs_coding:
+                requested = next(row for row in payload['codes'] if row['code'] == 'R00.99')
+                result['data']['coding_candidates'] = [{'requested': requested, 'matches': options}]
+            if operation == 'consultation.save':
+                self.consult = deepcopy(payload['content'])
+            return result
+
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
+    port = HIS()
+    runner = LinkedEncounterRunner(Roles(), port, medication_directory=directory, close_prescription_loop=True,
+                                   medication_names_only=True, output_dir=tmp_path)
+    run = runner.run_case(name_case(directory), run_id='coding-example', **next(iter(profiles.values())))
+    assert run['status'] == 'completed', run.get('failure_reason')
+    expected = {**primary, **options[1]} if primary_needs_coding else primary
+    assert run['artifacts']['consultation']['diagnoses'] == [secondary, expected]
+    assert port.consult['diagnoses'] == [expected]
+    assert port.consult['uncoded_secondary_diagnoses'] == [secondary]
+    assert verified_closure(run)['medication_names'] == ['EXAMPLEMED']
+
+
+def test_handoff_receipt_requires_an_actual_delivered_fact():
+    from sandbox.experiments.linked.emergency import normalize_intake_receipt, review_quote_source
+    obs = {'action': 'prepare_consultation', 'handoff': {'text': '', 'facts': [
+        {'fact_id': 'detail', 'value': '这是原文里的检查结果'}]}}
+    def source(**values):
+        reply = normalize_intake_receipt({'action': 'report_read', **values}, obs)
+        return review_quote_source(reply.get('evidence_quote'), obs, [])
+    assert source(evidence_fact_id='detail') == 0
+    assert source(evidence_fact_id='absent') is None
+    assert source(evidence_fact_id='detail', evidence_quote='A translation') is None
+    assert source(evidence_quote='A translation') is None
 
 
 def test_complete_name_workflows_and_rescoring(tmp_path):
@@ -260,6 +342,27 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
     second = write_medication_name_report(batch, rows, clinician, tmp_path / 'results')
     assert first['medication_name_list_and_note_completed'] == second['medication_name_list_and_note_completed'] == 27
     assert first['exact_name_list_matches'] == 0 and second['exact_name_list_matches'] == 27
+
+    # An explicitly frozen repeat reports only the assigned cells, including an unstarted one.
+    from sandbox.experiments.linked import assignment_repeat
+    from sandbox.experiments.linked.linked_acceptance import freeze_design
+    spec_path = batch / 'specification.json'
+    spec = json.loads(spec_path.read_text())
+    label = next(iter(profiles))
+    row = {'case_id': 'example', 'group': case['group'], 'profile': label,
+           'config_id': attempts[label]['config_id'], 'source_trace_sha256': 'a' * 64}
+    other = {**case, 'case_id': 'unused', 'patient_key': 'unused'}
+    plan = {'version': assignment_repeat.PLAN_VERSION, 'source_case_count': 2, 'selected_case_count': 1,
+            'planned_assignments': 1, 'assignments': [row]}
+    design = freeze_design([case, other], MODELS['tool_models'], reader=True, factorial=True,
+                           max_attempts=1, scenario_design=EMERGENCY)
+    spec.update(scenario_design=EMERGENCY, linked_acceptance=assignment_repeat.freeze(
+        design, plan, [case, other], profiles, plan_sha256='b' * 64))
+    spec['cases'].append({'case_id': 'unused', 'group': case['group']})
+    spec_path.write_text(json.dumps(spec))
+    (batch / 'batch_summary.json').write_text(json.dumps({'cases': []}))
+    rerun = write_medication_name_report(batch, [*rows, {**other, 'path': 'unused'}], None, tmp_path / 'repeat')
+    assert rerun['planned'] == 1 and rerun['assignment_statuses'] == {'not_run': 1}
 
     # A signed note alone, even with the correct name text, does not satisfy closure.
     event = next(e for e in run['events'] if e.get('operation') == 'order.attest' and e['event'] == 'business_operation')

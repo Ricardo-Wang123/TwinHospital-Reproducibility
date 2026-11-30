@@ -31,7 +31,11 @@ def freeze(design, plan, cases, profiles, *, plan_sha256):
                 or not re.fullmatch('[a-f0-9]{64}', row.get('source_trace_sha256', ''))):
             raise ValueError('Assignment identity or historical attribution differs')
         pairs.add(pair)
-    if {case for case, _ in pairs} != set(refs):
+    selected = {case for case, _ in pairs}
+    if 'selected_case_count' in plan:
+        if type(plan['selected_case_count']) is not int or len(selected) != plan['selected_case_count']:
+            raise ValueError('Selected source case count differs from the assignment plan')
+    elif selected != set(refs):
         raise ValueError('Every selected source case must occur in the plan')
     result = deepcopy(design)
     result.pop('target_per_disease_and_condition', None)
@@ -53,6 +57,24 @@ def units(cases, design):
     refs = {row['case_id']: row for row in cases}
     for row in design['assignment_plan']['assignments']:
         yield refs[row['case_id']], row['profile']
+
+
+def verified_rows(specification, cases, scenario_design):
+    from .linked_acceptance import linked_profiles
+    design = specification['linked_acceptance']
+    available, _ = linked_profiles(specification['models']['tool_models'], factorial=True,
+                                   scenario_design=scenario_design)
+    validated = freeze(design, design['assignment_plan'], cases, available,
+                       plan_sha256=design['assignment_plan_sha256'])
+    profiles = {p['label']: p for p in design['profiles']}
+    rows = validated['assignment_plan']['assignments']
+    for label in {r['profile'] for r in rows}:
+        conditions = available[label]
+        profile = profiles.get(label, {})
+        if (profile.get('config_id') != linked_config_id(conditions) or
+                profile.get('conditions') != {task: value.to_dict() for task, value in conditions.items()}):
+            raise ValueError('Frozen plan differs from the archived clinical conditions')
+    return rows
 
 
 def summarize(design, rows):

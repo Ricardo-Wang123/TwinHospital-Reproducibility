@@ -7,11 +7,12 @@ collects its own window; closing performs an exhaustive session scan, including
 unframed effects and late low IDs. max(event_id) is never a completeness cursor.
 """
 from __future__ import annotations
-import ast,contextvars,datetime as dt,fcntl,hashlib,importlib.util,json,os,secrets,subprocess,threading,time
+import ast,contextvars,datetime as dt,hashlib,importlib.util,json,os,secrets,subprocess,threading,time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from .native_his import ALLOWED,NativeError,NativeBlocked,write_private,digest
+from .file_lock import acquire_exclusive
 
 VERSION='committed-native-observation-2'
 ROOT=Path(__file__).resolve().parents[3]
@@ -186,7 +187,7 @@ class CaptureSession:
     def lock(self):
         with self._thread_lock:
             fd=os.open(self.lock_path,os.O_CREAT|os.O_RDWR,0o600)
-            try:fcntl.flock(fd,fcntl.LOCK_EX);yield
+            try:acquire_exclusive(fd);yield
             finally:os.close(fd)
     def log(self,event,**fields):
         with self._thread_lock:
@@ -194,7 +195,7 @@ class CaptureSession:
             data=(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n').encode()
             fd=os.open(self.journal,os.O_CREAT|os.O_APPEND|os.O_WRONLY,0o600)
             try:
-                fcntl.flock(fd,fcntl.LOCK_EX)
+                acquire_exclusive(fd)
                 with os.fdopen(fd,'ab',closefd=False) as stream:stream.write(data);stream.flush();os.fsync(fd)
             finally:os.close(fd)
         return row

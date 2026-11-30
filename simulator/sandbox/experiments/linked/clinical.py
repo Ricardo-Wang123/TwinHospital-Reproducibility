@@ -121,6 +121,13 @@ class EDChecksUnresolved(WorkflowFailure):
 
 
 def _response_shape_errors(role, observation, response, earlier_calls=()):
+    if observation.get('coding_options') and observation['action'] == 'resolve_diagnosis_coding':
+        choice = response.get('coding_option')
+        if (response.get('action') == 'coded_diagnoses' and 'coding_option' in response
+                and (choice is None or type(choice) is int and 0 <= choice < len(observation['coding_options']))
+                and isinstance(response.get('reason'), str) and response['reason'].strip()):
+            return []
+        return ['Return a zero-based coding_option from the displayed candidates, or null, with a reason.']
     if observation.get('formulary_search_required') and response.get('action') != 'search_formulary':
         return ['Look up the medication you selected in the shared formulary before correcting its code.']
     if observation.get('formulary_search') and response.get('action') == 'search_formulary':
@@ -730,7 +737,8 @@ class _Execution:
                      'copied from this material. Use the original language.')
             if observation['action'] == 'prepare_consultation':
                 base['required_response']['shape_description'] = (
-                    "Read the intake report. Return {action:'report_read',evidence_quote:string}." + quote)
+                    "Read the intake report. Return {action:'report_read',evidence_fact_id:string} "
+                    "using one fact_id from handoff.facts, or {action:'report_read',evidence_quote:string}. " + quote)
             else:
                 base['required_response']['shape_description'] = (
                     "Return {action:'chart_page_reviewed',page_number:integer,findings:string,evidence_quote:string}. "
@@ -739,6 +747,10 @@ class _Execution:
                     'You can also copy the verified value from previous_reading_receipt. You may instead identify a clinical cell as '
                     'evidence_cell:{table:integer,row:integer,field:string} with zero-based positions and its exact field name. '
                     'Historical findings describe prior encounters. The treatment decision follows chart review.')
+        if observation.get('coding_options'):
+            base['required_response']['shape_description'] = (
+                'Return {action:"coded_diagnoses",coding_option:integer|null,reason:string}. '
+                'Use the zero-based index of a verified option only if its concept matches your clinical diagnosis.')
         if observation.get('required_evidence_section'):
             base['required_response']['shape_description'] += (
                 ' Acknowledge this page with an exact short phrase from its allergy_record, '
@@ -1372,6 +1384,14 @@ class _Execution:
                 "previous_invalid_response": deepcopy(response), "contract_errors": errors,
                 "original_clinical_input_hash": original_hash,
                 "instruction": "Correct only the role/action/JSON structure using the unchanged clinical inputs. Preserve facts, decisions and uncertainty. Do not invent clinical content, infer missing facts, or claim an application action. Return the requested artifact; an old draft is not automatically accepted."}}
+            if base['action'] == 'prepare_consultation' and base.get('source_quote_required'):
+                current['schema_correction']['intake_facts'] = [
+                    {'fact_id': f['fact_id'], 'value': f['value']} for f in base['handoff']['facts']
+                    if f.get('fact_id') and isinstance(f.get('value'), str) and f['value'].strip()]
+                current['schema_correction']['instruction'] = (
+                    'Your quote could not be verified. Select the fact you reviewed by copying its fact_id '
+                    'into evidence_fact_id. Return {action:"report_read",evidence_fact_id:string}. '
+                    'You may instead copy a clinical value verbatim in its original language.')
             if base['action'] == 'document' and emergency.NOTE_HEADING_ERROR in errors:
                 current['schema_correction']['ed_note_sections_required'] = True
                 current['required_response']['shape_description'] = (
@@ -1486,6 +1506,8 @@ class _Execution:
                     response = therapy.complete_advice_review(response, correction_request)
                 if observation['action'] == 'review_ed_chart_page' and observation.get('source_quote_required'):
                     response = emergency.normalize_chart_receipt(response, observation)
+                if observation['action'] == 'prepare_consultation' and observation.get('source_quote_required'):
+                    response = emergency.normalize_intake_receipt(response, observation)
                 retained = observation.get('source_limits_review', {}).get('retained_check_results')
                 if completion := observation.get('complete_native_instructions'):
                     response = therapy.complete_administration_instructions(response, completion)
@@ -2347,8 +2369,19 @@ class _Execution:
                 self.result["artifacts"]["consultation"] = deepcopy(response)
                 self.result['artifacts'].setdefault('consultation_versions', []).append(deepcopy(response))
                 diagnoses_mapped = True
+                native_content = response
                 if self.diagnosis_catalogue:
                     diagnoses = response.get("diagnoses")
+                    if self.medication_names_only and isinstance(diagnoses, list):
+                        mapped = [d for d in diagnoses if all_mapped([d], self.diagnosis_catalogue)]
+                        uncoded = [d for d in diagnoses if d not in mapped]
+                        if uncoded and any(d.get('primary') for d in uncoded):
+                            raise WorkflowFailure('The physician primary diagnosis has no verified native code')
+                        if uncoded:
+                            native_content = {**response, 'diagnoses': mapped,
+                                              'uncoded_secondary_diagnoses': deepcopy(uncoded)}
+                            self.event('secondary_diagnoses_retained_as_text', diagnoses=deepcopy(uncoded))
+                        diagnoses = mapped
                     diagnoses_mapped = all_mapped(diagnoses, self.diagnosis_catalogue)
                     if candidate["items"] and (not isinstance(diagnoses, list) or not diagnoses):
                         raise WorkflowFailure("physician did not supply a structured diagnosis")
@@ -2356,7 +2389,7 @@ class _Execution:
                         raise WorkflowFailure("physician diagnosis is not mapped in the hospital catalogue")
                 if diagnoses_mapped:
                     self.perform("consultation.save", {"artifact_id": self.prefix + ":consultation",
-                                 "content": response, "transcript": self.physician_transcript()}, "doctor")
+                                 "content": native_content, "transcript": self.physician_transcript()}, "doctor")
                 else:
                     # Native diagnosis persistence requires a mapped diagnosis.
                     # An honest no-Rx/undetermined diagnosis remains an audited
@@ -2702,6 +2735,35 @@ class _Execution:
                 coding_candidates=deepcopy(receipt['coding_candidates']),
                 clinical_decision_changed=False)
             if all_mapped(normalized,self.diagnosis_catalogue):return result
+            if self.medication_names_only:
+                primaries = [i for i, row in enumerate(normalized) if row.get('primary') is True]
+                if len(primaries) != 1:
+                    raise WorkflowFailure('The physician must identify one primary diagnosis')
+                index = primaries[0]
+                original = diagnoses[index]
+                if all_mapped([normalized[index]], self.diagnosis_catalogue):
+                    return result
+                options = [item for group in receipt['coding_candidates']
+                           if (group['requested']['system'], group['requested']['code']) ==
+                           (normalized[index]['system'], normalized[index]['code']) for item in group['matches']]
+                if not options:
+                    raise WorkflowFailure('No verified catalogue candidate for the physician primary diagnosis')
+                correction = self.respond('doctor', {
+                    'action': 'resolve_diagnosis_coding', 'clinical_diagnosis': deepcopy(original),
+                    'coding_options': deepcopy(options),
+                    'coding_instruction': 'Select the verified code that describes this same clinical diagnosis. '
+                                          'Return its zero-based coding_option index or null if none is appropriate. '
+                                          'The original diagnosis order, certainty and secondary findings are retained.'
+                }, phase='diagnosis_coding')
+                selected = correction['coding_option']
+                self.result['artifacts'].setdefault('diagnosis_coding_returns', []).append({
+                    'original_diagnoses': deepcopy(diagnoses), 'physician_response': deepcopy(correction),
+                    'prescription_changed_by_runtime': False})
+                if selected is None:
+                    raise WorkflowFailure('The physician did not confirm a matching primary code')
+                choice = options[selected]
+                result['diagnoses'][index] = {**original, **{k: choice[k] for k in ('code', 'display', 'system')}}
+                return result
             if not self.continuous and attempt>=self.runner.limits['diagnosis_coding_returns']:
                 raise WorkflowFailure('Physician diagnosis remains outside the configured source vocabulary after coding return')
             self.activity('doctor','history_lookup')
@@ -2709,7 +2771,7 @@ class _Execution:
                 'consultation':deepcopy(result),'diagnosis_catalogue':deepcopy(self.diagnosis_catalogue),
                 'lookup_feedback':deepcopy(receipt),'remaining_coding_returns':
                     self.work_limit('diagnosis_coding_returns', attempt)-attempt,
-                'coding_instruction': 'The same-system exact display matches in lookup_feedback are verified '
+                'coding_instruction': 'The same-system vocabulary entries in lookup_feedback are verified '
                     'catalogue candidates. Confirm the code if it represents your existing diagnosis. Return '
                     'every submitted diagnosis in order, retaining its primary flag and certainty.'},phase='diagnosis_coding')
             record={'original_diagnoses':deepcopy(diagnoses),'physician_response':deepcopy(correction),

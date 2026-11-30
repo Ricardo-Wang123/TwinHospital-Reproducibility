@@ -98,7 +98,7 @@ def code_fingerprint():
              'provider_content.py', 'provider_stream.py', 'fhir_his.py', 'cases.py', 'run_batch.py',
              'batch_observation.py', 'native_observation.py', 'native_observation_analysis.py',
              'campaign.py', 'workflow_analysis.py', 'network_route.py', 'trace_evidence.py',
-             'linked_acceptance.py', 'assignment_repeat.py', 'curl_transport.py',
+             'linked_acceptance.py', 'assignment_repeat.py', 'curl_transport.py', 'file_lock.py',
              'standard_his.py', 'wst846.py', 'wst846_order.py', 'wst846_server.py', 'wst_workflow.py',
              'case_preparation/anthropometry.py', 'emergency.py', 'ed_order_actions.py', 'ed_order_history.py',
              'scenario_design.py', 'continuation.py', 'workflow_events.py', 'ed_treatment_review.py',

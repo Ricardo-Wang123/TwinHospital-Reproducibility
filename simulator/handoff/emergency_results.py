@@ -517,17 +517,8 @@ def write_report(batch, case_rows, reference_path, output):
         raise ValueError('Frozen case list and supplied manifest differ')
     # 重跑只按冻结计划选中的病例和条件计数，未生成轨迹的计划项也保留。
     if design.get('version') == assignment_repeat.VERSION:
-        available, _ = linked_profiles(spec['models']['tool_models'], factorial=True, scenario_design=DESIGN)
-        validated = assignment_repeat.freeze(design, design['assignment_plan'], frozen, available,
-                                             plan_sha256=design['assignment_plan_sha256'])
-        rows = validated['assignment_plan']['assignments']
+        rows = assignment_repeat.verified_rows(spec, frozen, DESIGN)
         selected_labels = {row['profile'] for row in rows}
-        for label in selected_labels:
-            conditions = available[label]
-            profile = profiles.get(label, {})
-            if (profile.get('config_id') != linked_config_id(conditions)
-                    or profile.get('conditions') != {task: value.to_dict() for task, value in conditions.items()}):
-                raise ValueError('Frozen plan differs from the archived clinical conditions')
         profiles = {label: profile for label, profile in profiles.items() if label in selected_labels}
         expected = {(row['case_id'], row['config_id']): (row['group'], row['config_id']) for row in rows}
     else:

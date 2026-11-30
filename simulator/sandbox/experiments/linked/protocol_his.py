@@ -6,7 +6,8 @@ explicit experiment authorization policy. It is not inferred from caller role
 strings, and is not claimed to audit the backend's independent RBAC or CA signing.
 """
 from __future__ import annotations
-import copy,fcntl,json,os,threading
+import copy,json,os,threading
+from .file_lock import acquire_exclusive
 from .native_his import NativeBlocked,NativeError,ROLE_SETTINGS,digest,write_private,now,VALID_SIGNED_REQUEST_STATES,SIGNED_REQUEST_POLICY_VERSION
 
 PROTOCOL_VERSION='paper-protocol-gateway-3'
@@ -92,7 +93,7 @@ class PaperProtocolPort:
         with self._lock:
             fd=os.open(self.root/'protocol.lock',os.O_CREAT|os.O_RDWR,0o600)
             try:
-                fcntl.flock(fd,fcntl.LOCK_EX);self.state=self._load()
+                acquire_exclusive(fd);self.state=self._load()
                 # Other wrapper instances share this lock; native writes replace state atomically.
                 if self.native.state_path.exists():self.native.state=json.loads(self.native.state_path.read_text())
                 result=self._dispatch(op,p,ctx)

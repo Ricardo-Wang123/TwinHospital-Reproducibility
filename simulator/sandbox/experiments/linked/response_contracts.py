@@ -137,7 +137,9 @@ CONTRACTS.update({
         'response_actions': ['sign_medication_names', 'ask', 'read_history'],
         'required_response': 'Return {action:"sign_medication_names",medication_names:[string],reason:string} '
         'to sign a nonempty list. Copy each exact catalogue name once, including capitalization. Use only names '
-        'for the entries. Consider any advice and address any pharmacy return. You may ask the patient with '
+        'for the entries. Explain why this list treats the assigned primary ED problem. If a pharmacist '
+        'returned it, address that concern explicitly using the available receipts, including unresolved '
+        'facts when relevant. Your signed reason travels with this version. You may ask the patient with '
         '{action:"ask",question:string}, or read a specific chart record with '
         '{action:"read_history",section:string,term:string,offset:integer,limit:integer}.',
     },
@@ -145,9 +147,12 @@ CONTRACTS.update({
         'response_actions': ['review_medication_names'],
         'allowed_decisions': ['approve', 'return'],
         'required_response': 'Return {action:"review_medication_names",decision:"approve"|"return",reason:string}. '
-        'Review the actual signed names against the available medication history, allergies and primary problem. '
-        'Return only for a specific concern the prescribing physician needs to address. Include monitoring advice '
-        'in your reason when approval is appropriate.',
+        'Read signed_physician_reason and prescribing_clarifications for this version. Review the signed '
+        'names for the assigned primary ED problem against the available chart and any initial working '
+        'assessment. This task reviews drug names. Distinguish a concrete problem with prescribing a name '
+        'from a dose adjustment, future monitoring or a question already answered as unknown. Return if '
+        'a material concern about the name remains and identify the change or evidence needed. Include '
+        'monitoring advice in your reason when approval is appropriate.',
     },
 })
 
