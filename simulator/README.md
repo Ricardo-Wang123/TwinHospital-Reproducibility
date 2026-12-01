@@ -129,10 +129,14 @@ frozen catalogue. OpenHIS receives the product identifier and one catalogue unit
 simulated billing. The readback records this quantity as a system default and scoring excludes it.
 The physician supplies only the drug name. Dose, route and frequency are left blank.
 Completion requires readback of the issued prescription and the locked note.
+If the working diagnosis code cannot be verified, the physician can reformulate the catalogue
+lookup and explicitly confirm a returned code for the same clinical diagnosis.
 Report these runs with the MIMIC reference file to compare the recorded primary-order names. Supply a
 clinician reference with a `medication_names` array for each case ID to score the same signed lists again.
-Capitalization is preserved in validation and scoring. Names absent from the selectable catalogue are
-reported as reference coverage gaps.
+Capitalization is preserved for signed names and exact name comparisons. The MIMIC report also
+compares the active ingredients in the documented primary regimen with those of the signed
+catalogue products. It reports coverage gaps separately for literal names and active ingredients.
+Agreement at the ingredient level does not establish agreement on dose, route or formulation.
 
 Adding `--quick` to `handoff.inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. Set `--workers` at configuration time to select parallelism. [Workflow definitions](../study/README.md)
 

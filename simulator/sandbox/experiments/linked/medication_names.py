@@ -139,6 +139,8 @@ def sign_and_review(execution, consultation, condition):
                         {**context, 'action': 'sign_medication_names', 'available_medication_names': existing},
                         phase=f'prescribing_names_signature_{revision}')
         names = chosen['medication_names']
+        if not names or len(set(names)) != len(names) or not set(names) <= execution.medication_directory.orderable_names:
+            raise WorkflowFailure('A signature requires distinct, exact names from the frozen hospital formulary')
         version_id = execution.prefix + ':medication-names:' + str(revision + 1)
         signed = {'version_id': version_id, 'patient_id': execution.context['patient_id'],
                   'encounter_id': execution.context['encounter_id'], 'medication_names': deepcopy(names),

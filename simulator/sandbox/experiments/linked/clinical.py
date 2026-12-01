@@ -121,7 +121,14 @@ class EDChecksUnresolved(WorkflowFailure):
 
 
 def _response_shape_errors(role, observation, response, earlier_calls=()):
-    if observation.get('coding_options') and observation['action'] == 'resolve_diagnosis_coding':
+    if 'coding_options' in observation and observation['action'] == 'resolve_diagnosis_coding':
+        if response.get('action') == 'lookup_diagnosis_code':
+            if (observation.get('coding_lookup_allowed')
+                    and set(response) == {'action', 'code', 'system', 'display'}
+                    and all(isinstance(response[k], str) and 0 < len(response[k].strip()) <= limit
+                            for k, limit in (('code', 24), ('system', 96), ('display', 160)))):
+                return []
+            return ['Return a code, declared system and concise search wording for the same diagnosis.']
         choice = response.get('coding_option')
         if (response.get('action') == 'coded_diagnoses' and 'coding_option' in response
                 and (choice is None or type(choice) is int and 0 <= choice < len(observation['coding_options']))
@@ -747,10 +754,17 @@ class _Execution:
                     'You can also copy the verified value from previous_reading_receipt. You may instead identify a clinical cell as '
                     'evidence_cell:{table:integer,row:integer,field:string} with zero-based positions and its exact field name. '
                     'Historical findings describe prior encounters. The treatment decision follows chart review.')
-        if observation.get('coding_options'):
+        if 'coding_options' in observation:
             base['required_response']['shape_description'] = (
                 'Return {action:"coded_diagnoses",coding_option:integer|null,reason:string}. '
                 'Use the zero-based index of a verified option only if its concept matches your clinical diagnosis.')
+            if observation.get('coding_lookup_allowed'):
+                base['allowed_response_actions'] = [*base['allowed_response_actions'], 'lookup_diagnosis_code']
+                base['required_response']['shape_description'] += (
+                    ' If the options do not match, first return '
+                    '{action:"lookup_diagnosis_code",code:string,system:string,display:string}. '
+                    'Search for the same clinical concept using an alternative code or shorter diagnosis wording. '
+                    'Use null only when you cannot confirm a matching code after lookup.')
         if observation.get('required_evidence_section'):
             base['required_response']['shape_description'] += (
                 ' Acknowledge this page with an exact short phrase from its allergy_record, '
@@ -2759,22 +2773,7 @@ class _Execution:
                 options = [item for group in receipt['coding_candidates']
                            if (group['requested']['system'], group['requested']['code']) ==
                            (normalized[index]['system'], normalized[index]['code']) for item in group['matches']]
-                if not options:
-                    raise WorkflowFailure('No verified catalogue candidate for the physician primary diagnosis')
-                correction = self.respond('doctor', {
-                    'action': 'resolve_diagnosis_coding', 'clinical_diagnosis': deepcopy(original),
-                    'coding_options': deepcopy(options),
-                    'coding_instruction': 'Select the verified code that describes this same clinical diagnosis. '
-                                          'Return its zero-based coding_option index or null if none is appropriate. '
-                                          'The original diagnosis order, certainty and secondary findings are retained.'
-                }, phase='diagnosis_coding')
-                selected = correction['coding_option']
-                self.result['artifacts'].setdefault('diagnosis_coding_returns', []).append({
-                    'original_diagnoses': deepcopy(diagnoses), 'physician_response': deepcopy(correction),
-                    'prescription_changed_by_runtime': False})
-                if selected is None:
-                    raise WorkflowFailure('The physician did not confirm a matching primary code')
-                choice = options[selected]
+                choice = self.confirm_primary_code(diagnoses, original, options, receipt)
                 result['diagnoses'][index] = {**original, **{k: choice[k] for k in ('code', 'display', 'system')}}
                 return result
             if not self.continuous and attempt>=self.runner.limits['diagnosis_coding_returns']:
@@ -2798,6 +2797,51 @@ class _Execution:
             result['diagnoses']=[{**deepcopy(old),**{k:new[k] for k in ('code','display','system')}}
                                   for old,new in zip(diagnoses,corrected)]
         raise AssertionError('unreachable coding return')
+
+    def confirm_primary_code(self, diagnoses, original, options, feedback):
+        """Let the physician search the verified vocabulary without changing the assessment."""
+        max_queries = self.runner.limits['diagnosis_coding_returns']
+        options = {(item['system'], item['code']): item for item in options}
+        searched = {tuple(str(original.get(k, '')).strip().casefold()
+                          for k in ('code', 'system', 'display'))}
+        for attempt in range(max_queries + 1):
+            choices = list(options.values())
+            correction = self.respond('doctor', {
+                'action': 'resolve_diagnosis_coding', 'clinical_diagnosis': deepcopy(original),
+                'coding_options': deepcopy(choices), 'lookup_feedback': deepcopy(feedback),
+                'coding_lookup_allowed': attempt < max_queries,
+                'coding_instruction': 'Confirm a code for the same clinical diagnosis. Preserve the assessment, '
+                                      'primary status, certainty and treatment. An alternate query is a lookup, '
+                                      'and only a returned option can be confirmed.'
+            }, phase='diagnosis_coding')
+            self.result['artifacts'].setdefault('diagnosis_coding_returns', []).append({
+                'original_diagnoses': deepcopy(diagnoses), 'coding_options': deepcopy(choices),
+                'physician_response': deepcopy(correction), 'prescription_changed_by_runtime': False})
+            if correction['action'] == 'coded_diagnoses':
+                selected = correction['coding_option']
+                if selected is None:
+                    raise WorkflowFailure('The physician did not confirm a matching primary code')
+                choice = choices[selected]
+                if not all_mapped([choice], self.diagnosis_catalogue):
+                    self.diagnosis_catalogue.append(deepcopy(choice))
+                return choice
+            query = {k: correction[k].strip() for k in ('code', 'system', 'display')}
+            key = tuple(value.casefold() for value in query.values())
+            if key in searched:
+                feedback = {'requested': query, 'status': 'already_searched'}
+                continue
+            searched.add(key)
+            self.activity('doctor', 'history_lookup')
+            page = self.perform('diagnosis.catalogue', {'codes': [query]}, 'doctor', write=False)
+            feedback = {k: page.get(k, []) for k in ('items', 'unmapped', 'coding_candidates')}
+            returned = feedback['items'] + [item for group in feedback['coding_candidates']
+                                            for item in group['matches']]
+            for item in returned:
+                options.setdefault((item['system'], item['code']), item)
+            self.event('diagnosis_codes_looked_up', requested=[query], returned=deepcopy(feedback['items']),
+                       unmapped=deepcopy(feedback['unmapped']),
+                       coding_candidates=deepcopy(feedback['coding_candidates']), clinical_decision_changed=False)
+        raise WorkflowFailure('The physician did not confirm a matching primary code after catalogue lookup')
 
     def prescribing_response(self, observation):
         condition = self.scenario_conditions['prescription']

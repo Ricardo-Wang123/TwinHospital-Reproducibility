@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from handoff.medication_name_results import compare_names, write_medication_name_report
+from handoff.emergency_results import PRIMARY_SCOPE, product_ingredients
+from handoff.medication_name_results import compare_names, compare_primary_ingredients, write_medication_name_report
 from sandbox.experiments.linked.chart import HistoryChart
 from sandbox.experiments.linked.clinical import LinkedEncounterRunner
 from sandbox.experiments.linked.contracts import WorkflowFailure, digest, runtime_case
@@ -44,6 +45,22 @@ def test_exact_name_membership_and_reference_replacement():
                          directory.orderable_names)['exact_match'] is False
     assert compare_names(['ExampleMed'], {'medication_names': ['ExampleMed']},
                          directory.orderable_names)['exact_match'] is True
+
+
+def test_source_preparation_labels_do_not_prevent_ingredient_comparison():
+    products = [{'name': name} for name in ('Ipratropium', 'Insulin Human Regular', 'Insulin')]
+    by_name = {p['name']: product_ingredients(p) for p in products}
+    available = set().union(*by_name.values())
+    for name, order_label, ingredient in (
+        ('Ipratropium', 'Ipratropium Bromide Neb', 'ipratropium'),
+        ('Insulin Human Regular', 'Insulin Human Regular 100 Units / 100 mL 0.9% Sodium Chloride',
+         'insulin human regular'),
+    ):
+        reference = {'scope': PRIMARY_SCOPE, 'continued': [], 'added': [ingredient],
+                     'medication_evidence': {ingredient: {'ed_orders': [{'drug': [order_label]}]}}}
+        assert compare_names([name], reference, by_name.keys())['exact_match'] is None
+        assert compare_primary_ingredients([name], reference, by_name, available)['exact_match'] is True
+        assert compare_primary_ingredients(['Insulin'], reference, by_name, available)['exact_match'] is False
 
 
 class RecordedRole:
@@ -273,8 +290,8 @@ def test_repeated_patient_question_receives_actionable_correction(tmp_path):
     assert sum(c.get('status') == 'invalid_schema' for c in run['calls']) == 2
 
 
-@pytest.mark.parametrize('primary_needs_coding', [False, True])
-def test_native_coding_preserves_physician_findings_and_order(tmp_path, primary_needs_coding):
+@pytest.mark.parametrize('coding_mode', ['mapped', 'suggestion', 'new_lookup'])
+def test_native_coding_preserves_physician_findings_and_order(tmp_path, coding_mode):
     from sandbox.experiments.linked.diagnosis_codes import display_candidates
     primary = {**DIAGNOSIS, 'primary': True, 'certainty': 'working'}
     secondary = {**DIAGNOSIS, 'code': 'X00.17', 'display': 'Unmapped fixture finding',
@@ -285,12 +302,16 @@ def test_native_coding_preserves_physician_findings_and_order(tmp_path, primary_
     class Role(RecordedRole):
         def respond(self, observation):
             if observation['action'] == 'resolve_diagnosis_coding':
-                assert primary_needs_coding and observation['coding_options'] == options
-                return {'action': 'coded_diagnoses', 'coding_option': 1, 'reason': 'Selected the matching code'}
+                if coding_mode == 'new_lookup' and not observation['coding_options']:
+                    return {'action': 'lookup_diagnosis_code', **options[1]}
+                expected_options = options if coding_mode == 'suggestion' else [options[1]]
+                assert coding_mode != 'mapped' and observation['coding_options'] == expected_options
+                return {'action': 'coded_diagnoses', 'coding_option': len(expected_options) - 1,
+                        'reason': 'Selected the matching code'}
             answer = super().respond(observation)
             if observation['action'] == 'assess':
                 answer['diagnoses'] = [deepcopy(secondary),
-                    {**primary, 'code': 'R00.99'} if primary_needs_coding else deepcopy(primary)]
+                    {**primary, 'code': 'R00.99'} if coding_mode != 'mapped' else deepcopy(primary)]
             return answer
 
     class Roles:
@@ -300,9 +321,12 @@ def test_native_coding_preserves_physician_findings_and_order(tmp_path, primary_
     class HIS(RecordedHIS):
         def execute(self, operation, payload, context):
             result = super().execute(operation, payload, context)
-            if operation == 'diagnosis.catalogue' and payload.get('codes') and primary_needs_coding:
-                requested = next(row for row in payload['codes'] if row['code'] == 'R00.99')
-                result['data']['coding_candidates'] = [{'requested': requested, 'matches': options}]
+            if operation == 'diagnosis.catalogue' and payload.get('codes'):
+                codes = {row['code']: row for row in payload['codes']}
+                if coding_mode == 'suggestion' and 'R00.99' in codes:
+                    result['data']['coding_candidates'] = [{'requested': codes['R00.99'], 'matches': options}]
+                if coding_mode == 'new_lookup' and options[1]['code'] in codes:
+                    result['data']['items'] = [options[1]]
             if operation == 'consultation.save':
                 self.consult = deepcopy(payload['content'])
             return result
@@ -314,7 +338,7 @@ def test_native_coding_preserves_physician_findings_and_order(tmp_path, primary_
                                    medication_names_only=True, output_dir=tmp_path)
     run = runner.run_case(name_case(directory), run_id='coding-example', **next(iter(profiles.values())))
     assert run['status'] == 'completed', run.get('failure_reason')
-    expected = {**primary, **options[1]} if primary_needs_coding else primary
+    expected = {**primary, **options[1]} if coding_mode != 'mapped' else primary
     assert run['artifacts']['consultation']['diagnoses'] == [secondary, expected]
     assert port.consult['diagnoses'] == [expected]
     assert port.consult['uncoded_secondary_diagnoses'] == [secondary]

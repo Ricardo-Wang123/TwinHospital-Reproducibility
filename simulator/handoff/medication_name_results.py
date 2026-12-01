@@ -11,7 +11,7 @@ from sandbox.experiments.linked.emergency import receipt, verified_closure
 from sandbox.experiments.linked.formulary_search import directory_for_case
 from sandbox.experiments.linked.scenario_design import execution_checks
 
-from .emergency_results import recorded_runs
+from .emergency_results import PRIMARY_SCOPE, primary_regimen, product_ingredients, recorded_runs
 
 
 def exact_names(values):
@@ -43,6 +43,16 @@ def compare_names(signed, reference, directory):
             'exact_match': None if unavailable else expected == observed}
 
 
+def compare_primary_ingredients(signed, reference, directory_ingredients, available):
+    """Score the source-verified active ingredients separately from literal names."""
+    expected = set().union(*primary_regimen(reference).values())
+    observed = set().union(*(directory_ingredients[name] for name in signed))
+    unavailable = expected - available
+    return {'matched': sorted(expected & observed), 'missing_selectable': sorted((expected & available) - observed),
+            'additional': sorted(observed - expected), 'unavailable_reference_ingredients': sorted(unavailable),
+            'exact_match': None if unavailable else expected == observed}
+
+
 def write_medication_name_report(batch, case_rows, reference_path, output):
     batch, output = Path(batch), Path(output)
     spec = json.loads((batch / 'specification.json').read_bytes())
@@ -65,6 +75,8 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
     if directory is None:
         raise ValueError('The comparison needs its frozen formulary.')
     directory.require_mimic_products()
+    ingredients_by_name = {product['name']: product_ingredients(product) for product in directory.products.values()}
+    available_ingredients = set().union(*ingredients_by_name.values())
     reference_bytes = Path(reference_path).read_bytes() if reference_path else None
     gold = json.loads(reference_bytes) if reference_bytes is not None else None
     if gold is not None:
@@ -96,22 +108,29 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
             if not set(proof['medication_names']) <= directory.orderable_names:
                 raise ValueError('The approved list contains a name outside the frozen catalogue.')
             if gold is not None:
-                comparison = compare_names(proof['medication_names'], gold[case['case_id']], directory.orderable_names)
+                reference = gold[case['case_id']]
+                comparison = compare_names(proof['medication_names'], reference, directory.orderable_names)
+                ingredient_comparison = (compare_primary_ingredients(
+                    proof['medication_names'], reference, ingredients_by_name, available_ingredients)
+                    if 'medication_names' not in reference and reference.get('scope') == PRIMARY_SCOPE else None)
             else:
                 comparison = None
+                ingredient_comparison = None
         except (WorkflowFailure, KeyError, TypeError, ValueError) as error:
             row.update(status='verification_failed', failure_reason=str(error))
             continue
         versions = run['artifacts']['medication_name_versions']
         row.update(medication_names=proof['medication_names'], locked_note_id=proof['document_id'],
                    pharmacy_returns=sum(v['review']['decision'] == 'return' for v in versions),
-                   comparison=comparison)
+                   comparison=comparison, primary_ingredient_comparison=ingredient_comparison)
         billing = receipt(run, 'order.save', 'order_id', proof['order_id'])['data'].get('billing_quantity')
         if billing is not None:
             row['billing_quantity'] = billing
     rows = list(expected.values())
     statuses = dict(Counter(row['status'] for row in rows))
     comparisons = [row['comparison'] for row in rows if row.get('comparison') is not None]
+    ingredient_comparisons = [row['primary_ingredient_comparison'] for row in rows
+                              if row.get('primary_ingredient_comparison') is not None]
     frozen_reference = sha256(reference_bytes).hexdigest() if reference_bytes is not None else None
     report = {'planned': len(rows), 'assignment_statuses': statuses,
               'medication_name_list_and_note_completed': statuses.get('completed', 0),
@@ -121,6 +140,14 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
               'exact_name_list_matches': sum(c['exact_match'] is True for c in comparisons),
               **{key: sum(len(c[key]) for c in comparisons)
                  for key in ('matched', 'missing_selectable', 'additional', 'unavailable_reference_names')}}
+    if ingredient_comparisons:
+        report['primary_ingredients'] = {
+            'scored': len(ingredient_comparisons),
+            'fully_selectable_references': sum(c['exact_match'] is not None for c in ingredient_comparisons),
+            'exact_ingredient_set_matches': sum(c['exact_match'] is True for c in ingredient_comparisons),
+            **{key: sum(len(c[key]) for c in ingredient_comparisons) for key in
+               ('matched', 'missing_selectable', 'additional', 'unavailable_reference_ingredients')},
+        }
     directory_path = output / (f'medication_names_{frozen_reference}' if frozen_reference else 'medication_names_workflow')
     directory_path.mkdir(mode=0o700, parents=True, exist_ok=True)
     for file, payload in (('summary.json', report), ('assignments.private.json', rows)):
