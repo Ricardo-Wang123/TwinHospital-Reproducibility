@@ -1219,10 +1219,11 @@ class _Execution:
         current = base
         corrections = []
         schema_corrections = syntax_corrections = 0
+        repeated_lookup_corrections = 0
         order_completion_requested = False
         total_corrections = (RESPONSE_CONTRACT_POLICY['max_schema_corrections']
                              + RESPONSE_CONTRACT_POLICY['max_syntax_corrections'])
-        for correction in range(total_corrections + 2):
+        for correction in range(total_corrections + 4):
             try:
                 response = self._respond_once(role, current, phase=phase, family=family,
                                               correction=correction, original_input_hash=original_hash)
@@ -1358,6 +1359,12 @@ class _Execution:
             permitted = (schema_corrections < RESPONSE_CONTRACT_POLICY["max_schema_corrections"]
                          and (unconfirmed_deferral or empty_actions
                               or schema_correction_allowed(response, observation.get('action'))))
+            repeated_lookup = (role == 'doctor' and base.get('action') == 'sign_medication_names'
+                               and response.get('action') in {'ask', 'read_history'}
+                               and errors and errors[0].startswith('That exact question or chart page'))
+            if repeated_lookup and repeated_lookup_corrections < 2:
+                repeated_lookup_corrections += 1
+                permitted = True
             complete_declared_order = bool(self.post_signature_review and declared_actions
                                            and not order_completion_requested)
             permitted = permitted or complete_declared_order
@@ -1384,6 +1391,12 @@ class _Execution:
                 "previous_invalid_response": deepcopy(response), "contract_errors": errors,
                 "original_clinical_input_hash": original_hash,
                 "instruction": "Correct only the role/action/JSON structure using the unchanged clinical inputs. Preserve facts, decisions and uncertainty. Do not invent clinical content, infer missing facts, or claim an application action. Return the requested artifact; an old draft is not automatically accepted."}}
+            if repeated_lookup:
+                current['schema_correction']['instruction'] = (
+                    'This question or chart page already received the response shown in '
+                    'clinical_context.prescribing_clarifications. Review the answer, including any '
+                    'unknown detail. Ask about a different available fact, search the formulary, '
+                    'or sign your own nonempty medication-name decision using the available information.')
             if base['action'] == 'prepare_consultation' and base.get('source_quote_required'):
                 current['schema_correction']['intake_facts'] = [
                     {'fact_id': f['fact_id'], 'value': f['value']} for f in base['handoff']['facts']

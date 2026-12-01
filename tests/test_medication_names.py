@@ -237,6 +237,42 @@ def test_returned_chart_page_and_unanswered_question_do_not_repeat():
     assert not response_errors(observation, {**ask, 'question': 'When did it start?'})
 
 
+def test_repeated_patient_question_receives_actionable_correction(tmp_path):
+    question = 'When did the symptom start?'
+
+    class RepeatingRole(RecordedRole):
+        def __init__(self, role, family, first_signature):
+            super().__init__(role, family)
+            self.first_signature = first_signature
+            self.questions = 0
+
+        def respond(self, observation):
+            if observation['action'] == 'sign_medication_names' and self.first_signature:
+                if self.questions < 3:
+                    if self.questions == 2:
+                        instruction = observation['schema_correction']['instruction']
+                        assert 'clinical_context.prescribing_clarifications' in instruction
+                        assert 'sign your own' in instruction
+                    self.questions += 1
+                    return {'action': 'ask', 'question': question}
+            if observation['action'] == 'answer' and observation['question'] == question:
+                return {'action': 'answer', 'expressed_fact_ids': [], 'unanswered': True}
+            return super().respond(observation)
+
+    class Roles:
+        def session(self, scope, role, family):
+            return RepeatingRole(role, family, scope.endswith(':prescribing_names_signature_0'))
+
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
+    runner = LinkedEncounterRunner(Roles(), RecordedHIS(), medication_directory=directory,
+                                   close_prescription_loop=True, medication_names_only=True, output_dir=tmp_path)
+    run = runner.run_case(name_case(directory), run_id='repeated-question', **next(iter(profiles.values())))
+    assert run['status'] == 'completed', run.get('failure_reason')
+    assert verified_closure(run)['medication_names'] == ['EXAMPLEMED']
+    assert sum(c.get('status') == 'invalid_schema' for c in run['calls']) == 2
+
+
 @pytest.mark.parametrize('primary_needs_coding', [False, True])
 def test_native_coding_preserves_physician_findings_and_order(tmp_path, primary_needs_coding):
     from sandbox.experiments.linked.diagnosis_codes import display_candidates
