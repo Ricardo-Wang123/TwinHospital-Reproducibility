@@ -135,9 +135,10 @@ CONTRACTS.update({
     },
     'sign_medication_names': {
         'response_actions': ['sign_medication_names', 'ask', 'read_history'],
-        'required_response': 'Return {action:"sign_medication_names",medication_names:[string],reason:string} '
-        'to sign a nonempty list. Copy each exact catalogue name once, including capitalization. Use only names '
-        'for the entries. Explain why this list treats the assigned primary ED problem. If a pharmacist '
+        'required_response': 'Return {action:"sign_medication_names",'
+        'medications:[{name:string,reason:string,evidence_id:string}],reason:string} '
+        'to sign a nonempty list. Copy each exact catalogue name once, including capitalization. '
+        'The top-level reason summarizes the plan. If a pharmacist '
         'returned it, address that concern explicitly using the available receipts, including unresolved '
         'facts when relevant. Your signed reason travels with this version. You may ask the patient with '
         '{action:"ask",question:string}, or read a specific chart record with '
@@ -147,7 +148,7 @@ CONTRACTS.update({
         'response_actions': ['review_medication_names'],
         'allowed_decisions': ['approve', 'return'],
         'required_response': 'Return {action:"review_medication_names",decision:"approve"|"return",reason:string}. '
-        'Read signed_physician_reason and prescribing_clarifications for this version. Review the signed '
+        'Read signed_physician_reason, signed_medication_rationales and prescribing_clarifications for this version. Review the signed '
         'names for the assigned primary ED problem against the available chart and any initial working '
         'assessment. This task reviews drug names. Distinguish a concrete problem with prescribing a name '
         'from a dose adjustment, future monitoring or a question already answered as unknown. Return if '

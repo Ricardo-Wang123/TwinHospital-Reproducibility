@@ -38,6 +38,8 @@ ACTIVITY_TYPES = {
     'documentation': 'note_production',
 }
 SENSITIVITY_FRACTION = .5
+NOTE_WORK = {'brief_documentation', 'note_supplementation', 'documentation',
+             'note_review', 'note_rework', 'attestation'}
 
 
 def diagnosis_group(code, system):
@@ -77,19 +79,84 @@ def first_treatment_dialogue(run):
     return observation.get('clinical_context', observation).get('conversation')
 
 
-def note_comparisons(run, stages):
-    if not (stages.get('locked_ed_note_with_disposition') and stages.get('reviewed_signed_prescription')):
+def note_comparisons(run, stages=None, *, closure=None):
+    if closure is None and not (stages and stages.get('locked_ed_note_with_disposition')
+                                and stages.get('reviewed_signed_prescription')):
         return {}
-    from sandbox.experiments.linked.emergency import note_order_disposition_check
+    from sandbox.experiments.linked.emergency import note_order_disposition_check, verified_closure
+    from sandbox.experiments.linked.medication_rationale import authored_note_text
 
     artifacts = run['artifacts']
-    codes = {item['drug_code'] for item in artifacts['final_prescription']['items']}
-    disposition = artifacts['ed_disposition']['code']
+    names_only = run.get('medication_names_only') is True
+    if names_only:
+        verified = closure if closure is not None else verified_closure(run)
+        orders, disposition = verified['medication_names'], verified['disposition']
+    else:
+        orders = {item['drug_code'] for item in artifacts['final_prescription']['items']}
+        disposition = artifacts['ed_disposition']['code']
     versions = artifacts.get('note_versions') or []
     first = (versions[0].get('content') or {}).get('text') if versions else None
     signed = artifacts['attested_note']['content']['text']
-    return {name: note_order_disposition_check(text, codes, disposition)
+    return {name: note_order_disposition_check(authored_note_text(text), orders, disposition,
+                                               exact_medication_names=names_only)
             for name, text in [('draft', first), ('signed', signed)] if text}
+
+
+def medication_name_process_measures(run, closure):
+    """Compute process measures from a verified ED closure with a versioned name list."""
+    first = run['artifacts']['medication_name_versions'][0]
+    signature = next(event for event in run['events'] if event['event'] == 'medication_names_signed'
+                     and event['version_id'] == first['version_id'])
+    queries = [event for event in run['events'] if event['sequence'] < signature['sequence']
+               and event['event'] == 'history_lookup' and event.get('request', {}).get('term')]
+    observation = next(call['observation'] for call in run['calls'] if call['sequence'] == first['physician_call'])
+    prior = set(observation.get('physician_initial_medication_names', []))
+    advice = set((observation.get('medication_name_advice') or {}).get('medication_names', [])) - prior
+    first_names = set(first['medication_names'])
+    note_steps = [a['activity_type'] for a in run['activities']
+                  if a['role'] == 'doctor' and a['stage'] == 'documentation'
+                  and a['activity_type'] in NOTE_WORK]
+    return {
+        'presign_chart_queries': len(queries),
+        'presign_queries_delivering_new_records': sum(bool(event.get('new_record_refs'))
+            and event.get('accepted_into_context') is True for event in queries),
+        'new_ai_names': len(advice),
+        'new_ai_names_in_first_signature': len(advice & first_names),
+        'returned_prescription_names_changed': (first_names != set(closure['medication_names'])
+                                               if first['review']['decision'] == 'return' else None),
+        'physician_note_actions': len(note_steps),
+        'physician_note_rework_actions': note_steps.count('note_rework'),
+    }
+
+
+def medication_name_process_summary(rows):
+    """Preserve the numerators and eligible denominators for each measure."""
+    measured = [row['process_measures'] for row in rows]
+    returned = [m['returned_prescription_names_changed'] for m in measured
+                if m['returned_prescription_names_changed'] is not None]
+    note_counts = {}
+    for field in ('medication', 'disposition'):
+        paired = [(row['note_consistency']['draft'][field], row['note_consistency']['signed'][field])
+                  for row in rows if {'draft', 'signed'} <= row['note_consistency'].keys()]
+        note_counts[field] = {
+            'paired_notes': len(paired),
+            'draft_matches': sum(draft == 'match' for draft, _ in paired),
+            'signed_matches': sum(signed == 'match' for _, signed in paired),
+            'draft_issues': sum(draft != 'match' for draft, _ in paired),
+            'resolved_draft_issues': sum(draft != 'match' and signed == 'match' for draft, signed in paired),
+        }
+    return {
+        'verified_closures': len(rows),
+        'presign_chart_queries': sum(m['presign_chart_queries'] for m in measured),
+        'presign_queries_delivering_new_records': sum(m['presign_queries_delivering_new_records'] for m in measured),
+        'new_ai_names': sum(m['new_ai_names'] for m in measured),
+        'new_ai_names_in_first_signature': sum(m['new_ai_names_in_first_signature'] for m in measured),
+        'returned_with_verified_closure': len(returned),
+        'returned_prescription_names_changed': sum(returned),
+        'physician_note_actions': sum(m['physician_note_actions'] for m in measured),
+        'physician_note_rework_actions': sum(m['physician_note_rework_actions'] for m in measured),
+        'authored_note_fields': note_counts,
+    }
 
 
 def artifact_measures(run, stages, reference, group, *, note_checks=None):

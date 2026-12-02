@@ -22,6 +22,8 @@ Both assisted conditions use the standard opening followed by a physician-select
 
 All three conditions use one prescribing decision and the same hospital formulary. The pharmacist reviews every signed version. The same physician resolves the concerns on each return, validates the complete prescription, and signs it again. OpenHIS links the signatures and reviews and verifies the current approved regimen. [Condition definitions](../simulator/sandbox/experiments/linked/scenario_design.py)
 
+Each signed medication name carries the treating physician's reason and a supporting excerpt identified in the physician's input for that signature. The final approved rationale is copied into the locked SOAP Plan. The evaluator can verify source linkage for individual choices in the private trace.
+
 ## Documentation
 
 | Condition | Workflow |

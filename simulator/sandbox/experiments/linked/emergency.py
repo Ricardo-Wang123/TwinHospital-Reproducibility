@@ -593,7 +593,7 @@ def lab_report_view(rows, phase):
     return sorted(panels.values(), key=lambda item: item['report_hour'])
 
 
-def soap_sections(text):
+def soap_sections(text, *, preserve_text=False):
     """Return the four documented sections when the signed text follows the study template."""
     if not isinstance(text, str):
         return {}
@@ -603,17 +603,21 @@ def soap_sections(text):
                'plan': 'Plan', '计划': 'Plan', '诊疗计划': 'Plan'}
     blocks = {}
     current = None
-    for line in text.splitlines():
-        line = line.strip().strip('# ').replace('**', '').strip()
+    for raw_line in text.splitlines():
+        line = raw_line.strip().strip('# ').strip()
+        if not preserve_text:
+            line = line.replace('**', '').strip()
         parts = re.split(r'[:：]', line, maxsplit=1)
-        heading = aliases.get(parts[0].strip().casefold())
+        heading = aliases.get(parts[0].replace('**', '').strip().casefold())
         if heading:
             if heading in blocks:
                 return {}
             current = heading
+            if preserve_text and len(parts) == 2 and parts[0].count('**') % 2:
+                parts[1] = parts[1].removeprefix('**')
             blocks[current] = [parts[1].strip()] if len(parts) == 2 else []
         elif line and current:
-            blocks[current].append(line)
+            blocks[current].append(raw_line.strip() if preserve_text else line)
     result = {name: '\n'.join(lines).strip() for name, lines in blocks.items()}
     return result if tuple(result) == NOTE_HEADINGS and all(result.values()) else {}
 
@@ -641,18 +645,24 @@ def format_soap_headings(text):
     return formatted if soap_sections(formatted) else text
 
 
-def note_order_disposition_check(text, codes, disposition):
+def note_order_disposition_check(text, codes, disposition, *, exact_medication_names=False):
     """Compare clinician-authored Plan entries to the verified same-visit state."""
-    plan = soap_sections(text).get('Plan', '')
+    plan = soap_sections(text, preserve_text=exact_medication_names).get('Plan', '')
     medication_field = '(?:' + re.escape(NOTE_MEDICATION_LABEL) + '|ED medications?)'
-    medications = re.findall(r'^\s*' + medication_field + r'\s*[:：]\s*(.+)$', plan, re.I | re.M)
-    dispositions = re.findall(r'^\s*' + re.escape(NOTE_DISPOSITION_LABEL) + r'\s*[:：]\s*(.+)$', plan, re.I | re.M)
-    recorded = ({value.strip().casefold() for value in medications[0].split('|') if value.strip()}
+    plan_field = (r'^[ \t]*(?:[-*#]+[ \t]+)?'
+                  r'(?:{label}[ \t]*[:：]|\*\*{label}(?:\*\*[ \t]*[:：]|[ \t]*[:：]\*\*))'
+                  r'[ \t]*(\S[^\r\n]*)$')
+    medications = re.findall(plan_field.format(label=medication_field), plan, re.I | re.M)
+    dispositions = re.findall(plan_field.format(label=re.escape(NOTE_DISPOSITION_LABEL)), plan, re.I | re.M)
+    recorded = ({value.strip() for value in medications[0].split('|') if value.strip()}
                 if len(medications) == 1 else set())
+    expected = set(codes)
+    if not exact_medication_names:
+        recorded = {value.casefold() for value in recorded}
+        expected = {value.casefold() for value in expected}
     explicit_medication_state = bool(recorded)
-    if recorded == {'none'}:
+    if recorded != expected and {value.casefold() for value in recorded} == {'none'}:
         recorded.clear()
-    expected = {code.casefold() for code in codes}
     no_orders = re.search(r'(?:^|[.!?。；\n])\s*(?:no (?:ed )?(?:medications?|(?:medication )?orders?) '
                           r'(?:(?:were|was) )?(?:prescribed|issued|ordered)|'
                           r'(?:本次急诊)?(?:未开药|未开具(?:任何)?(?:药物|处方)))'
@@ -892,6 +902,10 @@ def signed_note(run, patient, encounter):
     if run.get('medication_names_only'):
         require(body.get('approved_medication_names') == artifacts.get('approved_medication_names'),
                 'locked ED note differs from the approved medication-name list')
+        from .medication_rationale import PROTOCOL, carry_into_note
+        if artifacts.get('medication_name_review_protocol') == PROTOCOL:
+            require(body == carry_into_note(body, artifacts['approved_medication_rationales']),
+                    'locked ED note differs from the approved per-medication rationales')
     if artifacts.get('ed_allergy_updates'):
         require(body.get('ed_allergy_history', {}).get('updates') == artifacts['ed_allergy_updates'],
                 'signed note differs from the released allergy history')

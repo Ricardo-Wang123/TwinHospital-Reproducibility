@@ -342,10 +342,22 @@ def response_format(messages):
         if action == 'sign_medication_names' and not observation.get('require_medication_name_decision'):
             choices.extend([history_query_format(observation),
                             closed_object({'action': {'enum': ['ask']}, 'question': {'type': 'string'}})])
-        if available := observation['available_medication_names']:
-            choices.append(closed_object({'action': {'enum': [action]},
-                'medication_names': {'type': 'array', 'minItems': 1, 'items': {'enum': available}},
-                'reason': {'type': 'string', 'minLength': 1}}))
+        preserved = correction.get('preserve_medication_names')
+        if available := preserved or observation['available_medication_names']:
+            reason = {'type': 'string', 'minLength': 1}
+            fields = {'action': {'enum': [action]}, 'reason': reason}
+            sources = observation.get('medication_rationale_sources')
+            if sources is None:
+                fields['medication_names'] = {'type': 'array', 'minItems': 1, 'items': {'enum': available}}
+            elif sources:
+                item = closed_object({'name': {'enum': available}, 'reason': reason,
+                                      'evidence_id': {'enum': list(sources)}})
+                fields['medications'] = {'type': 'array', 'minItems': 1, 'items': item}
+            else:
+                return {'oneOf': choices} if len(choices) > 1 else choices[0]
+            if preserved:
+                return closed_object(fields)
+            choices.append(closed_object(fields))
         return {'oneOf': choices} if len(choices) > 1 else choices[0]
     if completion := observation.get('complete_native_instructions'):
         text = {'type': 'string', 'minLength': 1, 'maxLength': 400}

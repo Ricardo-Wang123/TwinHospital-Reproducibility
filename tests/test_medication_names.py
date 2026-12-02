@@ -9,10 +9,11 @@ from handoff.medication_name_results import compare_names, compare_primary_ingre
 from sandbox.experiments.linked.chart import HistoryChart
 from sandbox.experiments.linked.clinical import LinkedEncounterRunner
 from sandbox.experiments.linked.contracts import WorkflowFailure, digest, runtime_case
-from sandbox.experiments.linked.emergency import verified_closure
+from sandbox.experiments.linked.emergency import note_order_disposition_check, verified_closure
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
 from sandbox.experiments.linked.medication_names import response_errors
+from sandbox.experiments.linked.medication_rationale import PLAN_START
 from sandbox.experiments.linked.native_his import ROLE_SETTINGS, NativeOpenHISPort
 from sandbox.experiments.linked.scenario_design import EMERGENCY, execution_checks
 
@@ -45,6 +46,45 @@ def test_exact_name_membership_and_reference_replacement():
                          directory.orderable_names)['exact_match'] is False
     assert compare_names(['ExampleMed'], {'medication_names': ['ExampleMed']},
                          directory.orderable_names)['exact_match'] is True
+
+
+def test_signature_requires_a_visible_source_for_each_selected_name():
+    obs = {'action': 'sign_medication_names', 'available_medication_names': ['ExampleMed', 'OtherMed'],
+           'medication_rationale_sources': {'E1': {'excerpt': 'Fixture finding'}}}
+    response = {'action': obs['action'], 'reason': 'Fixture decision', 'medications': [
+        {'name': 'ExampleMed', 'reason': 'Indicated by the fixture finding', 'evidence_id': 'E1'},
+        {'name': 'OtherMed', 'reason': 'Another documented indication', 'evidence_id': 'E1'}]}
+    assert not response_errors(obs, response)
+    invalid = deepcopy(response)
+    invalid['medications'][1]['evidence_id'] = 'E99'
+    assert "OtherMed" in response_errors(obs, invalid)[0]
+    invalid['medications'][1]['name'] = 'ExampleMed'
+    assert response_errors(obs, invalid)
+    correction = {**obs, 'schema_correction': {'preserve_medication_names': ['ExampleMed', 'OtherMed']}}
+    assert response_errors(correction, {**response, 'medications': response['medications'][:1]})
+
+
+@pytest.mark.parametrize(('plan', 'expected'), [
+    ('**Final ED orders:** EXAMPLEMED | **OtherMed**', 'match'),
+    ('Final ED orders:**OtherMed** | EXAMPLEMED', 'match'),
+    ('Final ED orders: ExampleMed | **OtherMed**', 'conflict'),
+    ('Final ED orders: EXAMPLEMED', 'conflict'),
+    ('Final ED orders: EXAMPLEMED | **OtherMed** | AnExtraMed', 'conflict'),
+    ('Final ED orders:', 'unrecorded'),
+    ('Consider EXAMPLEMED if needed.', 'unrecorded'),
+    ('No ED medications were ordered.', 'conflict'),
+])
+def test_name_note_checks_explicit_plan_against_exact_names(plan, expected):
+    text = ('Subjective: Fixture complaint\nObjective: Fixture findings\n'
+            f'Assessment: Fixture assessment\nPlan:\n{plan}\nED disposition: admit')
+    assert note_order_disposition_check(text, ['**OtherMed**', 'EXAMPLEMED'], 'admit',
+                                        exact_medication_names=True) == {'medication': expected, 'disposition': 'match'}
+
+
+def test_legacy_note_checks_product_codes():
+    text = ('Subjective: Fixture complaint\nObjective: Fixture findings\n'
+            'Assessment: Fixture assessment\nPlan:\nFinal ED orders: mim-2\nED disposition: admit')
+    assert note_order_disposition_check(text, ['MIM-2'], 'admit') == {'medication': 'match', 'disposition': 'match'}
 
 
 def test_source_preparation_labels_do_not_prevent_ingredient_comparison():
@@ -92,6 +132,10 @@ class RecordedRole:
             name = 'EXAMPLEMED' if observation.get('pharmacist_return') else 'ExampleMed'
             if name not in observation['available_medication_names']:
                 return {'action': 'search_formulary', 'queries': [name], 'offset': 0}
+            if action == 'sign_medication_names':
+                return {'action': action, 'reason': 'Fixture decision', 'medications': [
+                    {'name': name, 'reason': 'Treat the documented fixture symptom',
+                     'evidence_id': next(iter(observation['medication_rationale_sources']))}]}
             return {'action': action, 'medication_names': [name], 'reason': 'Fixture decision'}
         if action == 'review_medication_names':
             decision = 'return' if observation['signed_medication_names'] == ['ExampleMed'] else 'approve'
@@ -102,7 +146,8 @@ class RecordedRole:
             return {'action': {'write_brief': 'clinical_brief', 'dictate_addendum': 'clinical_addendum',
                                'document': 'draft'}[action],
                     'content': {'text': 'Subjective\nFixture complaint\nObjective\nFixture findings\n'
-                                        'Assessment\nFixture assessment\nPlan\nEXAMPLEMED. Admit.',
+                                        'Assessment\nFixture assessment\nPlan\n'
+                                        'Final ED orders: EXAMPLEMED\nED disposition: admit',
                                 'source_sequences': []}}
         if action == 'finalize_note':
             return {'decision': 'accept', 'reason': 'Fixture signed'}
@@ -238,6 +283,12 @@ def test_doctor_receives_prescribing_clarifications_before_signature(tmp_path, r
         review = calls[version['pharmacist_call']]['observation']
         assert review['signed_physician_reason'] == calls[version['physician_call']]['response']['reason']
         assert review['prescribing_clarifications'] == context['prescribing_clarifications']
+        assert review['signed_medication_rationales'] == version['medication_rationales']
+    signed_note = run['artifacts']['attested_note']['content']
+    approved = versions[-1]['medication_rationales']
+    assert approved == signed_note['approved_medication_rationales']
+    assert approved[0]['evidence']['excerpt'] in signed_note['text']
+    assert approved[0]['name'] in signed_note['text'] and PLAN_START in signed_note['text']
     last = calls[versions[-1]['pharmacist_call']]['observation']
     last['signed_physician_reason'] = 'Another prescription'
     with pytest.raises(WorkflowFailure, match='signed rationale'):
@@ -432,6 +483,20 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
     second = write_medication_name_report(batch, rows, clinician, tmp_path / 'results')
     assert first['medication_name_list_and_note_completed'] == second['medication_name_list_and_note_completed'] == 27
     assert first['exact_name_list_matches'] == 0 and second['exact_name_list_matches'] == 27
+    assert first['note_consistency'] == second['note_consistency'] == {
+        stage: {'medication': {'match': 27}, 'disposition': {'match': 27}}
+        for stage in ('draft', 'signed')
+    }
+    assert first['process_measures']['authored_note_fields']['medication']['signed_matches'] == 27
+    assert first['process_measures']['returned_prescription_names_changed'] == 27
+    assert first['signed_rationale_verification'] == {
+        'encounters_with_verified_drug_links': 27, 'verified_drug_links': 27, 'verified_signatures': 54,
+    }
+    assignment_path = tmp_path / 'results' / f"medication_names_{first['reference_sha256']}" / 'assignments.private.json'
+    assert all(row['note_consistency'] == {
+        'draft': {'medication': 'match', 'disposition': 'match'},
+        'signed': {'medication': 'match', 'disposition': 'match'},
+    } for row in json.loads(assignment_path.read_bytes()))
 
     archived_profile = next(iter(profiles))
     (batch / 'batch_summary.json').write_text(json.dumps({'cases': [{

@@ -17,6 +17,21 @@ The closure denominator includes incomplete assignments. Historical agreement me
 
 The indication is fixed when the physician signs the order. Older runs without signed indications use the legacy scoring method in a separate batch. Execution signals are counted across attempts. A recovery links an observed repair to its triggering event.
 
+### Medication-name workflow measures
+
+The ED name-list report keeps the following counts overall and by workflow condition. Each measure uses
+verified closures and retains the raw numerator and denominator.
+
+| Measure | Calculation |
+| --- | --- |
+| Pre-signature chart searches | Count targeted physician chart-query receipts through the first signature and divide by the number of verified closures. Count an unsuccessful search as work. |
+| New-record retrieval rate | Divide the number of these searches that delivered at least one previously unseen record by the number of targeted chart searches. |
+| Retention of new AI suggestions | Divide the number of exact medication names suggested by the AI and present in the first physician signature by the number of AI-suggested names. For B3, exclude names already present in the physician's pre-AI proposal from both counts. |
+| Medication-name changes after pharmacist return | Among verified closures with a first-round pharmacist return, divide the number with different initial and approved medication-name sets by the number of such closures. |
+| Physician documentation rework share | Divide the number of physician note revisions and rewrites by physician activities logged for dictation, supplementation, writing, review, revision and attestation in the documentation stage. |
+
+The report also checks explicitly authored final-order and disposition fields in the first full draft and the locked note against the same encounter's OpenHIS state. It counts matching, conflicting and unrecorded fields separately. Source excerpts and rationales carried from the approved prescription are available in the note Plan for audit. Clinical justification is evaluated separately when expert judgment is collected.
+
 ```sh
 python -m handoff.run --config "$RUN" audit --observe-native
 python -m handoff.run --config "$RUN" report --reference "$ED_COHORT/reference.private.json"

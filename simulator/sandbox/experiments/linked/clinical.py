@@ -36,7 +36,7 @@ from .json_boundary import DuplicateJSONKeyError
 from .patient_medications import HOME_MEDICATION, PRIOR_MEDICATION, with_medication_memory
 from .simulation_scope import POLICY as SIMULATION_SCOPE_POLICY
 from .technical_attempts import TechnicalWorkflowFailure
-from . import ed_allergy_review as allergies, emergency, medication_names, scenario_design
+from . import ed_allergy_review as allergies, emergency, medication_names, medication_rationale, scenario_design
 
 
 DEFAULT_LIMITS = {"preconsult_turns": 10,
@@ -854,7 +854,15 @@ class _Execution:
         if self.emergency and observation.get('action') in {'document', 'finalize_note'}:
             base['ed_note_template'] = ('Start four separate lines with Subjective:, Objective:, Assessment:, Plan:, '
                 'in that order. Use the encounter language in the body. Record unavailable evidence as undocumented.')
-            if base.get('ed_note_final_state'):
+            if self.medication_names_only:
+                base['ed_note_template'] += (
+                    f' Include separate lines in the authored Plan. {emergency.NOTE_MEDICATION_LABEL}: '
+                    'list the exact signed catalogue names from approved_prescription separated by |. '
+                    f'{emergency.NOTE_DISPOSITION_LABEL}: use the recorded disposition code. '
+                    'Describe any proposed or historical medication separately from these signed orders. '
+                    'The signed medication rationale block is copied from the approved order when the '
+                    'note is saved. Leave this block to the application; keep your own Plan narrative.')
+            elif base.get('ed_note_final_state'):
                 base['ed_note_template'] += (
                     ' Include two separate lines in the authored Plan. '
                     'Final ED orders: list the active product codes separated by |, or none when empty. '
@@ -1235,6 +1243,16 @@ class _Execution:
                 'for the listed fields. Keep the selected regimen and the valid earlier findings. '
                 'Cite the same reviewed evidence. If an unanswered fact blocks a selected medication, mark that '
                 'option as affected so you can reconsider it before signing.')
+        if role == 'doctor' and base['action'] == 'sign_medication_names':
+            base['medication_rationale_sources'] = medication_rationale.visible_sources(base)
+            if not base['medication_rationale_sources']:
+                raise WorkflowFailure('No clinical source is visible for the medication decision')
+            if base.get('require_medication_name_decision'):
+                base['required_response']['shape_description'] = (
+                    'Sign a nonempty list using the sign_medication_names response shown below. You may '
+                    'search the formulary. Use the known evidence and keep unknown facts unknown. '
+                    + contract['required_response'])
+            base['required_response']['shape_description'] += medication_rationale.RESPONSE_INSTRUCTION
         original_hash = digest(base)
         current = base
         corrections = []
@@ -1420,6 +1438,12 @@ class _Execution:
                 "previous_invalid_response": deepcopy(response), "contract_errors": errors,
                 "original_clinical_input_hash": original_hash,
                 "instruction": "Correct only the role/action/JSON structure using the unchanged clinical inputs. Preserve facts, decisions and uncertainty. Do not invent clinical content, infer missing facts, or claim an application action. Return the requested artifact; an old draft is not automatically accepted."}}
+            if (base['action'] == response.get('action') == 'sign_medication_names'
+                    and (names := medication_names.available_decision_names(response, base))):
+                current['schema_correction'].update(preserve_medication_names=names,
+                    instruction='Keep those exact selected names in the same order. Supply the signed '
+                                'medications rows with a short reason and an evidence ID for every name.')
+                current['allowed_response_actions'] = ['sign_medication_names']
             if repeated_lookup:
                 current['schema_correction']['instruction'] = (
                     'This question or chart page already received the response shown in '
@@ -4727,6 +4751,9 @@ class _Execution:
         manual = condition.workflow == "manual_documentation"
         brief = None
         addendum = None
+        signed_rationales = self.result['artifacts'].get('approved_medication_rationales')
+        rationale_source = ({'approved_medication_rationales': deepcopy(signed_rationales)}
+                            if signed_rationales is not None else {})
         if condition.workflow == 'brief_to_note':
             self.activity('doctor', 'brief_documentation')
             brief = self.respond('doctor', {'action': 'write_brief', 'transcript': deepcopy(transcript),
@@ -4734,6 +4761,7 @@ class _Execution:
                 'hospital_history': deepcopy(self.history), 'handoff': deepcopy(self.handoff),
                 'current_encounter_measurements': deepcopy(self.current_measurement_panel),
                 'consultation': deepcopy(consultation), 'approved_prescription': deepcopy(prescription),
+                **rationale_source,
                 **({'ed_disposition': deepcopy(self.result['artifacts'].get('ed_disposition'))} if self.emergency else {}),
                 'observed_business_state': {'prescription': deepcopy(self.prescription_business_state)}},
                 phase='documentation_brief')['content']
@@ -4744,6 +4772,7 @@ class _Execution:
                 'transcript': deepcopy(transcript), 'hospital_history': deepcopy(self.history),
                 'current_encounter_measurements': deepcopy(self.current_measurement_panel),
                 'consultation': deepcopy(consultation), 'approved_prescription': deepcopy(prescription),
+                **rationale_source,
                 **({'ed_disposition': deepcopy(self.result['artifacts'].get('ed_disposition'))} if self.emergency else {}),
                 'observed_business_state': {'prescription': deepcopy(self.prescription_business_state)}},
                 phase='documentation_addendum')['content']
@@ -4774,7 +4803,8 @@ class _Execution:
                   "clinical_disposition": deepcopy(self.clinical_disposition),
                   "clinical_addendum": deepcopy(addendum),
                   "consultation": consultation,
-                  "approved_prescription": prescription}
+                  "approved_prescription": prescription,
+                  **rationale_source}
         if self.emergency:
             source['ed_disposition'] = deepcopy(self.result['artifacts'].get('ed_disposition'))
             if self.ed_prescription_signed and source['ed_disposition']:
@@ -4825,6 +4855,8 @@ class _Execution:
                 new_content['ed_signed_order_history'] = deepcopy(self.result['artifacts']['ed_signed_order_history'])
             if self.medication_names_only:
                 new_content['approved_medication_names'] = deepcopy(self.result['artifacts']['approved_medication_names'])
+                if signed_rationales is not None:
+                    new_content.update(medication_rationale.carry_into_note(new_content, deepcopy(signed_rationales)))
             if self.emergency and 'ed_disposition' in self.result['artifacts']:
                 new_content['ed_disposition'] = deepcopy(self.result['artifacts']['ed_disposition'])
             nonlocal version

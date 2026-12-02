@@ -127,7 +127,10 @@ physician and prescribing AI see exact catalogue names. The physician signs a no
 and the pharmacist reviews it. The adapter resolves each approved name to the first exact match in the
 frozen catalogue. OpenHIS receives the product identifier and one catalogue unit for its internal
 simulated billing. The readback records this quantity as a system default and scoring excludes it.
-The physician supplies only the drug name. Dose, route and frequency are left blank.
+Each physician-signed name has a short selection rationale and a pointer to a supporting excerpt
+delivered before that signature. The pharmacist sees the rationales for the version under review.
+The SOAP Plan carries the approved names, reasons and source excerpts into the signed note.
+The simulator checks that the three records agree. Dose, route and frequency are left blank.
 Completion requires readback of the issued prescription and the locked note.
 One comparison batch can dispatch all 27 workflows for each patient. For 100 source patients that
 is 2,700 assignments. The scheduler continues a recoverable provider interruption in the same

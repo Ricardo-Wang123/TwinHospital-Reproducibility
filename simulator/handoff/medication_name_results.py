@@ -1,6 +1,6 @@
 """Compare the same signed lists with a MIMIC or clinician reference."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -11,6 +11,7 @@ from sandbox.experiments.linked.emergency import receipt, verified_closure
 from sandbox.experiments.linked.formulary_search import directory_for_case
 from sandbox.experiments.linked.scenario_design import execution_checks
 
+from .ed_metrics import medication_name_process_measures, medication_name_process_summary, note_comparisons
 from .emergency_results import PRIMARY_SCOPE, primary_regimen, product_ingredients, recorded_runs
 
 
@@ -107,6 +108,8 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
                 raise ValueError('Closure or workflow check differs from the frozen run.')
             if not set(proof['medication_names']) <= directory.orderable_names:
                 raise ValueError('The approved list contains a name outside the frozen catalogue.')
+            note_consistency = note_comparisons(run, closure=proof)
+            process_measures = medication_name_process_measures(run, proof)
             if gold is not None:
                 reference = gold[case['case_id']]
                 comparison = compare_names(proof['medication_names'], reference, directory.orderable_names)
@@ -122,7 +125,12 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
         versions = run['artifacts']['medication_name_versions']
         row.update(medication_names=proof['medication_names'], locked_note_id=proof['document_id'],
                    pharmacy_returns=sum(v['review']['decision'] == 'return' for v in versions),
-                   comparison=comparison, primary_ingredient_comparison=ingredient_comparison)
+                   comparison=comparison, primary_ingredient_comparison=ingredient_comparison,
+                   note_consistency=note_consistency, process_measures=process_measures)
+        rationales = run['artifacts'].get('approved_medication_rationales')
+        if rationales is not None:
+            row['approved_medication_rationales'] = rationales
+            row['verified_signatures_with_rationale'] = len(versions)
         billing = receipt(run, 'order.save', 'order_id', proof['order_id'])['data'].get('billing_quantity')
         if billing is not None:
             row['billing_quantity'] = billing
@@ -131,10 +139,33 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
     comparisons = [row['comparison'] for row in rows if row.get('comparison') is not None]
     ingredient_comparisons = [row['primary_ingredient_comparison'] for row in rows
                               if row.get('primary_ingredient_comparison') is not None]
+    note_checks = [row['note_consistency'] for row in rows if 'note_consistency' in row]
+    note_counts = {
+        stage: {field: dict(Counter(check[stage][field] for check in note_checks if stage in check))
+                for field in ('medication', 'disposition')}
+        for stage in ('draft', 'signed')
+    }
+    measured = [row for row in rows if 'process_measures' in row]
+    by_condition = defaultdict(list)
+    for row in measured:
+        for task, condition in profiles[row['config_id']]['conditions'].items():
+            by_condition[(task, condition['workflow'])].append(row)
+    rationale_rows = [row for row in measured if 'approved_medication_rationales' in row]
     frozen_reference = sha256(reference_bytes).hexdigest() if reference_bytes is not None else None
     report = {'planned': len(rows), 'assignment_statuses': statuses,
               'medication_name_list_and_note_completed': statuses.get('completed', 0),
               'reference_sha256': frozen_reference, 'catalogue': directory.descriptor,
+              'note_consistency': note_counts,
+              'process_measures': medication_name_process_summary(measured),
+              'process_measures_by_condition': {
+                  f'{task}/{condition}': medication_name_process_summary(subset)
+                  for (task, condition), subset in sorted(by_condition.items())
+              },
+              'signed_rationale_verification': {
+                  'encounters_with_verified_drug_links': len(rationale_rows),
+                  'verified_drug_links': sum(len(row['approved_medication_rationales']) for row in rationale_rows),
+                  'verified_signatures': sum(row['verified_signatures_with_rationale'] for row in rationale_rows),
+              },
               'scored': len(comparisons),
               'fully_selectable_references': sum(c['exact_match'] is not None for c in comparisons),
               'exact_name_list_matches': sum(c['exact_match'] is True for c in comparisons),
