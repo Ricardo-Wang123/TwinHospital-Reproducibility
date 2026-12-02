@@ -155,6 +155,65 @@ def test_observed_client_renews_only_when_rejection_is_proven(native_capture, fa
     assert writes == {'expired_session': [1], 'rejected_without_write': [0, 1],
                       'rejected_with_mutation': [0], 'timeout': [0]}[failure]
     assert refreshes == ([original] if failure == 'rejected_without_write' else [])
+    assert capture.dispatch_blocked.is_set() == (failure in {'rejected_with_mutation', 'timeout'})
+
+
+def test_ed_scheduler_preserves_technical_attempt_and_retries_the_same_assignment(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from threading import Event
+    from sandbox.experiments.linked import continuation, run_batch, technical_attempts
+    from sandbox.experiments.linked.linked_acceptance import attempt_label
+
+    refs = [{'case_id': name} for name in ('technical', 'clinical', 'uncertain', 'provider')]
+    profile = {'label': BASELINE_LABEL, 'config_id': 'fixed-config'}
+    acceptance = {'profiles': [profile], 'factorial': False}
+    calls = []
+
+    def execute(ref, *, acceptance_profile, acceptance_attempt, **kwargs):
+        cid = ref['case_id']
+        calls.append((cid, acceptance_profile, acceptance_attempt))
+        status, error, events = 'completed', None, []
+        if cid in ('technical', 'uncertain') and acceptance_attempt == 1:
+            status, error = 'failed', 'TechnicalWorkflowFailure'
+            if cid == 'uncertain':
+                events = [{'event': 'business_request_outcome', 'status': 'unresolved_exception'}]
+        elif cid == 'clinical':
+            status, error = 'incomplete_clinical_decision', 'ClinicalDecisionIncomplete'
+        elif cid == 'provider' and sum(call[0] == cid for call in calls) == 1:
+            status, error = 'waiting_retry', 'EncounterDeferred'
+        key = attempt_label(acceptance_profile, acceptance_attempt)
+        path = tmp_path / cid / key / 'run.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'status': status, 'error_type': error, 'events': events,
+                                    'technical_failure_code': 'model_output_contract_invalid'}))
+        return {'attempts': {key: {'status': status, 'config_id': profile['config_id'],
+                                   'error_type': error, 'result_path': str(path)}}}
+
+    queue = continuation.run_retry_queue
+    monkeypatch.setattr(continuation, 'run_retry_queue', lambda *a, **kw: queue(*a, retry_seconds=0, **kw))
+    monkeypatch.setattr(run_batch, 'execute_case_reference', execute)
+    monkeypatch.setattr(run_batch, '_acceptance_progression_checks', lambda *a, **kw: {'verified': True})
+    monkeypatch.setattr(run_batch, '_batch_stopped', lambda *a: False)
+    args = SimpleNamespace(workers=1, workflow_policy_data=None)
+    log = tmp_path / 'batch_sessions.jsonl'
+    indices, _ = run_batch.execute_continuation_schedule(refs, acceptance, args=args, config={}, mapping={},
+        ledger=None, batch_root=tmp_path, stop_event=Event(),
+        specification={'execution_policy': {'technical_attempt_recovery': technical_attempts.POLICY}},
+        session_log=log, session_id='test')
+    assert calls == [(x['case_id'], BASELINE_LABEL, 1) for x in refs] + [
+        ('technical', BASELINE_LABEL, 2), ('provider', BASELINE_LABEL, 1)]
+    tech = indices[0]
+    assert tech['attempts'][BASELINE_LABEL]['attempt_number'] == 2
+    assert tech['prior_attempts'][BASELINE_LABEL][0]['technical_failure_code'] == 'model_output_contract_invalid'
+    assert indices[1]['attempts'][BASELINE_LABEL]['status'] == 'incomplete_clinical_decision'
+    assert 'technical_failure_code' not in indices[2]['attempts'][BASELINE_LABEL]
+    assert indices[3]['attempts'][BASELINE_LABEL]['dispatch_number'] == 2
+    saved = json.loads((tmp_path / 'technical' / 'attempts.json').read_bytes())
+    assert saved == tech
+    archive = technical_attempts.archive(indices, None)['attempts']
+    assert [row['selected_for_report'] for row in archive if row['case_id'] == 'technical'] == [False]
+    assert any(row['event'] == 'technical_assignment_retry_queued'
+               for row in map(json.loads, log.read_text().splitlines()))
 
 
 @pytest.fixture

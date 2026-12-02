@@ -5,6 +5,7 @@ from copy import deepcopy
 from .contracts import WorkflowFailure, digest
 from .emergency import ENDPOINT, receipt, require
 from .order_encoding import VALID_SIGNED_REQUEST_STATES
+from .technical_attempts import TechnicalWorkflowFailure
 
 
 DECISIONS = frozenset({'propose_medication_names', 'sign_medication_names', 'review_medication_names'})
@@ -98,7 +99,8 @@ def choose(execution, role, observation, *, phase, family=None):
                 execution.event('medication_name_search_repeated', role=role, phase=phase,
                                 queries=response['queries'], offset=offset)
                 if request in repeated:
-                    raise WorkflowFailure('Repeated identical formulary search after the result was returned')
+                    raise TechnicalWorkflowFailure('repeated_formulary_lookup',
+                                                   'Repeated identical formulary search after the result was returned')
                 repeated.add(request)
                 observation = {**observation, 'search_feedback': 'This exact catalogue page was already '
                                'returned. Select one of the retrieved names or use a different search.'}

@@ -433,6 +433,18 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
     assert first['medication_name_list_and_note_completed'] == second['medication_name_list_and_note_completed'] == 27
     assert first['exact_name_list_matches'] == 0 and second['exact_name_list_matches'] == 27
 
+    archived_profile = next(iter(profiles))
+    (batch / 'batch_summary.json').write_text(json.dumps({'cases': [{
+        'case_id': 'example',
+        'attempts': {**attempts, archived_profile: {
+            'status': 'not_run_native_reconciliation', 'config_id': attempts[archived_profile]['config_id'],
+            'attempt_number': 2}},
+        'prior_attempts': {archived_profile: [attempts[archived_profile]]},
+    }]}))
+    selected = write_medication_name_report(batch, rows, clinician, tmp_path / 'selected')
+    assert selected['assignment_statuses'] == {'completed': 26, 'not_run_native_reconciliation': 1}
+    assert selected['scored'] == selected['exact_name_list_matches'] == 26
+
     # An explicitly frozen repeat reports only the assigned cells, including an unstarted one.
     from sandbox.experiments.linked import assignment_repeat
     from sandbox.experiments.linked.linked_acceptance import freeze_design

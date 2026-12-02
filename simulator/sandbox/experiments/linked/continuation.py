@@ -230,7 +230,7 @@ class EncounterContinuation:
 
 
 def run_retry_queue(units, execute, *, workers=1, stopped=lambda: False,
-                    on_requeue=lambda unit, dispatch, delay: None, retry_seconds=30):
+                    on_requeue=lambda unit, dispatch, delay: None, retry_seconds=30, retry_target=None):
     """Release a worker on interruption; dispatch other units before retrying."""
     ready = deque((unit, 0, 1) for unit in units)
     active = {}
@@ -258,10 +258,15 @@ def run_retry_queue(units, execute, *, workers=1, stopped=lambda: False,
             for future in done:
                 unit, dispatch = active.pop(future)
                 result = future.result()
-                if result.get('status') == 'waiting_retry':
+                if retry_target is None:
+                    target = (unit, dispatch + 1) if result.get('status') == 'waiting_retry' else None
+                else:
+                    target = retry_target(unit, dispatch, result)
+                if target is not None:
                     delay = min(retry_seconds * 2**min(dispatch-1, 3), 300)
                     on_requeue(unit, dispatch, delay)
-                    ready.append((unit, time.monotonic()+delay, dispatch+1))
+                    next_unit, next_dispatch = target
+                    ready.append((next_unit, time.monotonic()+delay, next_dispatch))
                 else:
                     completed.append((unit, result))
     return completed, [unit for unit, _, _ in ready]

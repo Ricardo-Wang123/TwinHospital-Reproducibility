@@ -319,13 +319,13 @@ def compare(evidence, reference, formulary, *, run=None):
     return result
 
 
-def recorded_runs(batch, case_rows):
+def recorded_runs(batch, case_rows, *, include_prior=True):
     paths = {r['case_id']: Path(r['path']) for r in case_rows}
     summary = json.loads(read(batch / 'batch_summary.json'))
     seen = set()
     for result in summary['cases']:
         cid = result['case_id']
-        history = result.get('prior_attempts', {})
+        history = result.get('prior_attempts', {}) if include_prior else {}
         records = ((profile, record)
                    for profile, last in result.get('attempts', {}).items()
                    for record in [*history.get(profile, []), last])
@@ -352,7 +352,9 @@ def recorded_runs(batch, case_rows):
 def verify_live(cfg):
     from sandbox.experiments.linked.native_his import NativeOpenHISPort
     observed = 0
-    for _, run, path, record in recorded_runs(cfg.batch, json.loads(read(cfg.path('manifest')))['cases']):
+    specification = json.loads(read(cfg.batch / 'specification.json'))
+    for _, run, path, record in recorded_runs(cfg.batch, json.loads(read(cfg.path('manifest')))['cases'],
+                                             include_prior=not specification.get('medication_names_only')):
         if run['status'] != 'completed' or record.get('invalidated'):
             continue
         native = NativeOpenHISPort(path.parents[2] / 'native', credentials_path=cfg.credentials, base_url=cfg.his_url)

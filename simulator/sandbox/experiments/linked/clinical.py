@@ -35,6 +35,7 @@ from .intake import patient_answer, intake_summary, shared_report
 from .json_boundary import DuplicateJSONKeyError
 from .patient_medications import HOME_MEDICATION, PRIOR_MEDICATION, with_medication_memory
 from .simulation_scope import POLICY as SIMULATION_SCOPE_POLICY
+from .technical_attempts import TechnicalWorkflowFailure
 from . import ed_allergy_review as allergies, emergency, medication_names, scenario_design
 
 
@@ -1286,6 +1287,8 @@ class _Execution:
                     correction_attempt=correction, correction_scheduled=permitted,
                     original_clinical_input_hash=original_hash)
                 if not permitted:
+                    if self.medication_names_only:
+                        raise TechnicalWorkflowFailure('model_output_boundary_invalid', str(exc)) from None
                     raise WorkflowFailure(str(exc)) from None
                 corrections.append(self.events[-1]['sequence'])
                 schema_corrections += 1
@@ -1402,7 +1405,14 @@ class _Execution:
                 correction_attempt=correction, correction_scheduled=permitted,
                 original_clinical_input_hash=original_hash)
             if not permitted:
-                raise WorkflowFailure("role response contract not satisfied: " + "; ".join(errors))
+                message = "role response contract not satisfied: " + "; ".join(errors)
+                if self.medication_names_only:
+                    repeated_inquiry = (repeated_lookup or (
+                        (current.get('require_medication_name_decision') or current.get('require_working_assessment'))
+                        and response.get('action') in {'ask', 'read_history'}))
+                    reason = 'repeated_clinical_inquiry' if repeated_inquiry else 'model_output_contract_invalid'
+                    raise TechnicalWorkflowFailure(reason, message)
+                raise WorkflowFailure(message)
             corrections.append(self.events[-1]['sequence'])
             schema_corrections += 1
             current = {**deepcopy(base), "schema_correction": {
@@ -4955,6 +4965,8 @@ class _Execution:
                       "incomplete_clinical_decision" if isinstance(exc, (ClinicalDecisionIncomplete, EDChecksUnresolved)) else "failed")
             self.result.update(status=status, workflow_complete=False,
                                error_type=type(exc).__name__, failure_reason=str(exc)[:1000])
+            if isinstance(exc, TechnicalWorkflowFailure):
+                self.result['technical_failure_code'] = exc.reason_code
             if isinstance(exc, EncounterDeferred):
                 native = exc.issue['reason_code'] == 'registration_readback_pending'
                 self.result['native_interruption' if native else 'provider_interruption'] = deepcopy(exc.issue)

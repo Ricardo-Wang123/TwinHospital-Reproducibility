@@ -129,6 +129,12 @@ frozen catalogue. OpenHIS receives the product identifier and one catalogue unit
 simulated billing. The readback records this quantity as a system default and scoring excludes it.
 The physician supplies only the drug name. Dose, route and frequency are left blank.
 Completion requires readback of the issued prescription and the locked note.
+One comparison batch can dispatch all 27 workflows for each patient. For 100 source patients that
+is 2,700 assignments. The scheduler continues a recoverable provider interruption in the same
+encounter. It can rerun a documented execution failure once in a new isolated encounter with the
+same workflow. The private batch archive retains the earlier attempts separately from the signed
+results used in the medication comparison. An unconfirmed OpenHIS write pauses new dispatch until
+the native state can be reconciled.
 If the working diagnosis code cannot be verified, the physician can reformulate the catalogue
 lookup and explicitly confirm a returned code for the same clinical diagnosis.
 Report these runs with the MIMIC reference file to compare the recorded primary-order names. Supply a

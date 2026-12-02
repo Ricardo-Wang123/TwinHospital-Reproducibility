@@ -92,7 +92,7 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
             if row is None or profiles[attempt['config_id']]['label'] != profile_label:
                 raise ValueError('Recorded attempt falls outside its frozen assignment')
             row.update(status=attempt['status'], attempt=profile_label)
-    for case, run, _, record in recorded_runs(batch, case_rows):
+    for case, run, _, record in recorded_runs(batch, case_rows, include_prior=False):
         row = expected[case['case_id'], run['config_id']]
         row.update(status=run['status'], error_type=run.get('error_type'), failure_reason=run.get('failure_reason'),
                    workflow_events=run.get('workflow_event_summary', {}))

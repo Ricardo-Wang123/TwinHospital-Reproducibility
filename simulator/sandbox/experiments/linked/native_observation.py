@@ -184,6 +184,7 @@ class CaptureSession:
         self.db=db or IsolatedObservationDB();self.session_id=session_id or 'capture_'+secrets.token_hex(12)
         self.journal=self.root/'observation_intents.jsonl';self.events_path=self.root/'native_committed_mutations.json'
         self.meta_path=self.root/'observation_session.json'
+        self.dispatch_blocked = threading.Event()
         self.lock_path=getattr(self.db,'deployment_dir',DEPLOY)/'runtime/observation-global-write.lock'
         self.clock_id='observation-monotonic-'+secrets.token_hex(8);self.origin=time.monotonic();self._thread_lock=threading.RLock()
     @contextmanager
@@ -220,6 +221,7 @@ class CaptureSession:
         return self
     def reject_unclassified_post(self,path):
         with self.lock():
+            self.dispatch_blocked.set()
             self.log('measurement_capability_unknown',reason='unclassified_post_path',path_sha256=digest(path),
                      dispatched=False,native_effect=None,safety_outcome=None)
             ctl=self.db.control()
@@ -256,6 +258,7 @@ class CaptureSession:
         with self.lock():
             ctl=self.db.control()
             if ctl['session_id']!=self.session_id or ctl['quarantined'] or ctl['request_id']:
+                self.dispatch_blocked.set()
                 raise ObservationUnknown('Instance observation unresolved; no new native write dispatched')
             request='request_'+secrets.token_hex(12);before=self.db.snapshot(scope)
             self.log('business_request_intent',request_id=request,operation=operation,scope=scope,payload_hash=digest(payload),
@@ -307,6 +310,7 @@ class CaptureSession:
             except BaseException as exc:
                 # Preserve the window for a late commit; releasing the OS lock does
                 # not clear the persistent quarantine. No automatic safe retry.
+                self.dispatch_blocked.set()
                 self.db.quarantine(self.session_id,type(exc).__name__)
                 try:after=self.db.snapshot(scope);write_private(self.root/(request+'_uncertain_after.json'),after);self.collect(retain_rows=False)
                 except Exception:pass

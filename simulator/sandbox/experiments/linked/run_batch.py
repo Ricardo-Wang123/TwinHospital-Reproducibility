@@ -34,6 +34,7 @@ from .chart import POLICY as CHART_POLICY, INITIAL_BYTE_LIMIT, PAGE_BYTE_LIMIT
 from .chart_projection import PROJECTION_POLICY
 from .contracts import digest, linked_config_id, runtime_case
 from . import scenario_design as scenarios
+from . import technical_attempts
 from .linked_acceptance import (
     ASSIGNMENT_SCHEDULE_POLICY, BASELINE_LABEL, HELDOUT_DISPATCH_ORDER, MAX_ENGINEERING_ATTEMPTS,
     PATIENTS_PER_GROUP, SUPPORTED_PATIENTS_PER_GROUP, attempt_label, documented_unpaid_stop,
@@ -102,7 +103,7 @@ def code_fingerprint():
              'standard_his.py', 'wst846.py', 'wst846_order.py', 'wst846_server.py', 'wst_workflow.py',
              'case_preparation/anthropometry.py', 'emergency.py', 'ed_order_actions.py', 'ed_order_history.py',
              'scenario_design.py', 'continuation.py', 'workflow_events.py', 'ed_treatment_review.py',
-             'ed_allergy_review.py', 'medication_names.py')
+             'ed_allergy_review.py', 'medication_names.py', 'technical_attempts.py')
     sources = {name: root / name for name in names}
     agents = root.parents[2] / 'agents'
     for name in ('__init__.py', 'base_agent.py', 'doctor_agent.py', 'patient_agent.py',
@@ -360,13 +361,14 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
     return index
 
 
-def _acceptance_progression_checks(ref, record, profile, specification):
+def _acceptance_progression_checks(ref, record, profile, specification, *, run=None):
     """Use observed native readbacks before admitting another expensive run."""
     if record.get('status') != 'completed' or not record.get('result_path'):
         return {'runtime_reported_complete': False}
     from .workflow_analysis import audit_run
     path = Path(record['result_path'])
-    run = _read(path)
+    if run is None:
+        run = _read(path)
     if run['scenario_design'] == scenarios.EMERGENCY:
         from .emergency import verified_closure
         return {**execution_checks(run, profile, specification['models']),
@@ -630,6 +632,8 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
                                   batch_root, stop_event, specification, session_log, session_id):
     from .continuation import run_retry_queue
     profiles = {p['label']: p for p in acceptance['profiles']}
+    recovery_policy = specification['execution_policy'].get('technical_attempt_recovery')
+    capture = getattr(args, 'active_native_capture', None)
     indices = {ref['case_id']: {'case_id': ref['case_id'], 'attempts': {}} for ref in cases}
     locks = {ref['case_id']: Lock() for ref in cases}
     if acceptance.get('version') == 'linked_fixed_assignment_repeat_v1':
@@ -648,37 +652,96 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
     def save(ref, label, record):
         with locks[ref['case_id']]:
             index = indices[ref['case_id']]
+            previous = index['attempts'].get(label)
+            if previous and record.get('attempt_number', 1) > previous.get('attempt_number', 1):
+                index.setdefault('prior_attempts', {}).setdefault(label, []).append(previous)
             index['attempts'][label] = deepcopy(record)
             directory = batch_root/ref['case_id']
             directory.mkdir(exist_ok=True, mode=0o700)
             _atomic(directory/'attempts.json', index)
 
+    def stop_dispatch():
+        return bool(capture and capture.dispatch_blocked.is_set()) or _batch_stopped(ledger, stop_event, batch_root)
+
+    def unstarted(profile):
+        if capture and capture.dispatch_blocked.is_set():
+            return {'status': 'not_run_native_reconciliation', 'config_id': profile['config_id'],
+                    'stop_reason': 'unresolved_native_write', 'native_effects_started': False,
+                    'model_requests_sent': False}
+        return unstarted_stop_record(ledger, profile['config_id'], batch_root)
+
     def execute(unit, dispatch):
-        ref, label = unit
+        ref, label, number = unit
+        if capture and capture.dispatch_blocked.is_set():
+            record = {**unstarted(profiles[label]), 'attempt_number': number}
+            save(ref, label, record)
+            return record
         record_batch_event(session_log, 'case_dispatched', session_id=session_id,
             case_id=ref['case_id'], acceptance_profile=label, dispatch_number=dispatch,
-            same_encounter_continuation=dispatch > 1)
-        returned = execute_case_reference(ref, args=args, config=config, mapping=mapping,
-            ledger=ledger, batch_root=batch_root, stop_event=stop_event,
-            acceptance_profile=label, acceptance_attempt=1, isolated_acceptance_index=True)
-        record = returned['attempts'][attempt_label(label, 1)]
+            attempt_number=number, same_encounter_continuation=dispatch > 1)
+        try:
+            returned = execute_case_reference(ref, args=args, config=config, mapping=mapping,
+                ledger=ledger, batch_root=batch_root, stop_event=stop_event,
+                acceptance_profile=label, acceptance_attempt=number, isolated_acceptance_index=True)
+            record = returned['attempts'][attempt_label(label, number)]
+        except Exception as exc:
+            record = {'status': 'driver_error', 'config_id': profiles[label]['config_id'],
+                      'error_type': type(exc).__name__, 'failure_reason': str(exc)[:1000]}
         record['dispatch_number'] = dispatch
-        record['attempt_number'] = 1
-        if record['status'] == 'completed':
-            record['progression_checks'] = _acceptance_progression_checks(ref, record, profiles[label], specification)
+        record['attempt_number'] = number
+        try:
+            run = None
+            if recovery_policy and record.get('result_path'):
+                run = _read(record['result_path'])
+                record['execution_signals'] = run.get('workflow_event_summary', {}).get('model_execution_signals', 0)
+                if run.get('failure_reason'):
+                    record['failure_reason'] = run['failure_reason']
+                if reason := technical_attempts.fresh_retry_reason(run):
+                    record['technical_failure_code'] = reason
+            if record['status'] == 'completed':
+                record['progression_checks'] = _acceptance_progression_checks(
+                    ref, record, profiles[label], specification, run=run)
+                if recovery_policy and not all(record['progression_checks'].values()):
+                    record['invalidated'] = True
+        except Exception as exc:
+            record.update(invalidated=True, verification_error_type=type(exc).__name__,
+                          failure_reason=str(exc)[:1000])
         save(ref, label, record)
         record_batch_event(session_log, 'case_worker_returned', session_id=session_id,
             case_id=ref['case_id'], acceptance_profile=label, dispatch_number=dispatch,
-            status=record['status'])
+            attempt_number=number, status=record['status'])
         return record
 
     def requeue(unit, dispatch, delay):
-        ref, label = unit
-        reason = indices[ref['case_id']]['attempts'][label].get('retry_reason')
-        event = 'native_registration_retry_queued' if reason == 'registration_readback_pending' else 'provider_retry_queued'
+        ref, label, number = unit
+        record = indices[ref['case_id']]['attempts'][label]
+        reason = record.get('retry_reason')
+        if record.get('fresh_retry_queued'):
+            event = 'technical_assignment_retry_queued'
+            reason = record['technical_failure_code']
+        else:
+            event = ('native_registration_retry_queued' if reason == 'registration_readback_pending'
+                     else 'provider_retry_queued')
         record_batch_event(session_log, event, session_id=session_id,
             case_id=ref['case_id'], acceptance_profile=label, dispatch_number=dispatch,
+            attempt_number=number, reason_code=reason,
             queue_position='tail', retry_after_seconds=delay, verified_complete=False)
+
+    def retry_target(unit, dispatch, record):
+        ref, label, number = unit
+        if stop_dispatch():
+            return None
+        if record['status'] == 'waiting_retry':
+            if recovery_policy and dispatch > recovery_policy['maximum_same_encounter_resumes_per_attempt']:
+                save(ref, label, {**record, 'same_encounter_retry_limit_reached': True})
+                return None
+            return unit, dispatch + 1
+        if (recovery_policy and record.get('technical_failure_code')
+                and number <= recovery_policy['maximum_fresh_retries_per_assignment']
+                and admission_status(args.workflow_policy_data) == 'open'):
+            save(ref, label, {**record, 'fresh_retry_queued': True})
+            return (ref, label, number + 1), 1
+        return None
 
     prior_paid = getattr(args, 'prior_verified_paid', ())
     pending_units = []
@@ -686,12 +749,15 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
         if (ref['case_id'], label) in prior_paid:
             save(ref, label, retained_paid_record(profiles[label]['config_id']))
         else:
-            pending_units.append((ref, label))
+            pending_units.append((ref, label, 1))
     _, pending = run_retry_queue(pending_units, execute, workers=getattr(args, 'workers', 1),
-        stopped=lambda: _batch_stopped(ledger, stop_event, batch_root), on_requeue=requeue)
-    for ref, label in pending:
-        if label not in indices[ref['case_id']]['attempts']:
-            save(ref, label, unstarted_stop_record(ledger, profiles[label]['config_id'], batch_root))
+        stopped=stop_dispatch, on_requeue=requeue, retry_target=retry_target)
+    for ref, label, number in pending:
+        record = indices[ref['case_id']]['attempts'].get(label)
+        if not record:
+            save(ref, label, unstarted(profiles[label]))
+        elif number > record.get('attempt_number', 1):
+            save(ref, label, {**record, 'queued_retry_not_started': unstarted(profiles[label])})
     return [indices[ref['case_id']] for ref in cases], None
 
 
@@ -943,6 +1009,7 @@ def main():
 
             endpoint = ENDPOINT
             specification['medication_names_only'] = True
+            specification['execution_policy']['technical_attempt_recovery'] = technical_attempts.POLICY
         specification['evaluation_scope']['complete_encounter'] = endpoint
         specification['continuation_policy'] = dict(emergency.WORK_POLICY)
         specification['native_registration_class'] = 'AMB'
@@ -1060,6 +1127,10 @@ def main():
                    'evaluation_protocol': specification['evaluation_protocol'],
                    'external_human_review_required': False,
                    'clinical_evaluation': specification['clinical_evaluation']}
+        if args.medication_names_only:
+            name = 'technical_attempts.private.json'
+            _atomic(batch_root/name, technical_attempts.archive(results, summary['native_observation']))
+            summary['private_technical_attempts'] = name
         _atomic(batch_root/'batch_summary.json', summary)
         record_batch_event(session_log, 'batch_session_finished', session_id=session_id,
             cases_returned=len(results), stopped_budget=summary['stopped_budget'],
