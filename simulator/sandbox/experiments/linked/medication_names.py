@@ -24,6 +24,8 @@ def lookup_key(request):
 def response_errors(observation, response):
     action = observation['action']
     answer = response.get('action')
+    if observation.get('require_medication_name_decision') and answer in ('ask', 'read_history'):
+        return ['The clinical inquiry is closed. Sign your decision or search exact formulary names.']
     if answer in ('ask', 'read_history') and any(
             lookup_key(response) == lookup_key(r) for r in observation.get('answered_requests', ())):
         return ['That exact question or chart page already has a receipt. Use its answer, including an '
@@ -82,6 +84,8 @@ def choose(execution, role, observation, *, phase, family=None):
                 'Use available facts to decide now. Ask only for a different fact that would change '
                 'this decision. A documented unknown remains unknown.')
         response = execution.role_response(role, current, phase=phase, family=family)
+        if execution.calls[-1]['observation'].get('require_medication_name_decision'):
+            observation = {**observation, 'require_medication_name_decision': True}
         action = response['action']
         if action in {'read_history', 'ask'}:
             execution.clarify_ed_prescription(response, observation['consultation'], {'items': []},

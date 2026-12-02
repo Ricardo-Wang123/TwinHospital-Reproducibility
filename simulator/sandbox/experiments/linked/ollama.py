@@ -339,7 +339,7 @@ def response_format(messages):
                               'reason': {'type': 'string', 'minLength': 1}})
     if action in {'propose_medication_names', 'sign_medication_names'}:
         choices = [formulary_lookup_format()]
-        if action == 'sign_medication_names':
+        if action == 'sign_medication_names' and not observation.get('require_medication_name_decision'):
             choices.extend([history_query_format(observation),
                             closed_object({'action': {'enum': ['ask']}, 'question': {'type': 'string'}})])
         if available := observation['available_medication_names']:

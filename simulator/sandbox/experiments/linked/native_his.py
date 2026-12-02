@@ -21,6 +21,11 @@ class NativeError(RuntimeError): pass
 class NativeBlocked(NativeError): pass
 class NativeTransportError(NativeError): pass
 
+class NativeUnauthorized(NativeError):
+    def __init__(self, path):
+        super().__init__('HTTP 401 on ' + path)
+        self.path = path
+
 class NativeRejected(NativeError):
     def __init__(self, path, message):
         super().__init__(message)
@@ -77,6 +82,7 @@ class OpenHISClient:
         if self.token:headers['Authorization']='Bearer '+self.token
         try:
             response=self.session.post(self.base+path,json=payload or {},headers=headers,timeout=self.timeout,allow_redirects=False)
+            if response.status_code==401:raise NativeUnauthorized(path)
             if response.status_code in {502,503,504}:raise NativeTransportError('Temporary HTTP '+str(response.status_code)+' on '+path)
             if response.status_code!=200:raise NativeError('HTTP '+str(response.status_code)+' on '+path)
             body=response.json()
@@ -125,13 +131,15 @@ class NativeOpenHISPort:
         self.diagnosis_mapping=diagnosis_mapping if diagnosis_mapping is not None else json.loads((Path(__file__).resolve().parents[3]/'deploy/openhis-experiment/diagnosis_mapping.json').read_text())
         self.defer_consultation_start=defer_consultation_start
         self.base_url=base_url;self.catalog_mapping=catalog_mapping or {};self.document_type=document_type;self._lock=threading.RLock()
-    def _client(self,role):
-        cached = self.clients.get(role)
-        if cached is None or (isinstance(cached, OpenHISClient) and cached.session_needs_renewal()):
-            if self.credentials_path.stat().st_mode & 0o077:raise NativeBlocked('Credentials must have mode 0600')
-            credentials=json.loads(self.credentials_path.read_text());username,org,pid=ROLE_SETTINGS[role]
-            c=OpenHISClient(self.base_url); c.login(username,credentials[username],organization=org);self.clients[role]=c
-        return self.clients[role]
+    def _client(self,role,*,rejected_client=None):
+        with self._lock:
+            cached = self.clients.get(role)
+            if cached is None or cached is rejected_client or (
+                    isinstance(cached, OpenHISClient) and cached.session_needs_renewal()):
+                if self.credentials_path.stat().st_mode & 0o077:raise NativeBlocked('Credentials must have mode 0600')
+                credentials=json.loads(self.credentials_path.read_text());username,org,pid=ROLE_SETTINGS[role]
+                c=OpenHISClient(self.base_url); c.login(username,credentials[username],organization=org);self.clients[role]=c
+            return self.clients[role]
     def _save(self):write_private(self.state_path,self.state)
     def _event(self,event):
         fd=os.open(self.journal,os.O_CREAT|os.O_APPEND|os.O_WRONLY,0o600)

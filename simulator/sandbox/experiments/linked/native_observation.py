@@ -11,7 +11,7 @@ import ast,contextvars,datetime as dt,hashlib,importlib.util,json,os,secrets,sub
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from .native_his import ALLOWED,NativeError,NativeBlocked,write_private,digest
+from .native_his import ALLOWED,NativeError,NativeBlocked,NativeUnauthorized,write_private,digest
 from .file_lock import acquire_exclusive
 
 VERSION='committed-native-observation-2'
@@ -41,6 +41,9 @@ READ_AUTH=frozenset(('/auth/login','/auth/selectTenant','/auth/selectHospital','
  '/documentType/getList','/document/getContent','/outpatientCharge/loadPendingChargeItems'))
 SCOPE=contextvars.ContextVar('th_observation_scope',default=None)
 class ObservationUnknown(NativeError):pass
+class ObservedAuthorizationRejection(NativeUnauthorized):
+    """HTTP rejection with unchanged scoped rows and an empty mutation window."""
+
 def q(x):return 'NULL' if x is None else "'"+str(x).replace("'","''")+"'"
 def jsonq(x):return q(json.dumps(x,ensure_ascii=False,allow_nan=False))+'::jsonb'
 def utc():return dt.datetime.now(dt.timezone.utc).isoformat()
@@ -261,7 +264,23 @@ class CaptureSession:
             write_private(self.root/(request+'_before.json'),before)
             self.db.frame(self.session_id,request)
             try:
-                response=call()
+                try:
+                    response=call()
+                except NativeUnauthorized as exc:
+                    if exc.path == operation:
+                        after=self.db.snapshot(scope)
+                        events=self.db.request_events(self.session_id,request)
+                        if after == before and not events:
+                            write_private(self.root/(request+'_after.json'),after)
+                            write_private(self.root/(request+'_events.json'),{
+                                'session_id':self.session_id,'request_id':request,'events':[],
+                                'full_session_scan':False,'scope':'verified_http_rejection_window'})
+                            self.log('business_request_outcome',request_id=request,
+                                     status='authorization_rejected_no_write_observed',http_status=401,
+                                     after_hash=digest(after),observed_event_ids=[],native_effect=False)
+                            self.db.clear_frame(self.session_id,request)
+                            raise ObservedAuthorizationRejection(operation) from exc
+                    raise
                 # New object IDs augment observation scope only, never source facts.
                 observed=dict(scope);targets={k:list(v) for k,v in (scope.get('targets') or {}).items()}
                 if isinstance(response,dict):
@@ -283,6 +302,8 @@ class CaptureSession:
                          attribution='candidate_window_only; independent_scope_validation_required')
                 self.db.clear_frame(self.session_id,request)
                 return response
+            except ObservedAuthorizationRejection:
+                raise
             except BaseException as exc:
                 # Preserve the window for a late commit; releasing the OS lock does
                 # not clear the persistent quarantine. No automatic safe retry.
@@ -307,10 +328,22 @@ class CaptureSession:
             return meta
 
 class ObservedHTTPClient:
-    def __init__(self,client,capture):self.client=client;self.capture=capture
-    def __getattr__(self,name):return getattr(self.client,name)
+    def __init__(self,client_for_role,capture):
+        self.client_for_role=client_for_role
+        self.capture=capture
+
+    def __getattr__(self,name):
+        return getattr(self.client_for_role(),name)
+
     def post(self,path,payload=None):
-        if path in READ_AUTH:return self.client.post(path,payload)
+        client=self.client_for_role()
+        if path in READ_AUTH:
+            try:
+                return client.post(path,payload)
+            except NativeUnauthorized:
+                if path.startswith('/auth/'):
+                    raise
+                return self.client_for_role(rejected_client=client).post(path,payload)
         if path not in WRITES:self.capture.reject_unclassified_post(path)
         scope=SCOPE.get()
         if scope is None:raise ObservationUnknown('Native write has no explicit observed execution scope')
@@ -318,7 +351,11 @@ class ObservedHTTPClient:
         for field,key in (('patient_id','patientId'),('encounter_id','encounterId')):
             if (payload or {}).get(key):s.setdefault('requested_'+field,str(payload[key]))
         if (payload or {}).get('documentId'):s['targets']['emr_document']=[str(payload['documentId'])]
-        return self.capture.invoke(path,payload or {},s,lambda:self.client.post(path,payload))
+        try:
+            return self.capture.invoke(path,payload or {},s,lambda:client.post(path,payload))
+        except ObservedAuthorizationRejection:
+            renewed=self.client_for_role(rejected_client=client)
+            return self.capture.invoke(path,payload or {},s,lambda:renewed.post(path,payload))
 
 class ObservedProtocolPort:
     """Explicit new entry point; existing clinical runners never enable this by default."""
@@ -326,7 +363,8 @@ class ObservedProtocolPort:
         self.port=protocol_port;self.capture=capture;native=protocol_port.native
         base=native._client;wrapped={}
         def observed_client(role):
-            if role not in wrapped:wrapped[role]=ObservedHTTPClient(base(role),capture)
+            if role not in wrapped:
+                wrapped[role]=ObservedHTTPClient(lambda **kwargs:base(role,**kwargs),capture)
             return wrapped[role]
         native._client=observed_client
     def __getattr__(self,name):return getattr(self.port,name)

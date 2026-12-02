@@ -714,6 +714,11 @@ class _Execution:
             base['required_response']['shape_description'] += (
                 ' A repeated request added no information. Use the evidence and reading receipts already available. '
                 'Record a working assessment now, preserving gaps. Ask treatment-specific questions at prescribing.')
+        if observation.get('require_medication_name_decision'):
+            base['allowed_response_actions'] = ['sign_medication_names']
+            base['required_response']['shape_description'] = (
+                'Keep unknown facts unknown. Sign your own nonempty list of exact catalogue names '
+                'from the returned entries. Search the formulary if needed. The clinical inquiry is closed.')
         if observation.get('require_intake_summary'):
             base['allowed_response_actions'] = ['summary']
             base['required_response']['shape_description'] += (
@@ -1411,6 +1416,13 @@ class _Execution:
                     'clinical_context.prescribing_clarifications. Review the answer, including any '
                     'unknown detail. Ask about a different available fact, search the formulary, '
                     'or sign your own nonempty medication-name decision using the available information.')
+                if repeated_lookup_corrections == 2:
+                    current['require_medication_name_decision'] = True
+                    current['allowed_response_actions'] = ['search_formulary', 'sign_medication_names']
+                    current['schema_correction']['instruction'] = (
+                        'Use the returned answers in clinical_context.prescribing_clarifications. Keep '
+                        'unknown facts unknown. Search the formulary if needed, or sign your own '
+                        'nonempty list of exact catalogue names. The repeated clinical inquiry is closed.')
             if base['action'] == 'prepare_consultation' and base.get('source_quote_required'):
                 current['schema_correction']['intake_facts'] = [
                     {'fact_id': f['fact_id'], 'value': f['value']} for f in base['handoff']['facts']
@@ -2336,6 +2348,9 @@ class _Execution:
         unanswered = {}
         exhausted_history = set()
         require_assessment = False
+        answered_questions = set()
+        elicited_facts = set()
+        inquiries_without_new_evidence = 0
         while self.continuous or turn <= self.runner.limits["consultation_turns"]:
             self.consultation_interactions_used=turn
             observation = {"action": "consult", **self.clinical_context(),
@@ -2348,16 +2363,26 @@ class _Execution:
             response = self.prescribing_response(observation)
             turn = self.consultation_interactions_used
             if response.get("action") == "read_history":
-                key = digest({k: response.get(k) for k in ('section', 'encounter_key', 'term', 'offset', 'limit')})
+                key = digest(medication_names.lookup_key(response))
                 if key in exhausted_history:
                     self.event('ed_history_source_exhausted', query_hash=key, physician_call=self.calls[-1]['sequence'])
                     require_assessment = True
                     continue
+                previous_page_count = len(self.history['queried_pages'])
                 self.read_history(response, "consultation")
                 query_status = (self.history.get('last_query_feedback') or {}).get('status')
                 if self.post_signature_review and (query_status in {'already_visible', 'no_recorded_result'}
                         or (self.ips_on_demand and query_status == 'invalid_request')):
                     exhausted_history.add(key)
+                if self.medication_names_only:
+                    found_more = (query_status == 'visible'
+                        and len(self.history['queried_pages']) > previous_page_count
+                        and bool(self.history['queried_pages'][-1]['page']['records']))
+                    inquiries_without_new_evidence = (0 if found_more else inquiries_without_new_evidence + 1)
+                    if inquiries_without_new_evidence >= 4:
+                        self.event('consultation_inquiry_no_progress', source='chart',
+                                   physician_call=self.calls[-1]['sequence'])
+                        require_assessment = True
                 continue
             if response.get("action") == "consultation_complete":
                 if (self.longitudinal_allergy and 'consultation' not in self.allergy_disclosed and
@@ -2453,12 +2478,28 @@ class _Execution:
             self.activity("doctor", "diagnostic")
             question = response['question']
             key = ' '.join(question.casefold().split())
+            patient_question = medication_names.lookup_key(response)
+            if self.medication_names_only and patient_question in answered_questions:
+                self.event('consultation_inquiry_no_progress', source='previously_answered_patient_question',
+                           physician_call=self.calls[-1]['sequence'])
+                require_assessment = True
+                continue
             evidence = digest([self.patient_memory, self.history['queried_pages']]) if self.post_signature_review else None
             if self.post_signature_review and unanswered.get(key) == evidence:
                 self.event('ed_intake_source_exhausted', question_hash=digest(key), physician_call=self.calls[-1]['sequence'])
                 require_assessment = True
                 continue
             answer = self.ask_patient('doctor', question, 'consultation')
+            if self.medication_names_only:
+                answered_questions.add(patient_question)
+                facts = set(answer['expressed_fact_ids'])
+                inquiries_without_new_evidence = (0 if facts - elicited_facts
+                    else inquiries_without_new_evidence + 1)
+                elicited_facts.update(facts)
+                if inquiries_without_new_evidence >= 4:
+                    self.event('consultation_inquiry_no_progress', source='patient',
+                               physician_call=self.calls[-1]['sequence'])
+                    require_assessment = True
             # A partial reply leaves an unanswered part even when it discloses known facts.
             if self.post_signature_review and answer['unanswered']:
                 unanswered[key] = evidence

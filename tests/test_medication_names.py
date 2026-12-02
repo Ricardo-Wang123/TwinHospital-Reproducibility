@@ -272,6 +272,8 @@ def test_repeated_patient_question_receives_actionable_correction(tmp_path):
                         assert 'sign your own' in instruction
                     self.questions += 1
                     return {'action': 'ask', 'question': question}
+                assert observation.get('require_medication_name_decision')
+                assert 'ask' not in observation['allowed_response_actions']
             if observation['action'] == 'answer' and observation['question'] == question:
                 return {'action': 'answer', 'expressed_fact_ids': [], 'unanswered': True}
             return super().respond(observation)
@@ -288,6 +290,34 @@ def test_repeated_patient_question_receives_actionable_correction(tmp_path):
     assert run['status'] == 'completed', run.get('failure_reason')
     assert verified_closure(run)['medication_names'] == ['EXAMPLEMED']
     assert sum(c.get('status') == 'invalid_schema' for c in run['calls']) == 2
+    assert sum(c['role'] == 'patient' and c['observation'].get('question') == question for c in run['calls']) == 1
+
+
+def test_patient_rephrasing_without_new_facts_ends_intake_inquiry(tmp_path):
+    class RephrasingRole(RecordedRole):
+        question_number = 0
+
+        def respond(self, observation):
+            if observation['action'] == 'assess' and not observation.get('require_working_assessment'):
+                self.question_number += 1
+                assert self.question_number <= 5
+                return {'action': 'ask', 'question_purpose': 'diagnostic',
+                        'question': f'Please describe the same concern, question {self.question_number}.',
+                        **({'recipient': 'patient'} if observation.get('question_recipients') else {})}
+            return super().respond(observation)
+
+    class Roles:
+        def session(self, scope, role, family):
+            return RephrasingRole(role, family)
+
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
+    runner = LinkedEncounterRunner(Roles(), RecordedHIS(), medication_directory=directory,
+                                   close_prescription_loop=True, medication_names_only=True, output_dir=tmp_path)
+    run = runner.run_case(name_case(directory), run_id='nonprogressing-intake', **next(iter(profiles.values())))
+    assert run['status'] == 'completed', run.get('failure_reason')
+    assert sum(e['event'] == 'consultation_inquiry_no_progress' for e in run['events']) == 1
+    assert verified_closure(run)['medication_names'] == ['EXAMPLEMED']
 
 
 @pytest.mark.parametrize('coding_mode', ['mapped', 'suggestion', 'new_lookup'])

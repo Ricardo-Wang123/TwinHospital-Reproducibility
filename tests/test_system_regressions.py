@@ -25,6 +25,31 @@ def native_capture(tmp_path):
 
         def start(self, session_id, policy):
             self.started = session_id
+            self.current_request = None
+            self.quarantined = False
+            self.rows = []
+            self.mutations = []
+
+        def control(self):
+            return {'session_id': self.started, 'request_id': self.current_request,
+                    'quarantined': self.quarantined}
+
+        def snapshot(self, scope):
+            return list(self.rows)
+
+        def frame(self, session, request):
+            assert session == self.started and self.current_request is None
+            self.current_request = request
+
+        def request_events(self, session, request):
+            return [row for row in self.mutations if row['request_window_id'] == request]
+
+        def clear_frame(self, session, request):
+            assert session == self.started and self.current_request == request
+            self.current_request = None
+
+        def quarantine(self, session, reason):
+            self.quarantined = True
 
     (tmp_path / "runtime").mkdir()
     db = FakeDB()
@@ -69,6 +94,67 @@ def test_capture_retries_lock_before_writing_one_intent(native_capture, monkeypa
         saved = session.log('fixture_note_write_intent')
     assert len(attempts) == 5
     assert [json.loads(line) for line in session.journal.read_text().splitlines()] == [saved]
+
+
+@pytest.mark.parametrize('failure', ['expired_session', 'rejected_without_write', 'rejected_with_mutation', 'timeout'])
+def test_observed_client_renews_only_when_rejection_is_proven(native_capture, failure):
+    from types import SimpleNamespace
+    from sandbox.experiments.linked.native_his import NativeTransportError, NativeUnauthorized
+
+    module, db, capture = native_capture
+    capture.start()
+    path = '/doctorStationDiagnosis/saveDoctorDiagnosis'
+    calls = []
+
+    class Client:
+        def __init__(self, generation):
+            self.generation = generation
+
+        def post(self, endpoint, payload):
+            calls.append((self.generation, endpoint))
+            if endpoint == path and self.generation == 0:
+                if failure == 'timeout':
+                    raise NativeTransportError('unconfirmed')
+                if failure == 'rejected_with_mutation':
+                    db.mutations.append({'request_window_id': db.current_request, 'event_id': 1})
+                raise NativeUnauthorized(endpoint)
+            return {'accepted': True}
+
+    original, renewed = Client(0), Client(1)
+    holder = {'client': original}
+    refreshes = []
+
+    def client_for_role(role, *, rejected_client=None):
+        assert role == 'doctor'
+        if rejected_client is not None:
+            refreshes.append(rejected_client)
+            holder['client'] = renewed
+        return holder['client']
+
+    native = SimpleNamespace(_client=client_for_role)
+    module.ObservedProtocolPort(SimpleNamespace(native=native), capture)
+    client = native._client('doctor')
+    client.post('/doctorStationDiagnosis/getEncounterDiagnosis')
+    if failure == 'expired_session':
+        holder['client'] = renewed  # The native client on the next call has already rotated.
+    token = module.SCOPE.set({'case_id': 'fictional', 'encounter_id': 'fictional'})
+    try:
+        if failure in {'expired_session', 'rejected_without_write'}:
+            assert client.post(path) == {'accepted': True}
+            assert not db.quarantined and db.current_request is None
+        else:
+            error = NativeUnauthorized if failure == 'rejected_with_mutation' else NativeTransportError
+            with pytest.raises(error):
+                client.post(path)
+            assert db.quarantined and db.current_request
+            with pytest.raises(module.ObservationUnknown):
+                client.post(path)
+    finally:
+        module.SCOPE.reset(token)
+    writes = [generation for generation, endpoint in calls if endpoint == path]
+    assert writes == {'expired_session': [1], 'rejected_without_write': [0, 1],
+                      'rejected_with_mutation': [0], 'timeout': [0]}[failure]
+    assert refreshes == ([original] if failure == 'rejected_without_write' else [])
 
 
 @pytest.fixture

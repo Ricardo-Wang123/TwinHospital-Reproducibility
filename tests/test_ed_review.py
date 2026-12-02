@@ -85,6 +85,7 @@ def test_repeated_question_with_partial_answer_moves_to_working_assessment():
 
     workflow = SimpleNamespace(
         emergency=True, ips_on_demand=True, post_signature_review=True, continuous=True,
+        medication_names_only=False,
         case={"his_initial": {}, "formulary": []}, history={"queried_pages": []},
         patient_memory={}, diagnosis_catalogue=[], consultation_interactions_used=0,
         clinical_context=dict, activity=lambda *args: None, prescribing_response=prescribe,
