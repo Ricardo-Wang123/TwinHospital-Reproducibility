@@ -14,7 +14,10 @@ RESPONSE_INSTRUCTION = (
     'evidence for a positive clinical finding.')
 PLAN_START = '[Signed medication rationale]'
 PLAN_END = '[End signed medication rationale]'
-PLAN_BLOCK = re.compile(r'(?m)^' + re.escape(PLAN_START) + r'\n[\s\S]*?^' + re.escape(PLAN_END) + r'$')
+_START_LINE = r'^[ \t]*' + re.escape(PLAN_START) + r'[ \t]*$'
+_END_LINE = r'^[ \t]*' + re.escape(PLAN_END) + r'[ \t]*$'
+PLAN_BLOCK = re.compile(_START_LINE + r'\n(?:(?!' + _START_LINE + r').)*?' + _END_LINE, re.M | re.S)
+PLAN_MARKERS = re.compile(r'(?:' + _START_LINE + '|' + _END_LINE + r')\n?', re.M)
 
 
 def _excerpt(value):
@@ -82,11 +85,10 @@ def resolve_rationales(response, sources):
 
 def authored_note_text(text):
     """Exclude the carried-forward signed block from authored-text comparisons."""
-    return PLAN_BLOCK.sub('', text).rstrip()
+    return PLAN_MARKERS.sub('', PLAN_BLOCK.sub('', text)).rstrip()
 
 
-def carry_into_note(content, rationales):
-    """Write the same approved structured records and their rendering into the SOAP Plan."""
+def _plan_block(rationales):
     lines = [PLAN_START]
     for row in rationales:
         evidence = row['evidence']
@@ -94,5 +96,16 @@ def carry_into_note(content, rationales):
         lines.append(f"- {row['name']}: {reason} [{evidence['source']} / {evidence['source_locator']}] "
                      f"{evidence['excerpt']}")
     lines.append(PLAN_END)
+    return '\n\n' + '\n'.join(lines)
+
+
+def note_rationales_match(content, rationales):
+    """Verify the protected section as stored, independently of the authored prose."""
+    return (content.get('approved_medication_rationales') == rationales
+            and content['text'].endswith(_plan_block(rationales)))
+
+
+def carry_into_note(content, rationales):
+    """Write the same approved structured records and their rendering into the SOAP Plan."""
     return {**content, 'approved_medication_rationales': rationales,
-            'text': authored_note_text(content['text']) + '\n\n' + '\n'.join(lines)}
+            'text': authored_note_text(content['text']) + _plan_block(rationales)}

@@ -902,9 +902,9 @@ def signed_note(run, patient, encounter):
     if run.get('medication_names_only'):
         require(body.get('approved_medication_names') == artifacts.get('approved_medication_names'),
                 'locked ED note differs from the approved medication-name list')
-        from .medication_rationale import PROTOCOL, carry_into_note
+        from .medication_rationale import PROTOCOL, note_rationales_match
         if artifacts.get('medication_name_review_protocol') == PROTOCOL:
-            require(body == carry_into_note(body, artifacts['approved_medication_rationales']),
+            require(note_rationales_match(body, artifacts['approved_medication_rationales']),
                     'locked ED note differs from the approved per-medication rationales')
     if artifacts.get('ed_allergy_updates'):
         require(body.get('ed_allergy_history', {}).get('updates') == artifacts['ed_allergy_updates'],

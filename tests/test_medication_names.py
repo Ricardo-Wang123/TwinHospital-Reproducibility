@@ -13,7 +13,7 @@ from sandbox.experiments.linked.emergency import note_order_disposition_check, v
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
 from sandbox.experiments.linked.medication_names import response_errors
-from sandbox.experiments.linked.medication_rationale import PLAN_START
+from sandbox.experiments.linked.medication_rationale import PLAN_START, carry_into_note, note_rationales_match
 from sandbox.experiments.linked.native_his import ROLE_SETTINGS, NativeOpenHISPort
 from sandbox.experiments.linked.scenario_design import EMERGENCY, execution_checks
 
@@ -62,6 +62,22 @@ def test_signature_requires_a_visible_source_for_each_selected_name():
     assert response_errors(obs, invalid)
     correction = {**obs, 'schema_correction': {'preserve_medication_names': ['ExampleMed', 'OtherMed']}}
     assert response_errors(correction, {**response, 'medications': response['medications'][:1]})
+
+
+def test_copying_only_the_rationale_heading_does_not_invalidate_the_locked_plan():
+    rationales = [{'name': 'ExampleMed', 'reason': 'Treat the documented symptom', 'evidence_id': 'E1',
+                   'evidence': {'source': 'Patient report', 'source_locator': '2',
+                                'excerpt': 'Fixture complaint'}}]
+    content = {'text': 'Plan: Documented plan\n' + PLAN_START + '\nRetain the physician addition.'}
+    signed = carry_into_note(content, rationales)
+    assert signed['text'].count(PLAN_START) == 1
+    assert 'Retain the physician addition.' in signed['text']
+    assert carry_into_note(signed, rationales) == signed
+    legacy = {**signed, 'text': signed['text'].replace('Plan: Documented plan',
+                                                    'Plan: Documented plan\n' + PLAN_START)}
+    assert note_rationales_match(legacy, rationales)
+    altered = {**legacy, 'text': legacy['text'].replace('Fixture complaint', 'A different finding')}
+    assert not note_rationales_match(altered, rationales)
 
 
 @pytest.mark.parametrize(('plan', 'expected'), [
