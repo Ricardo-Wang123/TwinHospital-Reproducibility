@@ -1,6 +1,8 @@
 """Reconcile an interrupted inference call without replaying committed OpenHIS writes."""
 
 from math import isfinite
+import json
+import re
 
 from .rx_study import digest, read
 from sandbox.experiments.linked.run_batch import _atomic
@@ -10,10 +12,44 @@ REJECTED = {'model_output_json_invalid', 'model_output_contract_invalid', 'model
             'repeated_clinical_inquiry', 'repeated_history_lookup', 'repeated_formulary_lookup',
             'prescription_validation_failed'}
 INVALID_EVENTS = {'role_response_json_invalid', 'role_response_schema_invalid', 'role_response_boundary_invalid'}
+TRUNCATED = 'corrective_response_truncated'
 
 
 def optional(path):
     return read(path) if path.is_file() else {}
+
+
+def truncated_correction(unit, checkpoint, result):
+    """Bind a provider's output-limit receipt to the uncommitted corrective role call."""
+    if result.get('error_type') != 'ModelCallError' or not result.get('calls') or checkpoint.get('inflight'):
+        return None
+    call = result['calls'][-1]
+    rid = call.get('request_id', '')
+    if not re.fullmatch('[a-zA-Z0-9_-]+', rid or '') or call.get('status') != 'failed':
+        return None
+    raw = optional(unit/'requests'/(rid+'.json'))
+    if raw.get('failure_reason_code') != 'completion_length_limit' or raw.get('finish_reason') != 'length':
+        return None
+    current = checkpoint['identity']['run_id']
+    if (current != result['run_id'] or any(raw.get(k) != result[k] for k in ('run_id','case_id','config_id'))
+            or raw.get('role') != call['role'] or raw.get('request_id') != rid):
+        raise ValueError('Unbound truncated provider response')
+    obs = call['observation']
+    scope = ':'.join((current, result['case_id'], result['config_id'], call['phase']))
+    expected = digest({'scope':scope, 'role':call['role'], 'model_family':call.get('model_family'), 'observation':obs})
+    last_user = next((m['content'] for m in reversed(raw['request_body']['messages']) if m['role']=='user'), '')
+    sent = json.loads(last_user)
+    pos = len(checkpoint['entries'])
+    feedback = optional(unit/'queue-recovery'/f'feedback-{call["execution_segment"]}-{pos}.json')
+    if (not feedback or feedback['submitted_input_sha256'] != digest(sent)
+            or feedback['clinical_input_sha256'] != digest(obs)
+            or {k:v for k,v in sent.items() if k!='technical_retry_feedback'} != obs):
+        return None
+    bound = any((row['entry_position'],row['kind'],row['request_hash']) == (pos,'role',expected)
+                for row in (read(f) for f in (unit/'queue-recovery').glob('*/receipt.json')))
+    if not bound:
+        raise ValueError('Truncated corrective call has no original input binding')
+    return {'request_id':rid, 'entry_position':pos, 'request_hash':expected, 'wall_seconds':call['wall_seconds']}
 
 
 def classify_failure(unit):
@@ -29,6 +65,8 @@ def classify_failure(unit):
     if unresolved:
         return unresolved[-1]['reason_code']
     if result.get('status') == 'failed':
+        if truncated_correction(unit,checkpoint,result):
+            return TRUNCATED
         reason = fresh_retry_reason(result)
         if reason in REJECTED:
             return reason
@@ -100,6 +138,30 @@ def prepare_resume(unit, *, check_only=False):
     entries = checkpoint['entries']
     events = checkpoint['events']
     result = optional(unit / 'result.json')
+    limit = truncated_correction(unit, checkpoint, result)
+    if limit:
+        rid = limit['request_id']
+        if any(read(f).get('truncated_request_id') == rid for f in archive.glob('*/receipt.json')):
+            return
+        call = result['calls'][-1]
+        last = events[-1] if events else {}
+        if (last.get('event'),last.get('call_sequence'),last.get('status'),last.get('role'),last.get('phase')) != (
+                'role_call',call['sequence'],'failed',call['role'],call['phase']):
+            raise ValueError('Cannot separate the truncated call from later encounter events')
+        if check_only:
+            return
+        staged.mkdir(mode=0o700,parents=True,exist_ok=True)
+        _atomic(staged/'original.json',checkpoint)
+        _atomic(staged/'result.json',result)
+        events.pop()
+        row={'run_id':checkpoint['identity']['run_id'], 'reason':TRUNCATED, 'kind':'role',
+             'entry_position':limit['entry_position'], 'request_hash':limit['request_hash'],
+             'original_sha256':before, 'original_segment':checkpoint['segments'],
+             'resume_sha256':digest(checkpoint), 'truncated_request_id':rid}
+        _atomic(staged/'resume.json',checkpoint)
+        _atomic(staged/'receipt.json',row)
+        _atomic(path,checkpoint)
+        return
     if marker:
         reason, position, expected = 'interrupted_local_step', len(entries), marker['request_hash']
     else:
@@ -157,6 +219,15 @@ def additional_role_seconds(unit, run):
 
     for receipt in (unit / 'queue-recovery').glob('*/receipt.json'):
         row = read(receipt)
+        if row['reason'] == TRUNCATED:
+            original = read(receipt.parent/'original.json')
+            result = read(receipt.parent/'result.json')
+            limit = truncated_correction(unit, original, result)
+            if (not limit or result['run_id'] != run['run_id'] or limit['request_id'] != row['truncated_request_id']
+                    or (limit['entry_position'],limit['request_hash']) != (row['entry_position'],row['request_hash'])):
+                raise ValueError('Unbound model duration for a truncated correction')
+            add(('request',limit['request_id']),limit['wall_seconds'])
+            continue
         if row['reason'] not in REJECTED:
             continue
         checkpoint = read(receipt.parent / 'original.json')

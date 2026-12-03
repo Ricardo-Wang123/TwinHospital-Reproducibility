@@ -119,6 +119,48 @@ def test_changed_inflight_request_blocked_before_dispatch(tmp_path):
     assert guard.invoke('role',{'action':'original'},lambda:'valid')=='valid'
 
 
+def test_truncated_corrective_call_keeps_order_binding_and_charges_its_time_once(tmp_path):
+    identity = {'run_id':'fixed'}
+    _atomic(tmp_path/'identity.json',identity)
+    cp = EncounterContinuation(tmp_path/'continuation.json',identity)
+    assert cp.invoke('business',{'operation':'order.attest'},lambda:'order') == 'order'
+    obs = {'action':'choose_ed_destination'}
+    original = {'scope':'fixed:P:A1-B1:dest','role':'doctor','model_family':None,'observation':obs}
+    existing = tmp_path/'queue-recovery'/'initial'
+    existing.mkdir(parents=True)
+    binding = {'run_id':'fixed','reason':'interrupted_local_step','entry_position':1,
+               'kind':'role','request_hash':recovery.digest(original)}
+    _atomic(existing/'receipt.json',binding)
+    sent = {**obs,'technical_retry_feedback':{'mode':'answered_chart_query'}}
+    call = {'sequence':2,'role':'doctor','phase':'dest','status':'failed','request_id':'req-2',
+            'observation':obs,'wall_seconds':4.75,'execution_segment':cp.data['segments']}
+    encounter = {'case_id':'P','run_id':'fixed','config_id':'A1-B1'}
+    failed = {**encounter,'status':'failed','error_type':'ModelCallError','calls':[call]}
+    _atomic(tmp_path/'result.json',failed)
+    cp.data['events'] = [{'event':'role_call','call_sequence':2,'role':'doctor','phase':'dest',
+                         'status':'failed','elapsed_seconds':0}]
+    cp.save()
+    (tmp_path/'requests').mkdir()
+    raw = {**encounter,'role':'doctor','request_id':'req-2','finish_reason':'length',
+           'failure_reason_code':'completion_length_limit','request_body':{'messages':[
+               {'role':'user','content':json.dumps(sent)}]}}
+    _atomic(tmp_path/'requests/req-2.json',raw)
+    fb = tmp_path/'queue-recovery'/f'feedback-{cp.data["segments"]}-1.json'
+    _atomic(fb,{'submitted_input_sha256':recovery.digest(sent),'clinical_input_sha256':recovery.digest(obs)})
+    assert recovery.classify_failure(tmp_path) == recovery.TRUNCATED
+    before = cp.path.read_bytes()
+    recovery.prepare_resume(tmp_path,check_only=True)
+    assert cp.path.read_bytes() == before
+    recovery.prepare_resume(tmp_path)
+    recovery.prepare_resume(tmp_path)
+    resumed = EncounterContinuation(cp.path,identity)
+    assert resumed.invoke('business',{'operation':'order.attest'},lambda:pytest.fail()) == 'order'
+    assert resumed.invoke('role',original,lambda:'discharge') == 'discharge'
+    recovery.verify_resume(tmp_path,require_complete=True)
+    assert recovery.additional_role_seconds(tmp_path,{'run_id':'fixed','calls':[]}) == 4.75
+    assert recovery.additional_role_seconds(tmp_path,{'run_id':'fixed','calls':[{'request_id':'req-2'}]}) == 0
+
+
 def test_format_retry_preserves_preceding_role_and_counts_observed_model_time(tmp_path):
     from handoff.rx_batch_worker import CheckedContinuation
     identity={'run_id':'stable'};_atomic(tmp_path/'identity.json',identity)
