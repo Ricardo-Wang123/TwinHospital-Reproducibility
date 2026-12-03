@@ -11,6 +11,8 @@ from .technical_attempts import TechnicalWorkflowFailure
 
 DECISIONS = frozenset({'propose_medication_names', 'sign_medication_names', 'review_medication_names'})
 SIGNED_LIST_PROTOCOL = 'signed_reason_and_source_receipts_v2'
+DUPLICATE_NAME_ERROR = 'List each exact medication name once.'
+UNAVAILABLE_NAME_ERROR = 'Search for these names and copy the exact returned entries, including capitalization:'
 
 
 def decision_names(response):
@@ -66,6 +68,15 @@ def response_errors(observation, response):
                 and response['question'].strip()):
             return []
         return ['Provide a focused question for the patient.']
+    if observation.get('names_only_response'):
+        names = response.get('medication_names')
+        if answer != action or set(response) != {'action', 'medication_names'} or not isinstance(names, list) or not names or any(
+                not isinstance(name, str) or not name for name in names):
+            return ['Return the requested action and a nonempty list of exact catalogue names.']
+        if len(set(names)) != len(names):
+            return [DUPLICATE_NAME_ERROR]
+        absent = [name for name in names if name not in observation['available_medication_names']]
+        return [f'{UNAVAILABLE_NAME_ERROR} {absent!r}.'] if absent else []
     if answer != action or not isinstance(response.get('reason'), str) or not response['reason'].strip():
         return ['Return the requested action and a reason.']
     if action == 'review_medication_names':
@@ -79,10 +90,10 @@ def response_errors(observation, response):
             or not names or any(not isinstance(name, str) or not name for name in names)):
         return ['Provide a nonempty list of exact catalogue names.']
     if len(names) != len(set(names)):
-        return ['List each exact medication name once.']
+        return [DUPLICATE_NAME_ERROR]
     unavailable = [name for name in names if name not in observation['available_medication_names']]
     if unavailable:
-        return [f'Search for these names and copy the exact returned entries, including capitalization: {unavailable!r}.']
+        return [f'{UNAVAILABLE_NAME_ERROR} {unavailable!r}.']
     if sources is not None:
         missing = [row['name'] for row in response['medications']
                    if set(row) != {'name', 'reason', 'evidence_id'} or not isinstance(row['reason'], str)
@@ -144,13 +155,27 @@ def choose(execution, role, observation, *, phase, family=None):
             return response
 
 
-def sign_and_review(execution, consultation, condition):
+def issue_names(execution, version_id, names):
+    # Use the first exact match in the frozen directory when a name labels multiple products.
+    codes = {}
+    for code, product in execution.medication_directory.products.items():
+        if product['name'] in names:
+            codes.setdefault(product['name'], code)
+    execution.perform('order.save', {'order_id': version_id, 'items': [
+        {'name': name, 'drug_code': codes[name]} for name in names]})
+    registry = execution.perform('personnel.registry', {}, write=False)
+    execution.perform('order.attest', {'order_id': version_id, 'signatory_id': registry['signatory_id']})
+
+
+def prescribing_context(execution, consultation, condition, *, names_only=False):
     execution.prepare_ed_prescribing(initial_signing=True)
     execution.activity_stage = 'prescription'
     target = execution.case['ed_prescribing_target']
     context = {'consultation': deepcopy(consultation), 'ed_prescribing_target': target,
                'prescribing_scope': 'Select medication names for the assigned ED diagnosis. '
                                     'Use the released chart and patient report, including medication history and allergies.'}
+    if names_only:
+        context['names_only_response'] = True
     execution.result['stage_inputs']['prescription'] = {'clinical_context': deepcopy(execution.clinical_context())}
     if condition.workflow == 'physician_first_prescribing':
         execution.activity('doctor', 'prescription_drafting')
@@ -165,6 +190,11 @@ def sign_and_review(execution, consultation, condition):
         execution.activity('doctor', 'prescribing_ai_review')
     else:
         execution.activity('doctor', 'prescription_drafting')
+    return context
+
+
+def sign_and_review(execution, consultation, condition):
+    context = prescribing_context(execution, consultation, condition)
     versions = execution.result['artifacts'].setdefault('medication_name_versions', [])
     execution.result['artifacts']['medication_name_review_protocol'] = medication_rationale.PROTOCOL
     previous_return = None
@@ -178,7 +208,8 @@ def sign_and_review(execution, consultation, condition):
                         phase=f'prescribing_names_signature_{revision}')
         names = decision_names(chosen)
         if not names or len(set(names)) != len(names) or not set(names) <= execution.medication_directory.orderable_names:
-            raise WorkflowFailure('A signature requires distinct, exact names from the frozen hospital formulary')
+            raise TechnicalWorkflowFailure('prescription_validation_failed',
+                'A signature requires distinct, exact names from the frozen hospital formulary')
         version_id = execution.prefix + ':medication-names:' + str(revision + 1)
         sources = execution.calls[-1]['observation']['medication_rationale_sources']
         rationales = medication_rationale.resolve_rationales(chosen, sources)
@@ -216,15 +247,7 @@ def sign_and_review(execution, consultation, condition):
         versions.append(signed)
         execution.event('medication_names_reviewed', version_id=version_id, decision=review['decision'])
         if review['decision'] == 'approve':
-            # Use the first exact match in the frozen directory when a name labels multiple products.
-            codes = {}
-            for code, product in execution.medication_directory.products.items():
-                if product['name'] in names:
-                    codes.setdefault(product['name'], code)
-            execution.perform('order.save', {'order_id': version_id, 'items': [
-                {'name': name, 'drug_code': codes[name]} for name in names]})
-            registry = execution.perform('personnel.registry', {}, write=False)
-            execution.perform('order.attest', {'order_id': version_id, 'signatory_id': registry['signatory_id']})
+            issue_names(execution, version_id, names)
             approved = {'items': [{'name': name} for name in names]}
             execution.result['artifacts']['final_prescription'] = deepcopy(approved)
             execution.result['artifacts']['approved_medication_names'] = deepcopy(names)
@@ -241,8 +264,9 @@ def sign_and_review(execution, consultation, condition):
         if identical_rounds >= 3:
             execution.event('medication_name_review_unresolved', version_id=version_id,
                             reason=review['reason'], return_count=identical_rounds)
-            raise WorkflowFailure('Doctor and pharmacist repeated the identical signature and return '
-                                  'with unchanged evidence and rationale; no prescription approved')
+            raise TechnicalWorkflowFailure('repeated_pharmacy_exchange',
+                'Doctor and pharmacist repeated the identical signature and return '
+                'with unchanged evidence and rationale; no prescription approved')
         context.update(returned_medication_names=deepcopy(names), pharmacist_return=deepcopy(review),
                        prior_signed_reason=chosen['reason'], prior_signed_medication_rationales=deepcopy(rationales),
                        review_followup='Address the specific return in the new signature. Search an available '
@@ -306,6 +330,11 @@ def verified_medication_names(run, patient, encounter):
     if protocol == medication_rationale.PROTOCOL:
         require(run['artifacts'].get('approved_medication_rationales') == versions[-1]['medication_rationales'],
                 'final medication rationales differ from the approved version')
+    return verified_native_names(run, patient, encounter, previous, names)
+
+
+def verified_native_names(run, patient, encounter, previous, names):
+    """Bind signed names to issued OpenHIS product rows for this patient and encounter."""
     draft = receipt(run, 'order.save', 'order_id', previous)
     issued = receipt(run, 'order.attest', 'order_id', previous)
     ids = issued['data']['native_ids']

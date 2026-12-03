@@ -30,6 +30,7 @@ def encode_items(items, catalogue):
         code=str(item.get('drug_code',item.get('medication_code','')))
         mapping=catalogue.get(code)
         if not mapping:invalid('unmapped_product','drug_code')
+        if mapping.get('name_only'):invalid('name_only_product_has_no_clinical_presentation','drug_code')
         for field in ('dose','quantity'):
             value=item.get(field)
             try:valid=not isinstance(value,bool) and Decimal(str(value)).is_finite() and Decimal(str(value))>0

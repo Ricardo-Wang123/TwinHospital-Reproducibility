@@ -2,9 +2,33 @@ from copy import deepcopy
 import unittest
 
 from handoff.mimic_formulary import VERSION, products
+from handoff.mimic_formulary import add_name_entries, fixture, recorded_labels
 from sandbox.experiments.linked.contracts import digest
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.order_encoding import encode_items, preflight, OrderEncodingError
+
+
+def test_coded_source_name_is_discoverable_and_has_no_fabricated_presentation(tmp_path):
+    import csv
+    source = tmp_path / 'detail.csv'
+    with source.open('w', newline='') as stream:
+        w = csv.writer(stream)
+        w.writerow(['product_code', 'product_description', 'product_description_other'])
+        w.writerow(['fictional-code', 'ExampleProduct', 'Example Brand'])
+        w.writerow(['', 'uncoded free text', ''])
+    names, codes = {'ExampleProduct', 'EXAMPLEPRODUCT'}, {'fictional-code'}
+    clinical, native = products([], names, codes)
+    recorded = recorded_labels(source)
+    add_name_entries(clinical, native, names, recorded)
+    shared = FormularyDirectory({'version': VERSION, 'official_names': sorted(names),
+        'official_formulary_codes': sorted(codes), 'recorded_name_sources': recorded,
+        'native_mapping_sha256': digest(native), 'products': clinical})
+    shared.require_mimic_products()
+    assert shared.orderable_names == names | {'Example Brand'}
+    assert all(shared.search_names(n)['names'][0] == n for n in shared.orderable_names)
+    assert all('strength' not in p and 'route' not in p for p in clinical)
+    assert 'Example Brand' in fixture(clinical, native)
+    assert shared.search('Example')['orderable_total'] == 0
 
 
 def test_mimic_catalogue_build_and_search_exclude_local_products():

@@ -15,3 +15,5 @@ __pycache__/
 *.sqlite*
 model_calls/
 runtime/
+/data/ED-100-aligned
+.pytest_cache/

@@ -855,9 +855,13 @@ class _Execution:
             base['ed_note_template'] = ('Start four separate lines with Subjective:, Objective:, Assessment:, Plan:, '
                 'in that order. Use the encounter language in the body. Record unavailable evidence as undocumented.')
             if self.medication_names_only:
+                disposition_instruction = (
+                    f' Include {emergency.NOTE_DISPOSITION_LABEL}: followed by the recorded disposition code.'
+                    if base.get('ed_disposition') else
+                    ' Leave the final ED disposition for the treating physician at note finalization.')
                 base['ed_note_template'] += (
-                    f' Include {emergency.NOTE_DISPOSITION_LABEL}: followed by the recorded disposition code. '
-                    'Use Plan prose for monitoring and follow-up. Distinguish historical or proposed care '
+                    disposition_instruction +
+                    ' Use Plan prose for monitoring and follow-up. Distinguish historical or proposed care '
                     'from the approved prescription. The application inserts the final medication list '
                     'and reasons from the approved OpenHIS order when the note is saved.')
             elif base.get('ed_note_final_state'):
@@ -1241,7 +1245,13 @@ class _Execution:
                 'for the listed fields. Keep the selected regimen and the valid earlier findings. '
                 'Cite the same reviewed evidence. If an unanswered fact blocks a selected medication, mark that '
                 'option as affected so you can reconsider it before signing.')
-        if role == 'doctor' and base['action'] == 'sign_medication_names':
+        if base.get('names_only_response'):
+            base['required_response']['shape_description'] = (
+                'Return the requested action and medication_names, a nonempty array of distinct exact names '
+                'copied from the displayed formulary results. Search the catalogue when needed. '
+                'For a signature you may ask the patient or search a specific clinical record first.')
+            base['evidence_use'] = 'Use the current IPS, patient account and eligible chart. Missing facts remain unknown.'
+        elif role == 'doctor' and base['action'] == 'sign_medication_names':
             base['medication_rationale_sources'] = medication_rationale.visible_sources(base)
             if not base['medication_rationale_sources']:
                 raise WorkflowFailure('No clinical source is visible for the medication decision')
@@ -1426,7 +1436,12 @@ class _Execution:
                     repeated_inquiry = (repeated_lookup or (
                         (current.get('require_medication_name_decision') or current.get('require_working_assessment'))
                         and response.get('action') in {'ask', 'read_history'}))
-                    reason = 'repeated_clinical_inquiry' if repeated_inquiry else 'model_output_contract_invalid'
+                    reason = 'model_output_contract_invalid'
+                    if repeated_inquiry:
+                        reason = 'repeated_clinical_inquiry'
+                    elif any(error == medication_names.DUPLICATE_NAME_ERROR or
+                             error.startswith(medication_names.UNAVAILABLE_NAME_ERROR) for error in errors):
+                        reason = 'prescription_validation_failed'
                     raise TechnicalWorkflowFailure(reason, message)
                 raise WorkflowFailure(message)
             corrections.append(self.events[-1]['sequence'])
@@ -1554,6 +1569,8 @@ class _Execution:
                 "schema_correction_attempt": correction, "original_clinical_input_hash": original_input_hash,
                 "started_at": _utc()}
         start = time.monotonic()
+        call['elapsed_start_seconds'] = start - self.clock_origin
+        call['clock_id'] = self.clock_id
         try:
             response = session.respond(visible)
             if not isinstance(response, dict):
@@ -1650,7 +1667,8 @@ class _Execution:
                         error_type=type(exc).__name__, error=str(exc)[:500])
             raise
         finally:
-            call.update(wall_seconds=time.monotonic()-start,
+            end = time.monotonic()
+            call.update(wall_seconds=end-start, elapsed_end_seconds=end-self.clock_origin,
                         usage=deepcopy(getattr(session, "last_usage", None)),
                         model_name=getattr(session, "model_name", None),
                         memory_policy=getattr(session, "memory_policy", None),
@@ -1660,11 +1678,17 @@ class _Execution:
                 call.update(wall_seconds=session.observed_seconds, started_at=session.observed_started_at,
                             execution_segment=session.origin_segment,
                             replayed_from_checkpoint=session.replayed)
+                if session.replayed:
+                    call.pop('elapsed_start_seconds')
+                    call.pop('elapsed_end_seconds')
+                    call.pop('clock_id')
             self.calls.append(call)
             if not getattr(session, 'replayed', False):
                 self.journal("calls.jsonl", call)
             self.event("role_call", role=role, phase=phase, model_family=family,
                        call_sequence=call["sequence"], status=call["status"],
+                       elapsed_start_seconds=call.get('elapsed_start_seconds'),
+                       elapsed_end_seconds=call.get('elapsed_end_seconds'),
                        observation_hash=call["observation_hash"], response_hash=call.get("response_hash"))
 
     def perform(self, operation, payload, role="doctor", *, write=True):
@@ -1689,7 +1713,8 @@ class _Execution:
             raise
         except Exception as exc:
             self.event('business_request_outcome',request_id=request_id,operation=operation,
-                       status='unresolved_exception',error_type=type(exc).__name__,native_effect=None)
+                       status='unresolved_exception',error_type=type(exc).__name__,native_effect=None,
+                       elapsed_start_seconds=started-self.clock_origin)
             # A raised request can have an uncertain native effect. Record the
             # attempted operation, but do not assert that it was safely undone.
             self.event("business_operation", operation=operation, role=role, payload_hash=digest(payload),request_id=request_id,
@@ -1700,13 +1725,15 @@ class _Execution:
             raise
         if not isinstance(response, dict):
             self.event('business_request_outcome',request_id=request_id,operation=operation,
-                       status='unresolved_invalid_response',native_effect=None)
+                       status='unresolved_invalid_response',native_effect=None,
+                       elapsed_start_seconds=started-self.clock_origin)
             self.event("business_operation", operation=operation, role=role, payload_hash=digest(payload),request_id=request_id,
                 response={"status": "invalid_response", "readback_verified": False, "native_effect": None},
                 wall_seconds=time.monotonic()-started)
             raise WorkflowFailure("backend returned a non-object response")
         self.event('business_request_outcome',request_id=request_id,operation=operation,
                    status='response_observed',response_hash=digest(response),
+                   elapsed_start_seconds=started-self.clock_origin,
                    readback_verified=response.get('readback_verified'),native_effect=response.get('native_effect'))
         if response.get('transport_recovery'):
             self.event('business_transport_recovered', operation=operation, request_id=request_id,
@@ -2081,7 +2108,7 @@ class _Execution:
         self.transcript.append(segment)
         return segment
 
-    def ask_patient(self, role, question, phase, *, complete_account=False, volunteer_allergy=False):
+    def ask_patient(self, role, question, phase, *, complete_account=False, volunteer_allergy=False, fixed_opening=False):
         normalized = ' '.join(str(question).split()).casefold()
         prior = [s for s in self.transcript if s['speaker_role'] == role
                  and ' '.join(s['text'].split()).casefold() == normalized]
@@ -2089,7 +2116,12 @@ class _Execution:
             self.event('repeated_patient_question', role=role, phase=phase,
                        previous_sequences=[s['sequence'] for s in prior], question_hash=digest(normalized))
         if not volunteer_allergy:
+            started = time.monotonic() if fixed_opening else None
             self.say(role, question, phase=phase)
+            if fixed_opening:
+                self.event('fixed_opening_question_sent', role=role, phase=phase,
+                           elapsed_start_seconds=started-self.clock_origin,
+                           elapsed_end_seconds=time.monotonic()-self.clock_origin)
         inquiry = {"action": "answer", "question": question,
                 "patient_memory": self.patient_memory,
                 "conversation": deepcopy(self.transcript)}
@@ -2187,12 +2219,14 @@ class _Execution:
                 unanswered.append(question)
             turn += 1
 
-    def prepare_shared_intake(self, family):
+    def prepare_shared_intake(self, family, *, frozen_only=False):
         continuation = self.runner.continuation
         resumed_collection = bool(continuation and any(
             e['event'] == 'shared_intake_collection_started' for e in continuation.data['events']))
 
         def collect():
+            if frozen_only:
+                raise WorkflowFailure('The common preconsultation report must be frozen before dispatch.')
             self.event('shared_intake_collection_started', family=family)
             report = self.collect_intake_report(family)
             dialogue = deepcopy(self.transcript)
@@ -2202,7 +2236,7 @@ class _Execution:
 
         identity = {'case_id': self.case['case_id'], 'input_hash': self.result['input_hash'], 'family': family}
         saved = shared_report(self.runner.shared_intake_directory, identity, self.context['run_id'],
-                              collect, resume_collection=resumed_collection)
+                              collect, resume_collection=resumed_collection and not frozen_only)
         self.shared_intake_report = saved['report']
         self.transcript.extend(deepcopy(saved['dialogue']))
         for row in self.transcript:
@@ -2241,6 +2275,8 @@ class _Execution:
         saved = self.perform('handoff.read', {'artifact_id': self.prefix + ':handoff'},
                              'doctor', write=False).get('content')
         if saved != self.pending_report:
+            if self.medication_names_only:
+                self.event('ed_report_inventory_mismatch', stage='intake', reason='handoff_differs_from_source')
             raise WorkflowFailure('Preconsultation report read-back mismatch')
         self.activity('doctor', 'report_reading')
         observation = {'action': 'prepare_consultation', 'handoff': deepcopy(saved)}
@@ -2345,7 +2381,8 @@ class _Execution:
             self.review_ed_chart('prior', emergency.PRIOR_REVIEW_SECTIONS)
         self.begin_consultation(load_measurement_panel=not self.ips_on_demand)
         self.activity('doctor', 'diagnostic')
-        self.ask_patient('doctor', CONSULTATION_DIALOGUE_POLICY['opening_question'], 'consultation')
+        self.ask_patient('doctor', CONSULTATION_DIALOGUE_POLICY['opening_question'], 'consultation',
+                         fixed_opening=self.medication_names_only)
         self.event('standard_consultation_opening_completed', policy=CONSULTATION_DIALOGUE_POLICY['version'])
 
         condition = self.scenario_conditions['preconsult'] if self.scenario_conditions else None
@@ -4845,6 +4882,10 @@ class _Execution:
         content = draft.get("content")
         if not isinstance(content, dict) or not isinstance(content.get("text"), str):
             raise WorkflowFailure("note draft requires independent content.text")
+        if self.emergency and self.medication_names_only and source['ed_disposition'] is None:
+            self.decide_ed_disposition(transcript, consultation, prescription, draft_text=content['text'])
+            source['ed_disposition'] = deepcopy(self.result['artifacts']['ed_disposition'])
+
         def save(new_content, author, reason, visible_dialogue):
             if self.emergency and self.history.get('ed_allergy_updates'):
                 opening = next((row for table in self.ed_review.get('presentation', {}).get('results', [])
@@ -4941,7 +4982,7 @@ class _Execution:
         self.result["artifacts"]["attested_note"] = {"note_id": note_id, "version": version,
             "content": deepcopy(content), "status": "locked"}
 
-    def decide_ed_disposition(self, transcript, consultation, approved):
+    def prepare_ed_closing_evidence(self):
         self.activity_stage = 'documentation'
         if 'ed_closing_reports' in self.case['his_initial'] and 'closing' not in self.ed_review:
             self.open_ed_diagnostic_directory('closing')
@@ -4950,15 +4991,24 @@ class _Execution:
                 self.review_ed_chart('closing', sections)
         if 'reassessment' in self.ed_review:
             self.history['ed_reassessment'] = deepcopy(self.ed_review['reassessment'])
+
+    def decide_ed_disposition(self, transcript, consultation, approved, *, draft_text=None):
+        self.prepare_ed_closing_evidence()
         self.activity('doctor', 'diagnostic')
         decision = self.respond('doctor', {'action': 'decide_ed_disposition',
             'transcript': transcript, 'consultation': consultation, 'hospital_history': self.history,
             'current_encounter_measurements': self.current_measurement_panel,
-            'approved_prescription': approved}, phase='ed_disposition')
+            'approved_prescription': approved,
+            **({'note_draft': draft_text} if draft_text is not None else {})}, phase='ed_disposition')
         self.result['artifacts']['ed_disposition'] = {'code': decision['code'], 'reason': decision['reason']}
 
     def close_ed_encounter(self):
-        evidence = emergency.verified_closure({**self.result, 'events': self.events, 'calls': self.calls})
+        try:
+            evidence = emergency.verified_closure({**self.result, 'events': self.events, 'calls': self.calls})
+        except (WorkflowFailure, KeyError, ValueError, TypeError) as exc:
+            if self.medication_names_only:
+                raise TechnicalWorkflowFailure('openhis_readback_mismatch', str(exc)) from exc
+            raise
         self.result['artifacts']['ed_closure'] = evidence
         self.event('ed_encounter_closed', document_id=evidence['document_id'], order_id=evidence['order_id'],
                    disposition=evidence['disposition'])
@@ -5071,7 +5121,7 @@ class _Execution:
             self.result["calls"] = deepcopy(self.calls)
             from .workflow_events import summarize
             self.result['workflow_event_summary'] = summarize(self.result.get('workflow_issues', []), self.events)
-            if self.scenario_conditions:
+            if self.scenario_conditions and not self.result.get('prescribing_study'):
                 self.result['measurements'] = scenario_design.measurements(self.result)
             self.write()
         return deepcopy(self.result)
@@ -5098,7 +5148,8 @@ class _Execution:
             for issue in self.result.get('workflow_issues', [])]
         if self.scenario_conditions:
             summary['scenario_design'] = self.result['scenario_design']
-            summary['measurements'] = deepcopy(self.result['measurements'])
+            if 'measurements' in self.result:
+                summary['measurements'] = deepcopy(self.result['measurements'])
         summary["note_review_policy"] = self.result["note_review_policy"]
         summary["current_measurement_policy"] = self.result["current_measurement_policy"]
         summary["response_contract_policy"] = self.result["response_contract_policy"]

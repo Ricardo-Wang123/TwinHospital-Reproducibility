@@ -216,6 +216,55 @@ def test_ed_scheduler_preserves_technical_attempt_and_retries_the_same_assignmen
                for row in map(json.loads, log.read_text().splitlines()))
 
 
+@pytest.mark.parametrize(('code', 'category'), [
+    ('repeated_clinical_inquiry', 'repeated_interaction'),
+    ('model_output_contract_invalid', 'model_output_format'),
+    ('clinical_source_mismatch', 'clinical_evidence_delivery'),
+    ('prescription_validation_failed', 'prescription_encoding_or_validation'),
+    ('model_service_interruption', 'model_service_interruption'),
+    ('openhis_readback_mismatch', 'openhis_write_or_readback'),
+])
+def test_paper_halt_counts_only_the_dispatch_trigger(tmp_path, monkeypatch, code, category):
+    from threading import Event
+    from types import SimpleNamespace
+    from handoff.medication_name_results import workflow_halt_summary
+    from sandbox.experiments.linked import run_batch, technical_attempts
+    from sandbox.experiments.linked.linked_acceptance import attempt_label
+
+    profiles = [{'label': BASELINE_LABEL, 'config_id': 'fixed-config'}]
+    refs = [{'case_id': case, 'group': 'copd'} for case in ('first', 'next')]
+    calls = []
+
+    def execute(ref, *, acceptance_profile, acceptance_attempt, **kwargs):
+        calls.append(ref['case_id'])
+        path = tmp_path / f"{ref['case_id']}.json"
+        path.write_text(json.dumps({'run_id': ref['case_id'], 'status': 'failed',
+                                    'error_type': 'TechnicalWorkflowFailure', 'technical_failure_code': code,
+                                    'events': [{'event': 'role_response_corrected', 'sequence': 1},
+                                               {'event': 'run_failed', 'sequence': 2}]}))
+        key = attempt_label(acceptance_profile, acceptance_attempt)
+        return {'attempts': {key: {'status': 'failed', 'config_id': 'fixed-config', 'result_path': str(path)}}}
+
+    monkeypatch.setattr(run_batch, 'execute_case_reference', execute)
+    monkeypatch.setattr(run_batch, '_batch_stopped', lambda *a: False)
+    spec = {'execution_policy': {'technical_attempt_recovery': technical_attempts.POLICY,
+                                 'app_iii_halt_logging': 'first_classified_terminal_anomaly_per_session'}}
+    args = SimpleNamespace(workers=1, workflow_policy_data=None)
+    log = tmp_path / 'batch_sessions.jsonl'
+    run_batch.record_batch_event(log, 'batch_session_started', session_id='pilot')
+    records, trigger = run_batch.execute_continuation_schedule(refs, {'profiles': profiles, 'factorial': False},
+        args=args, config={}, mapping={}, ledger=None, batch_root=tmp_path, stop_event=Event(),
+        specification=spec, session_log=log, session_id='pilot')
+    run_batch.record_batch_event(log, 'batch_session_finished', session_id='pilot')
+    assert calls == ['first'] and trigger['category'] == category
+    assert records[1]['attempts'][BASELINE_LABEL]['status'] == 'not_run_workflow_halt'
+    assignments = {(ref['case_id'], 'fixed-config'): ref for ref in refs}
+    counts, incidents = workflow_halt_summary(tmp_path, spec, assignments, {'session_started_at': 'pilot'})
+    assert len(incidents) == 1 and incidents[0]['reason_code'] == code
+    assert sum(row['total'] for row in counts['counts'].values()) == 1
+    assert counts['counts'][category]['copd'] == 1
+
+
 @pytest.fixture
 def ed_report_inputs(tmp_path):
     cases = [

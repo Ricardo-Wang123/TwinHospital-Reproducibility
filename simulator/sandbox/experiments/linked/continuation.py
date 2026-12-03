@@ -104,6 +104,10 @@ class EncounterContinuation:
                 'entry_position': self.position, 'request_hash': request_hash,
                 'status': 'waiting_retry', 'event_class': 'model_execution',
                 'owner': 'dispatcher', 'resolved_at': None}
+            issue['operation'] = {'role': request['role'], 'name': request['observation']['action'],
+                                  'execution_segment': self.data['segments'],
+                                  'elapsed_start_seconds': started-self.clock_origin,
+                                  'elapsed_end_seconds': time.monotonic()-self.clock_origin}
             self.data['interruptions'].append(issue)
             self.save()
             raise EncounterDeferred(issue) from None
@@ -117,6 +121,10 @@ class EncounterContinuation:
                      'entry_position': self.position, 'request_hash': request_hash,
                      'status': 'waiting_retry', 'event_class': 'model_execution',
                      'owner': 'dispatcher', 'resolved_at': None}
+            issue['operation'] = {'role': request['context']['role'], 'name': request['operation'],
+                                  'execution_segment': self.data['segments'],
+                                  'elapsed_start_seconds': started-self.clock_origin,
+                                  'elapsed_end_seconds': time.monotonic()-self.clock_origin}
             self.data['interruptions'].append(issue)
             self.save()
             raise EncounterDeferred(issue) from None

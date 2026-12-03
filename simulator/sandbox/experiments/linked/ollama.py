@@ -346,6 +346,8 @@ def response_format(messages):
         if available := preserved or observation['available_medication_names']:
             reason = {'type': 'string', 'minLength': 1}
             fields = {'action': {'enum': [action]}, 'reason': reason}
+            if observation.get('names_only_response'):
+                fields.pop('reason')
             sources = observation.get('medication_rationale_sources')
             if sources is None:
                 fields['medication_names'] = {'type': 'array', 'minItems': 1, 'items': {'enum': available}}
@@ -481,6 +483,8 @@ class OllamaChat(requests.Session):
         body = {'model': json['model'], 'messages': json['messages'], 'think': False,
                 'keep_alive': '30m', 'stream': False, 'format': output_format,
                 'options': {'num_ctx': context, 'num_predict': limit, 'temperature': json['temperature']}}
+        if 'seed' in json:
+            body['options']['seed'] = json['seed']
         response = super().post(self.endpoint + '/api/chat', json=body, **kwargs)
         if response.status_code != 200:
             return response
@@ -495,6 +499,7 @@ class OllamaChat(requests.Session):
             'usage': {'prompt_tokens': prompt, 'completion_tokens': completion,
                       'total_tokens': prompt + completion},
             'ollama': {'context_tokens': context, 'request_bytes': request_bytes,
+                       **({'seed': body['options']['seed']} if 'seed' in body['options'] else {}),
                        'response_format': 'json_schema' if isinstance(output_format, dict) else output_format,
                        **({'response_schema_hash': digest(output_format)} if isinstance(output_format, dict) else {}),
                        **{key: result[key] for key in ('load_duration', 'total_duration',

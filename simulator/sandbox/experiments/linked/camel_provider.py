@@ -93,8 +93,12 @@ class BudgetedCamelFactory:
         backend = Backend(model_type=model, model_config_dict={}, max_retries=0,
                           timeout=self.config.get('timeout_seconds', 120))
         agent_class = role_type(role)
+        prompt = agent_class.system_prompt()
+        if self.config.get('prescribing_study') and role in {'doctor', 'rx_ai'}:
+            from .prescribing_trial import role_prompt
+            prompt = role_prompt(role)
         agent = ChatAgent(system_message=BaseMessage.make_assistant_message(
-            role_name=role, content=agent_class.system_prompt()), model=backend,
+            role_name=role, content=prompt), model=backend,
             retry_attempts=1, max_iteration=1, summarize_threshold=None,
             token_limit=context_limit)
 

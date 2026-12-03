@@ -1,11 +1,13 @@
 """ED artifact measures and paired comparisons using the retained encounter records."""
 from collections import Counter, defaultdict
 from itertools import combinations
-from statistics import fmean
+from math import isfinite
+from statistics import fmean, median, quantiles
 
 from results.summarize_paid_runs import heldout_effort_plan, matched_effort_interval
 from sandbox.experiments.linked import scenario_design
 from sandbox.experiments.linked.contracts import digest
+from sandbox.experiments.linked.emergency import DISPOSITIONS
 
 
 DIAGNOSIS_GROUPS = {
@@ -48,6 +50,210 @@ def diagnosis_group(code, system):
     code = ''.join(c for c in code.upper() if c.isalnum())
     return next((group for pattern, group in DIAGNOSIS_GROUPS[system].items()
                  if code == pattern or pattern in CODE_FAMILIES and code.startswith(pattern)), None)
+
+
+def compare_initial_ed_diagnosis(run, reference):
+    """Read the first completed physician assessment and score its primary code."""
+    source = (reference or {}).get('ed_primary_icd') or {}
+    ref_code = source.get('code')
+    ref_system = f"ICD-{source.get('icd_version')}-CM"
+    ref_group = diagnosis_group(ref_code, ref_system)
+    if ref_group is None:
+        return {'status': 'missing_reference' if not ref_code else 'unsupported_reference'}
+    assessment = next((call['response'] for call in scenario_design.completed_calls(run)
+                       if call.get('role') == 'doctor' and call.get('observation', {}).get('action') == 'assess'
+                       and call.get('response', {}).get('action') == 'assessment_complete'), None)
+    if assessment is None:
+        return {'status': 'missing_assessment'}
+    diagnoses = assessment.get('diagnoses')
+    primary = [item for item in diagnoses if isinstance(item, dict) and item.get('primary') is True
+               ] if isinstance(diagnoses, list) else []
+    if len(primary) != 1 or not isinstance(primary[0].get('code'), str) or not primary[0]['code'].strip():
+        return {'status': 'missing_unique_primary'}
+    code = primary[0]['code']
+    system = primary[0].get('system')
+    system = system.rstrip('/').rsplit('/', 1)[-1].upper() if isinstance(system, str) else None
+    if system not in DIAGNOSIS_GROUPS:
+        return {'status': 'unsupported_system'}
+    group_match = diagnosis_group(code, system) == ref_group
+    same_system = system == ref_system
+    return {'status': 'scored' if same_system else 'different_icd_system',
+            'reference': {'code': ref_code, 'system': ref_system},
+            'initial_primary': {'code': code, 'system': system},
+            'group_match': group_match,
+            'exact_code_match': (code.strip().upper().replace('.', '') ==
+                                 ref_code.strip().upper().replace('.', '')) if same_system else None}
+
+
+def initial_ed_diagnosis_summary(rows):
+    """Use the same comparable encounters for both reported rates."""
+    comparisons = [row['initial_ed_diagnosis'] for row in rows]
+    statuses = Counter(result['status'] for result in comparisons)
+    scored = [result for result in comparisons if result['status'] == 'scored']
+    group_matches = sum(result['group_match'] for result in scored)
+    exact_matches = sum(result['exact_code_match'] for result in scored)
+    return {'status_counts': dict(statuses), 'scored': len(scored),
+            'group_matches': group_matches, 'exact_code_matches': exact_matches,
+            'group_agreement': group_matches / len(scored) if scored else None,
+            'exact_code_agreement': exact_matches / len(scored) if scored else None,
+            'group_only_matches': sum(result['group_match'] and not result['exact_code_match'] for result in scored)}
+
+
+def compare_ed_disposition(closure, reference):
+    observed = closure['disposition']
+    expected = (reference or {}).get('disposition')
+    return {'observed': observed, 'reference': expected,
+            'match': observed == expected if expected in DISPOSITIONS else None}
+
+
+def disposition_summary(rows):
+    values = [row['final_disposition']['match'] for row in rows if 'final_disposition' in row]
+    eligible = sum(value is not None for value in values)
+    matches = sum(value is True for value in values)
+    return {'eligible': eligible, 'matches': matches, 'agreement': matches / eligible if eligible else None,
+            'verified_without_reference': len(values) - eligible}
+
+
+PAPER_WORK_METRICS = (
+    'physician_actions', 'pharmacist_actions', 'patient_reply_turns', 'registration_to_note_lock_seconds',
+    'registration_to_consultation_seconds', 'registration_to_first_signature_seconds',
+    'first_signature_to_approved_issue_seconds', 'approved_issue_to_note_lock_seconds',
+)
+
+
+def operation_kind(call):
+    action = call['observation']['action']
+    response = call.get('response') or {}
+    reply = response.get('action')
+    if action == 'prepare_consultation':
+        return 'read_ips' if call['observation'].get('opening_summary') else 'read_intake_report'
+    if reply in ('ask', 'read_history', 'search_formulary'):
+        return {'ask': 'ask_question', 'read_history': 'request_chart_search',
+                'search_formulary': 'request_formulary_search'}[reply]
+    if action == 'finalize_note' and response.get('decision') == 'revise':
+        return 'revise_note_at_review'
+    return action
+
+
+def measured_operations(run):
+    """Use the original operation boundaries, retained even after continuation."""
+    calls = {call['sequence']: call for call in run['calls']}
+    completed = {call['sequence']: call for call in scenario_design.completed_calls(run)}
+    intents = {}
+    operations = []
+    for event in run['events']:
+        kind = event['event']
+        source = {'event_sequence': event['sequence']}
+        if kind == 'business_request_intent':
+            intents[event['request_id']] = event
+            continue
+        if kind == 'role_call':
+            call = calls[event['call_sequence']]
+            if call['status'] == 'waiting_retry' and run.get('continuation', {}).get('interruptions'):
+                continue
+            start, end = event.get('elapsed_start_seconds'), event.get('elapsed_end_seconds')
+            role, phase, status = call['role'], call['phase'], call['status']
+            accepted = completed.get(call['sequence'])
+            action = operation_kind(accepted or call)
+            counted = accepted is not None and role in {'doctor', 'pharmacist'}
+            source.update(call_sequence=call['sequence'], request_id=call.get('request_id'))
+        elif kind == 'business_request_outcome':
+            intent = intents.pop(event['request_id'], None)
+            if not intent:
+                continue
+            role, phase = intent['scope']['role'], 'hospital_interface'
+            action = event['operation']
+            status = ('verified' if event.get('readback_verified') is True else
+                      'readback_unverified' if event['status'] == 'response_observed' else event['status'])
+            end = event['elapsed_seconds']
+            start = event.get('elapsed_start_seconds')
+            if start is None and scenario_design.elapsed_seconds(run, intent, event) is not None:
+                start = intent['elapsed_seconds']
+            counted = role == 'doctor' and action == 'note.attest' and status == 'verified'
+            source['request_id'] = event['request_id']
+        elif kind == 'fixed_opening_question_sent':
+            role, phase, status, action = event['role'], event['phase'], 'completed', 'ask_fixed_opening'
+            start, end = event.get('elapsed_start_seconds'), event.get('elapsed_end_seconds')
+            counted = True
+        else:
+            continue
+        seconds = (end - start if event.get('clock_id') == run.get('workflow_clock_id')
+                   and all(type(value) in (int, float) and isfinite(value) for value in (start, end))
+                   and 0 <= start <= end else None)
+        operations.append({**source, 'role': role, 'stage': phase, 'operation': action, 'status': status,
+                           'counts_as_role_action': counted, 'clock_id': event.get('clock_id'),
+                           'start_seconds': start, 'end_seconds': end, 'elapsed_seconds': seconds})
+    interrupted = set()
+    for issue in run.get('continuation', {}).get('interruptions', []):
+        if 'operation' not in issue:
+            continue
+        detail = issue['operation']
+        start, end = detail['elapsed_start_seconds'], detail['elapsed_end_seconds']
+        interrupted.add(issue['request_id'])
+        operations.append({'interruption_number': issue['number'], 'request_id': issue['request_id'],
+                           'role': detail['role'], 'stage': 'continuation', 'operation': detail['name'],
+                           'status': 'interrupted', 'counts_as_role_action': False,
+                           'clock_id': run['workflow_clock_id'], 'execution_segment': detail['execution_segment'],
+                           'start_seconds': start, 'end_seconds': end, 'elapsed_seconds': end-start})
+    for intent in intents.values():
+        if intent['request_id'] in interrupted:
+            continue
+        operations.append({'event_sequence': intent['sequence'], 'request_id': intent['request_id'],
+                           'role': intent['scope']['role'], 'stage': 'hospital_interface',
+                           'operation': intent['operation'], 'status': 'no_recorded_outcome',
+                           'counts_as_role_action': False, 'clock_id': intent.get('clock_id'),
+                           'start_seconds': intent['elapsed_seconds'], 'end_seconds': None, 'elapsed_seconds': None})
+    return operations
+
+
+def paper_work_measures(run, closure=None):
+    operations = measured_operations(run)
+    actions = Counter(op['role'] for op in operations if op['counts_as_role_action'])
+    events = run['events']
+    if not any(e['event'] == 'fixed_opening_question_sent' for e in events):
+        actions['doctor'] += any(e['event'] == 'standard_consultation_opening_completed' for e in events)
+    patient_turns = sum(row['speaker_role'] == 'patient' for row in run['artifacts']['transcript'])
+    verified = [e for e in events if e['event'] == 'business_operation'
+                and e['response'].get('readback_verified') is True and e['response'].get('native_effect') is True]
+    registration = next((e for e in verified if e['operation'] == 'registration.create'), None)
+    consultation = next((e for e in verified if e['operation'] == 'encounter.begin_consultation'), None)
+    signature = next((e for e in events if e['event'] == 'medication_names_signed'), None)
+    issue = lock = None
+    if closure:
+        issue = next(e for e in verified if e['operation'] == 'order.attest' and
+                     e['response']['data'].get('order_id') == closure['order_id'])
+        lock = next(e for e in verified if e['operation'] == 'note.attest' and
+                    str(e['response']['data'].get('document_id')) == closure['document_id'])
+    boundaries = [(registration, lock), (registration, consultation), (registration, signature),
+                  (signature, issue), (issue, lock)]
+    values = dict(zip(PAPER_WORK_METRICS, [actions['doctor'], actions['pharmacist'], patient_turns,
+        *(scenario_design.elapsed_seconds(run, start, end) for start, end in boundaries)], strict=True))
+    return values, operations
+
+
+def paper_work_summary(rows):
+    return {metric: distribution([row['work_and_time'][metric] for row in rows
+                                  if row.get('work_and_time', {}).get(metric) is not None])
+            for metric in PAPER_WORK_METRICS}
+
+
+def distribution(values):
+    if not values:
+        return {'n': 0, 'median': None, 'q1': None, 'q3': None}
+    lower, _, upper = quantiles(values, n=4, method='inclusive') if len(values) > 1 else [values[0]] * 3
+    return {'n': len(values), 'median': median(values), 'q1': lower, 'q3': upper}
+
+
+def operation_breakdown(rows):
+    by_operation = defaultdict(list)
+    for row in rows:
+        for operation in row.get('operations', []):
+            by_operation[(operation['role'], operation['operation'])].append(operation)
+    return [{'role': role, 'operation': action, 'attempts': len(operations),
+             'counted_actions': sum(operation['counts_as_role_action'] for operation in operations),
+             'elapsed_seconds': distribution([op['elapsed_seconds'] for op in operations
+                                              if op['elapsed_seconds'] is not None])}
+            for (role, action), operations in sorted(by_operation.items())]
 
 
 def first_submission(run):

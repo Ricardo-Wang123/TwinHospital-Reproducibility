@@ -4,8 +4,10 @@ import json
 
 import pytest
 
+from handoff.ed_metrics import compare_initial_ed_diagnosis
 from handoff.emergency_results import PRIMARY_SCOPE, product_ingredients
-from handoff.medication_name_results import compare_names, compare_primary_ingredients, write_medication_name_report
+from handoff.medication_name_results import (compare_names, compare_primary_ingredients,
+                                             name_discrepancy_summary, write_medication_name_report)
 from sandbox.experiments.linked.chart import HistoryChart
 from sandbox.experiments.linked.clinical import LinkedEncounterRunner
 from sandbox.experiments.linked.contracts import WorkflowFailure, digest, runtime_case
@@ -22,11 +24,47 @@ DIAGNOSIS = {'code': 'R69', 'system': 'http://hl7.org/fhir/sid/icd-10-cm', 'disp
 MODELS = {'role_model': 'fixture-role', 'tool_models': {'tool_a': 'fixture-tool'}}
 
 
+@pytest.mark.parametrize(('reference', 'code', 'status', 'group_match', 'exact'), [
+    ({'code': 'E1165', 'icd_version': 10}, 'E11.65', 'scored', True, True),
+    ({'code': 'E1165', 'icd_version': 10}, 'E11.9', 'scored', True, False),
+    ({'code': 'E1165', 'icd_version': 10}, 'I50.9', 'scored', False, False),
+    ({'code': '5990', 'icd_version': 9}, 'N39.0', 'different_icd_system', True, None),
+])
+def test_initial_ed_diagnosis_keeps_group_and_exact_code_separate(reference, code, status, group_match, exact):
+    run = {'calls': [{
+        'sequence': 1, 'status': 'completed', 'role': 'doctor',
+        'observation': {'action': 'assess'}, 'response': {'action': 'assessment_complete', 'diagnoses': [
+            {**DIAGNOSIS, 'code': code, 'primary': True},
+            {**DIAGNOSIS, 'code': 'E11.65', 'primary': False},
+        ]},
+    }]}
+    comparison = compare_initial_ed_diagnosis(run, {'ed_primary_icd': reference})
+    assert (comparison['status'], comparison['group_match'], comparison['exact_code_match']) == (
+        status, group_match, exact)
+
+
 def catalogue():
     return {'version': 'fixture', 'native_mapping_sha256': 'fixture',
             'official_names': ['ExampleMed', 'EXAMPLEMED'], 'official_formulary_codes': ['fixture'],
             'products': [{'drug_code': f'MIM-{i}', 'name': name, 'source_formulary_code': 'fixture'}
                          for i, name in enumerate(['ExampleMed', 'ExampleMed', 'EXAMPLEMED', 'EXAMPLEMED'])]}
+
+
+def test_name_discrepancies_count_additions_per_prescription():
+    directory = {'A', 'B', 'C', 'D'}
+    reference = {'medication_names': ['A', 'B']}
+    comparisons = [compare_names(names, reference, directory)
+                   for names in (['A', 'B'], ['A'], ['A', 'B', 'C', 'D'], ['A', 'C'])]
+    unavailable = {'medication_evidence': {'fixture': {'ed_orders': [{'drug': ['Z']}]}}}
+    comparisons.append(compare_names(['A'], unavailable, directory))
+    assert name_discrepancy_summary(comparisons) == {
+        'eligible_prescriptions': 4,
+        'prescriptions_with_additional_names': 2,
+        'additional_prescription_rate': 0.5,
+        'categories': {'exact': 1, 'omission_only': 1, 'additional_only': 1, 'omission_and_additional': 1},
+        'rates': {'exact': 0.25, 'omission_only': 0.25, 'additional_only': 0.25, 'omission_and_additional': 0.25},
+    }
+    assert name_discrepancy_summary(comparisons[-1:])['additional_prescription_rate'] is None
 
 
 def test_exact_name_membership_and_reference_replacement():
@@ -479,11 +517,16 @@ def test_handoff_receipt_requires_an_actual_delivered_fact():
 
 
 def test_complete_name_workflows_and_rescoring(tmp_path):
+    from sandbox.experiments.linked.run_batch import record_batch_event
+    from sandbox.experiments.linked.workflow_events import HALT_CATEGORIES
+
     directory = FormularyDirectory(catalogue())
     case = name_case(directory)
     profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
     batch = tmp_path / 'pilot'
     batch.mkdir()
+    journal = batch / 'batch_sessions.jsonl'
+    record_batch_event(journal, 'batch_session_started', session_id='fixture')
     bundle = tmp_path / 'inputs'
     (bundle / 'cases').mkdir(parents=True)
     (bundle / 'formulary_directory.json').write_text(json.dumps(catalogue()))
@@ -492,6 +535,8 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
     attempts = {}
     profile_rows = []
     for label, conditions in profiles.items():
+        record_batch_event(journal, 'case_dispatched', session_id='fixture', case_id='example',
+                           acceptance_profile=label)
         backend = RecordedHIS()
         runner = LinkedEncounterRunner(RecordedActors(), backend, medication_directory=directory,
                                        close_prescription_loop=True, medication_names_only=True,
@@ -504,16 +549,27 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
         assert run['native_complete'] is True
         assert run['artifacts']['ed_closure']['medication_names'] == ['EXAMPLEMED']
         assert run['artifacts']['ed_closure']['native_request_ids'] == ['request-1']
+        draft = next(c for c in run['calls'] if c['observation']['action'] == 'document')
+        disposition = next(c for c in run['calls'] if c['observation']['action'] == 'decide_ed_disposition')
+        review = next(c for c in run['calls'] if c['observation']['action'] == 'finalize_note')
+        assert draft['sequence'] < disposition['sequence'] < review['sequence']
+        assert draft['observation']['ed_disposition'] is None
+        assert disposition['observation']['note_draft'] == draft['response']['content']['text']
         assert all(execution_checks(run, profile, MODELS).values()), (label, execution_checks(run, profile, MODELS))
         attempts[label] = {'status': run['status'], 'config_id': run['config_id'],
                            'result_path': str(next(runner.output_dir.glob('*/run.json')))}
         profile_rows.append(profile)
-    (batch / 'batch_summary.json').write_text(json.dumps({'cases': [{'case_id': 'example', 'attempts': attempts}]}))
+    record_batch_event(journal, 'batch_session_finished', session_id='fixture')
+    (batch / 'batch_summary.json').write_text(json.dumps({'session_started_at': 'fixture',
+        'cases': [{'case_id': 'example', 'attempts': attempts}]}))
     (batch / 'specification.json').write_text(json.dumps({'medication_names_only': True, 'models': MODELS,
+        'execution_policy': {'app_iii_halt_logging': 'first_classified_terminal_anomaly_per_session'},
         'cases': [{'case_id': 'example', 'group': 'copd', 'runtime_input_hash': digest(runtime_case(case))}],
         'linked_acceptance': {'profiles': profile_rows, 'planned_unique_encounters': 27}}))
     original = tmp_path / 'mimic.json'
     original.write_text(json.dumps({'example': {
+        'ed_primary_icd': {'code': 'J449', 'icd_version': 10},
+        'disposition': 'discharge',
         'medication_evidence': {'fixture': {'ed_orders': [{'drug': ['ExampleMed']}]}}}}))
     clinician = tmp_path / 'clinician.json'
     clinician.write_text(json.dumps({'example': {'medication_names': ['EXAMPLEMED']}}))
@@ -522,6 +578,22 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
     second = write_medication_name_report(batch, rows, clinician, tmp_path / 'results')
     assert first['medication_name_list_and_note_completed'] == second['medication_name_list_and_note_completed'] == 27
     assert first['exact_name_list_matches'] == 0 and second['exact_name_list_matches'] == 27
+    assert first['medication_name_discrepancies']['categories']['omission_and_additional'] == 27
+    assert second['medication_name_discrepancies']['additional_prescription_rate'] == 0.0
+    assert len(first['medication_name_discrepancies_by_prescribing']) == 3
+    assert first['initial_ed_diagnosis'] == {'status_counts': {'scored': 27}, 'scored': 27,
+                                           'group_matches': 0, 'exact_code_matches': 0, 'group_only_matches': 0,
+                                           'group_agreement': 0.0, 'exact_code_agreement': 0.0}
+    assert {m['scored'] for m in first['initial_ed_diagnosis_by_preconsultation'].values()} == {9}
+    assert second['initial_ed_diagnosis']['status_counts'] == {'missing_reference': 27}
+    assert first['final_disposition'] == {'eligible': 27, 'matches': 0, 'agreement': 0.0,
+                                         'verified_without_reference': 0}
+    assert second['final_disposition']['verified_without_reference'] == 27
+    assert len(first['work_and_time']) == 8 and all(row['n'] == 27 for row in first['work_and_time'].values())
+    assert all(row['attempts'] == row['elapsed_seconds']['n'] for row in first['operation_breakdown'])
+    halts = first['app_iii_workflow_halts']
+    assert halts['status'] == 'observed' and halts['dispatched_cases_by_group']['copd'] == 1
+    assert set(halts['counts']) == set(HALT_CATEGORIES) and not any(c['total'] for c in halts['counts'].values())
     assert first['note_consistency'] == second['note_consistency'] == {
         stage: {'medication': {}, 'disposition': {'match': 27}}
         for stage in ('draft', 'signed')
@@ -537,6 +609,14 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
         'draft': {'disposition': 'match'},
         'signed': {'disposition': 'match'},
     } for row in json.loads(assignment_path.read_bytes()))
+    for row in json.loads(assignment_path.read_bytes()):
+        time = row['work_and_time']
+        assert time['pharmacist_actions'] == 2
+        assert time['physician_actions'] == sum(op['counts_as_role_action'] and op['role'] == 'doctor'
+                                                for op in row['operations'])
+        assert time['registration_to_note_lock_seconds'] == pytest.approx(
+            time['registration_to_first_signature_seconds'] + time['first_signature_to_approved_issue_seconds']
+            + time['approved_issue_to_note_lock_seconds'])
 
     archived_profile = next(iter(profiles))
     (batch / 'batch_summary.json').write_text(json.dumps({'cases': [{

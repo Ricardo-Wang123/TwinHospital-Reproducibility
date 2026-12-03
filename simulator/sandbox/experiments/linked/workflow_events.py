@@ -2,6 +2,23 @@
 from .contracts import digest
 
 RESPONSE_FAILURES = {'role_response_json_invalid', 'role_response_schema_invalid', 'role_response_boundary_invalid'}
+HALT_CATEGORIES = (
+    'repeated_interaction', 'model_output_format', 'clinical_evidence_delivery',
+    'prescription_encoding_or_validation', 'model_service_interruption', 'openhis_write_or_readback',
+)
+HALT_CODES = {
+    'repeated_formulary_lookup': HALT_CATEGORIES[0],
+    'repeated_clinical_inquiry': HALT_CATEGORIES[0],
+    'repeated_pharmacy_exchange': HALT_CATEGORIES[0],
+    'model_output_boundary_invalid': HALT_CATEGORIES[1],
+    'model_output_contract_invalid': HALT_CATEGORIES[1],
+    'model_output_json_invalid': HALT_CATEGORIES[1],
+    'clinical_source_mismatch': HALT_CATEGORIES[2],
+    'prescription_validation_failed': HALT_CATEGORIES[3],
+    'model_service_interruption': HALT_CATEGORIES[4],
+    'registration_readback_pending': HALT_CATEGORIES[5],
+    'openhis_readback_mismatch': HALT_CATEGORIES[5],
+}
 POLICY = {
     'version': 'workflow_event_signals_v1',
     'classes': ['clinical_collaboration', 'model_execution'],
@@ -9,6 +26,27 @@ POLICY = {
     'classification': 'observed event or suspected anomaly; clinical validity and root cause require review',
     'duration_alone_establishes_error': False,
 }
+
+
+def terminal_anomaly(run):
+    """Identify the observed terminal trigger before the dispatcher decides to stop."""
+    from .technical_attempts import fresh_retry_reason
+
+    if run['status'] not in {'failed', 'stopped_provider'}:
+        return None
+    code = run.get('technical_failure_code') or fresh_retry_reason(run)
+    events = run.get('events', [])
+    previous = events[-2] if len(events) >= 2 and events[-1]['event'] == 'run_failed' else {}
+    if previous.get('event') == 'ed_report_inventory_mismatch':
+        code = 'clinical_source_mismatch'
+    elif previous.get('event') == 'business_operation' and not previous['response'].get('readback_verified'):
+        code = 'openhis_readback_mismatch'
+    elif run['status'] == 'stopped_provider' or run.get('error_type') == 'ModelCallError':
+        code = 'model_service_interruption'
+    if code not in HALT_CODES:
+        return None
+    return {'category': HALT_CODES[code], 'reason_code': code, 'run_id': run['run_id'],
+            'source_event_sequence': previous.get('sequence')}
 
 
 def observe_event(event, events, artifacts):
@@ -24,6 +62,8 @@ def observe_event(event, events, artifacts):
     elif kind == 'ed_checks_unresolved_after_review':
         category, code, owner = 'clinical_collaboration', 'prescribing_check_unresolved', 'doctor'
         status = 'review_pending'
+    elif kind == 'medication_names_reviewed' and event.get('decision') == 'return':
+        category, code, owner = 'clinical_collaboration', 'medication_name_prescription_return', 'doctor'
     elif kind == 'ed_report_inventory_mismatch':
         category, code, owner = 'model_execution', 'result_delivery_mismatch', 'adapter'
         status = 'review_pending'
@@ -99,6 +139,9 @@ def update_resolutions(event, issues):
             issue['code'] == 'business_state_uncertain' and event['event'] == 'business_request_outcome'
             and event.get('status') == 'response_observed' and event.get('readback_verified') is True
             and issue['request_id'] == event['request_id']
+        ) or (
+            issue['code'] == 'medication_name_prescription_return'
+            and event['event'] == 'medication_names_reviewed' and event.get('decision') == 'approve'
         ) or (
             issue['code'] == 'pending_clinical_work' and event['event'] == 'clinical_work_returned_to_physician'
             and issue.get('work_id') == event.get('work_id')

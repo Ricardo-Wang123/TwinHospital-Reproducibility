@@ -631,8 +631,12 @@ def execute_acceptance_schedule(cases, acceptance, *, args, config, mapping, led
 def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, ledger,
                                   batch_root, stop_event, specification, session_log, session_id):
     from .continuation import run_retry_queue
+    from .workflow_events import HALT_CODES, terminal_anomaly
     profiles = {p['label']: p for p in acceptance['profiles']}
     recovery_policy = specification['execution_policy'].get('technical_attempt_recovery')
+    halt_logging = specification['execution_policy'].get('app_iii_halt_logging')
+    workflow_stop = None
+    halt_lock = Lock()
     capture = getattr(args, 'active_native_capture', None)
     indices = {ref['case_id']: {'case_id': ref['case_id'], 'attempts': {}} for ref in cases}
     locks = {ref['case_id']: Lock() for ref in cases}
@@ -660,10 +664,25 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
             directory.mkdir(exist_ok=True, mode=0o700)
             _atomic(directory/'attempts.json', index)
 
+    def halt(ref, label, number, dispatch, trigger):
+        nonlocal workflow_stop
+        if not halt_logging or trigger is None:
+            return
+        with halt_lock:
+            if workflow_stop is None:
+                workflow_stop = {**trigger, 'case_id': ref['case_id'], 'config_id': profiles[label]['config_id'],
+                                 'profile': label, 'attempt_number': number, 'dispatch_number': dispatch}
+                record_batch_event(session_log, 'workflow_halt_triggered', session_id=session_id, **workflow_stop)
+
     def stop_dispatch():
-        return bool(capture and capture.dispatch_blocked.is_set()) or _batch_stopped(ledger, stop_event, batch_root)
+        return (workflow_stop is not None or bool(capture and capture.dispatch_blocked.is_set())
+                or _batch_stopped(ledger, stop_event, batch_root))
 
     def unstarted(profile):
+        if workflow_stop is not None:
+            return {'status': 'not_run_workflow_halt', 'config_id': profile['config_id'],
+                    'stop_reason': workflow_stop['reason_code'], 'native_effects_started': False,
+                    'model_requests_sent': False}
         if capture and capture.dispatch_blocked.is_set():
             return {'status': 'not_run_native_reconciliation', 'config_id': profile['config_id'],
                     'stop_reason': 'unresolved_native_write', 'native_effects_started': False,
@@ -672,7 +691,7 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
 
     def execute(unit, dispatch):
         ref, label, number = unit
-        if capture and capture.dispatch_blocked.is_set():
+        if workflow_stop is not None or (capture and capture.dispatch_blocked.is_set()):
             record = {**unstarted(profiles[label]), 'attempt_number': number}
             save(ref, label, record)
             return record
@@ -698,6 +717,8 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
                     record['failure_reason'] = run['failure_reason']
                 if reason := technical_attempts.fresh_retry_reason(run):
                     record['technical_failure_code'] = reason
+                if halt_logging:
+                    halt(ref, label, number, dispatch, terminal_anomaly(run))
             if record['status'] == 'completed':
                 record['progression_checks'] = _acceptance_progression_checks(
                     ref, record, profiles[label], specification, run=run)
@@ -733,6 +754,9 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
             return None
         if record['status'] == 'waiting_retry':
             if recovery_policy and dispatch > recovery_policy['maximum_same_encounter_resumes_per_attempt']:
+                code = ('registration_readback_pending' if record.get('retry_reason') == 'registration_readback_pending'
+                        else 'model_service_interruption')
+                halt(ref, label, number, dispatch, {'category': HALT_CODES[code], 'reason_code': code})
                 save(ref, label, {**record, 'same_encounter_retry_limit_reached': True})
                 return None
             return unit, dispatch + 1
@@ -758,7 +782,7 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
             save(ref, label, unstarted(profiles[label]))
         elif number > record.get('attempt_number', 1):
             save(ref, label, {**record, 'queued_retry_not_started': unstarted(profiles[label])})
-    return [indices[ref['case_id']] for ref in cases], None
+    return [indices[ref['case_id']] for ref in cases], workflow_stop
 
 
 def main():
@@ -1010,6 +1034,7 @@ def main():
             endpoint = ENDPOINT
             specification['medication_names_only'] = True
             specification['execution_policy']['technical_attempt_recovery'] = technical_attempts.POLICY
+            specification['execution_policy']['app_iii_halt_logging'] = 'first_classified_terminal_anomaly_per_session'
         specification['evaluation_scope']['complete_encounter'] = endpoint
         specification['continuation_policy'] = dict(emergency.WORK_POLICY)
         specification['native_registration_class'] = 'AMB'

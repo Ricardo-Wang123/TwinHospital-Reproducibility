@@ -43,10 +43,9 @@ SOURCE_SCOPE = (
     "检查以回报或入档时间为准。已准备的固定过敏史按模拟设定从开诊可查。"
 )
 INSTRUCTIONS = (
-    "逐例核对病例页所示急诊第一顺位诊断的用药需求。用通用名填写确有必要的成分。"
-    "若多种方案均合适，在同一格内分行列出完整方案，并写清适用条件。",
-    "伴随疾病、既往用药、过敏和检查用于判断适应证和安全性。标注以成分为单位，规格、剂量和疗程可作为依据。",
-    "根据现有证据选择「需用药」「无需用药」或「资料不足」，并简写最关键的依据。各评审者独立填写一份。",
+    "根据本次急诊的主诉、过敏史、既往记录和开方前可查的检查，为指定的主病独立选择最终用药。",
+    "从共享院内目录复制药名原文，保留大小写，多种药逐行填写。评分按药名集合核对。",
+    "请在查看历史处方或模拟结果之前填写。若临床判断为无需用药或资料不足，请如实标记并保留供复核。",
 )
 
 
@@ -299,7 +298,7 @@ def build(cohort, output, sheet_inputs, *, workbook_available=False):
     products = sorted(directory.products.values(),
                       key=lambda product: (product["name"].casefold(), product["drug_code"]))
     formulary = [[p["drug_code"], p["name"], p.get("display_name_zh"), p.get("ingredient"), p.get("strength"),
-                  p.get("dosage_form"), ", ".join(p.get("allowed_routes") or [p["route"]])]
+                  p.get("dosage_form"), ", ".join(p.get("allowed_routes") or ([p["route"]] if p.get("route") else []))]
                  for p in products]
     titles = Counter(label for _, label in rows)
     lead = " · ".join(f"{label} {count} 例" for label, count in titles.items())

@@ -5,7 +5,7 @@ CREATE TEMP TABLE th_rx_terms (n bigint PRIMARY KEY, system_id bigint, code text
 INSERT INTO th_rx_terms VALUES
 /* TERMS */;
 CREATE TEMP TABLE th_rx_products (n bigint PRIMARY KEY, sku text UNIQUE, name text, source_code text, strength text,
-                                  quantity_unit text, dose_unit text, route text) ON COMMIT DROP;
+                                  quantity_unit text, dose_unit text, route text, provenance text) ON COMMIT DROP;
 INSERT INTO th_rx_products VALUES
 /* PRODUCTS */;
 
@@ -20,8 +20,9 @@ INSERT INTO med_medication_definition
  official_verified_flag,data_provenance,source_version,source_url)
 SELECT 8710000000000000000+n,1,now(),false,0,sku,name,'WESTERN','MIMIC-IV 2.2',name,'2',name,
        quantity_unit,quantity_unit,true,true,strength,dose_unit,quantity_unit,quantity_unit,route,
-       322954949549363200,'ACTIVE',322663105141149696,'MIMIC formulary_drug_cd='||source_code,1,1,1,
-       false,'MIMIC_IV_RECORDED_PRESENTATION','2.2 / IG 1.3.0','https://kind-lab.github.io/mimic-fhir/'
+       322954949549363200,'ACTIVE',322663105141149696,provenance,1,1,1,
+       false,CASE WHEN source_code IS NULL THEN 'MIMIC_IV_RECORDED_NAME' ELSE 'MIMIC_IV_RECORDED_PRESENTATION' END,
+       '2.2 / IG 1.3.0','https://kind-lab.github.io/mimic-fhir/'
 FROM th_rx_products ON CONFLICT(id) DO NOTHING;
 
 INSERT INTO wkf_inventory_item
@@ -49,7 +50,7 @@ BEGIN
              WHERE (m.bus_no,m.name,m.total_volume,m.package_unit_code,m.dose_unit_code,m.method_code,m.active_flag,m.is_deleted,
                     m.definition,m.location_id)
                 IS DISTINCT FROM (p.sku,p.name,p.strength,p.quantity_unit,p.dose_unit,p.route,true,false,
-                                  'MIMIC formulary_drug_cd='||p.source_code,322954949549363200::bigint)) OR
+                                  p.provenance,322954949549363200::bigint)) OR
      EXISTS (SELECT FROM th_rx_products p JOIN med_medication_definition m ON m.bus_no=p.sku
              WHERE m.id<>8710000000000000000+p.n) OR
      EXISTS (SELECT FROM th_rx_products p JOIN wkf_inventory_item i ON i.id=8710100000000000000+p.n

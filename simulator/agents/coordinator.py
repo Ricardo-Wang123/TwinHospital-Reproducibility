@@ -60,7 +60,9 @@ def run_visit(execution, conditions):
 
     consultation = deepcopy(execution.consultation_record)
     transcript = execution.physician_transcript()
-    if execution.emergency:
+    if execution.emergency and execution.medication_names_only:
+        execution.prepare_ed_closing_evidence()
+    elif execution.emergency:
         execution.decide_ed_disposition(transcript, consultation, approved)
     execution.result["stage_inputs"]["documentation"] = {
         "transcript": deepcopy(transcript),

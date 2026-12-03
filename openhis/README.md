@@ -1,8 +1,10 @@
 # OpenHIS runtime and deployment
 
+The two-stage ED study uses registration, consultation and the physician-issued prescription. Its endpoint is the medication names returned by the native service for the registered patient and encounter. The broader interfaces below also serve the archived workflows. [Current study](../study/README.md)
+
 TwinHospital uses OpenHIS 2.0.5 to register outpatient visits, store signed orders and notes, and record simulated cash payments. The `outpatient-v2` run guide uses the TwinHospital FHIR R4 operation bridge. The bridge translates each request into an OpenHIS business operation and returns the recorded state.
 
-For the ED design, the same hospital services store the clinical objects. The study's ED setting and physician-selected disposition are preserved in the signed document and in the exported FHIR encounter. The native registration service creates an ambulatory OpenHIS registration. A ward transfer order and final medication charge are outside the study endpoint.
+The native registration service creates an ambulatory OpenHIS registration for the simulated ED encounter. The two-stage study binds the issued order to this registration. The earlier documentation protocol additionally bound a signed note and ED disposition to the same visit.
 
 ## Bundled assets
 
@@ -46,7 +48,7 @@ TwinHospital maintains the queue, imported chart, dialogue, handoff, and review 
 
 Each assignment starts from a frozen case with a fresh agent context and fresh identifiers for the patient, encounter, and business records. The trace connects the retrieved handoff to the consultation, review or encoding feedback to prescription revisions, and the signed order to the charges used in simulated settlement. [Case format](../data/README.md)
 
-The run guide sets `--his-interface fhir-r4` for `outpatient-v2`. Choose `--his-interface wst-846` when configuring a batch to use the SOAP profile. [Batch configuration](../simulator/README.md#run-the-comparison)
+The run guide sets `--his-interface fhir-r4` for `outpatient-v2`. Choose `--his-interface wst-846` when configuring a batch to use the SOAP profile. [Batch configuration](../simulator/README.md#run-an-experiment)
 
 ### FHIR R4 workflow operations
 
@@ -78,13 +80,13 @@ The batch specification freezes the profile. Wire records identify the national 
 
 The main comparison uses FHIR R4. For an optional transport comparison, run WS/T on the same cases, dictionaries, clinical configurations, and model settings. Give each transport its own batch, ledger, model evidence, and OpenHIS records. Match by source case and clinical configuration and report the assigned encounters and verified payments for each transport. [Paired protocol analysis](../simulator/tools/compare_protocol_runs.py)
 
-### Encounter records
+### Records supported across protocols
 
 | Operation | Recorded evidence |
 | --- | --- |
 | Registration | OpenHIS returns the patient and encounter identifiers. TwinHospital records the queue entry against that encounter. |
 | Consultation | The adapter confirms the attending physician and reception state. The physician selects diagnoses from the available catalogue. |
-| Prescribing | The physician signs a nonempty, deduplicated prescription. The pharmacist reviews every version, and the original physician signs any revision within the same decision. The adapter reads back the superseded and current versions, the states of withdrawn medication lines, and the linked pharmacy reviews. |
+| Prescribing | The physician signs a nonempty, deduplicated prescription. The earlier pharmacy-review protocol additionally sends each version for review and permits physician revisions within the decision. The adapter reads back the superseded and current versions, the states of withdrawn medication lines, and the linked pharmacy reviews. |
 | Documentation | The physician submits the final note. The adapter retrieves the locked version and checks its encounter binding. |
 | Settlement | The cashier operation retrieves the medication charges attached to the signed order, records local cash settlement, and checks the payment and amount. |
 

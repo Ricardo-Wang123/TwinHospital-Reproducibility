@@ -10,9 +10,14 @@ from sandbox.experiments.linked.contracts import WorkflowFailure
 from sandbox.experiments.linked.emergency import receipt, verified_closure
 from sandbox.experiments.linked.formulary_search import directory_for_case
 from sandbox.experiments.linked.scenario_design import execution_checks
+from sandbox.experiments.linked.workflow_events import HALT_CATEGORIES, HALT_CODES
 
-from .ed_metrics import medication_name_process_measures, medication_name_process_summary, note_comparisons
+from .ed_metrics import (compare_ed_disposition, compare_initial_ed_diagnosis, disposition_summary, operation_breakdown,
+                         initial_ed_diagnosis_summary, medication_name_process_measures,
+                         medication_name_process_summary, note_comparisons, paper_work_measures, paper_work_summary)
 from .emergency_results import PRIMARY_SCOPE, primary_regimen, product_ingredients, recorded_runs
+
+DISEASE_GROUPS = ('type2_diabetes', 'heart_failure', 'copd', 'pneumonia', 'uti')
 
 
 def exact_names(values):
@@ -39,9 +44,30 @@ def compare_names(signed, reference, directory):
     unavailable = expected - directory
     if unavailable and 'medication_names' in reference:
         raise ValueError(f'Clinician reference includes names outside the catalogue: {sorted(unavailable)!r}')
-    return {'matched': sorted(expected & observed), 'missing_selectable': sorted((expected & directory) - observed),
-            'additional': sorted(observed - expected), 'unavailable_reference_names': sorted(unavailable),
+    missing = sorted((expected & directory) - observed)
+    additional = sorted(observed - expected)
+    category = {
+        (False, False): 'exact',
+        (True, False): 'omission_only',
+        (False, True): 'additional_only',
+        (True, True): 'omission_and_additional',
+    }[bool(missing), bool(additional)]
+    return {'matched': sorted(expected & observed), 'missing_selectable': missing,
+            'additional': additional, 'unavailable_reference_names': sorted(unavailable),
+            'discrepancy_category': None if unavailable else category,
             'exact_match': None if unavailable else expected == observed}
+
+
+def name_discrepancy_summary(comparisons):
+    eligible = [c for c in comparisons if c['exact_match'] is not None]
+    counts = Counter(c['discrepancy_category'] for c in eligible)
+    additional = counts['additional_only'] + counts['omission_and_additional']
+    categories = ('exact', 'omission_only', 'additional_only', 'omission_and_additional')
+    return {'eligible_prescriptions': len(eligible),
+            'prescriptions_with_additional_names': additional,
+            'additional_prescription_rate': additional / len(eligible) if eligible else None,
+            'categories': {category: counts[category] for category in categories},
+            'rates': {category: counts[category] / len(eligible) if eligible else None for category in categories}}
 
 
 def compare_primary_ingredients(signed, reference, directory_ingredients, available):
@@ -52,6 +78,44 @@ def compare_primary_ingredients(signed, reference, directory_ingredients, availa
     return {'matched': sorted(expected & observed), 'missing_selectable': sorted((expected & available) - observed),
             'additional': sorted(observed - expected), 'unavailable_reference_ingredients': sorted(unavailable),
             'exact_match': None if unavailable else expected == observed}
+
+
+def workflow_halt_summary(batch, spec, assignments, batch_summary):
+    journal = batch / 'batch_sessions.jsonl'
+    if not spec.get('execution_policy', {}).get('app_iii_halt_logging') or not journal.is_file():
+        return {'status': 'halt_log_unavailable', 'counts': None}, []
+    counts = defaultdict(Counter)
+    incidents = []
+    sessions = defaultdict(set)
+    dispatched = set()
+    stop_sessions = set()
+    with journal.open() as stream:
+        for line in stream:
+            event = json.loads(line)
+            kind, session = event['event'], event.get('session_id')
+            if kind in {'batch_session_started', 'batch_session_finished'}:
+                sessions[session].add(kind)
+            elif kind == 'case_dispatched':
+                dispatched.add(event['case_id'])
+            elif kind == 'workflow_halt_triggered':
+                assignment = assignments.get((event['case_id'], event['config_id']))
+                category = event['category']
+                if (not assignment or HALT_CODES.get(event['reason_code']) != category
+                        or session in stop_sessions):
+                    raise ValueError('Batch halt must identify one valid trigger and assignment per session.')
+                stop_sessions.add(session)
+                group = assignment['group']
+                counts[category][group] += 1
+                incidents.append({**event, 'group': group})
+    closed = {'batch_session_started', 'batch_session_finished'}
+    if (sessions.get(batch_summary.get('session_started_at')) != closed
+            or any(sessions[s] != closed for s in stop_sessions)):
+        return {'status': 'halt_log_incomplete', 'counts': None}, incidents
+    groups = {row['case_id']: row['group'] for row in assignments.values()}
+    started = Counter(groups[cid] for cid in dispatched if cid in groups)
+    return {'status': 'observed', 'dispatched_cases_by_group': {group: started[group] for group in DISEASE_GROUPS},
+            'counts': {category: {**{group: counts[category][group] for group in DISEASE_GROUPS},
+                                  'total': counts[category].total()} for category in HALT_CATEGORIES}}, incidents
 
 
 def write_medication_name_report(batch, case_rows, reference_path, output):
@@ -68,7 +132,7 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
     else:
         pairs = [(cid, config) for cid in frozen for config in profiles]
     expected = {pair: {'case_id': pair[0], 'group': frozen[pair[0]]['group'], 'config_id': pair[1],
-                       'status': 'not_run'} for pair in pairs}
+                       'status': 'not_run', 'initial_ed_diagnosis': {'status': 'missing_run'}} for pair in pairs}
     if len(expected) != spec['linked_acceptance']['planned_unique_encounters'] or set(frozen) != set(cases):
         raise ValueError('Frozen case or assignment set disagrees with the comparison.')
     first = Path(next(iter(cases.values()))['path'])
@@ -95,9 +159,14 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
             row.update(status=attempt['status'], attempt=profile_label)
     for case, run, _, record in recorded_runs(batch, case_rows, include_prior=False):
         row = expected[case['case_id'], run['config_id']]
+        reference = (gold or {}).get(case['case_id'])
         row.update(status=run['status'], error_type=run.get('error_type'), failure_reason=run.get('failure_reason'),
                    workflow_events=run.get('workflow_event_summary', {}))
+        row['initial_ed_diagnosis'] = (
+            {'status': 'invalidated'} if record.get('invalidated') else
+            compare_initial_ed_diagnosis(run, reference))
         if run['status'] != 'completed':
+            row['work_and_time'], row['operations'] = paper_work_measures(run)
             continue
         try:
             proof = verified_closure(run)
@@ -110,8 +179,8 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
                 raise ValueError('The approved list contains a name outside the frozen catalogue.')
             note_consistency = note_comparisons(run, closure=proof)
             process_measures = medication_name_process_measures(run, proof)
-            if gold is not None:
-                reference = gold[case['case_id']]
+            work_and_time, operations = paper_work_measures(run, proof)
+            if reference is not None:
                 comparison = compare_names(proof['medication_names'], reference, directory.orderable_names)
                 ingredient_comparison = (compare_primary_ingredients(
                     proof['medication_names'], reference, ingredients_by_name, available_ingredients)
@@ -126,7 +195,9 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
         row.update(medication_names=proof['medication_names'], locked_note_id=proof['document_id'],
                    pharmacy_returns=sum(v['review']['decision'] == 'return' for v in versions),
                    comparison=comparison, primary_ingredient_comparison=ingredient_comparison,
-                   note_consistency=note_consistency, process_measures=process_measures)
+                   note_consistency=note_consistency, process_measures=process_measures,
+                   final_disposition=compare_ed_disposition(proof, reference),
+                   work_and_time=work_and_time, operations=operations)
         rationales = run['artifacts'].get('approved_medication_rationales')
         if rationales is not None:
             row['approved_medication_rationales'] = rationales
@@ -149,14 +220,41 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
     }
     measured = [row for row in rows if 'process_measures' in row]
     by_condition = defaultdict(list)
+    diagnosis_by_condition = defaultdict(list)
+    prescription_by_condition = defaultdict(list)
+    disposition_by_condition = defaultdict(list)
+    work_by_configuration = defaultdict(list)
+    for row in rows:
+        conditions = profiles[row['config_id']]['conditions']
+        diagnosis_by_condition[conditions['preconsult']['workflow']].append(row)
+        disposition_by_condition[conditions['documentation']['workflow']].append(row)
+        work_by_configuration[profiles[row['config_id']]['label']].append(row)
+        if row.get('comparison') is not None:
+            prescription_by_condition[conditions['prescription']['workflow']].append(row['comparison'])
     for row in measured:
         for task, condition in profiles[row['config_id']]['conditions'].items():
             by_condition[(task, condition['workflow'])].append(row)
     rationale_rows = [row for row in measured if 'approved_medication_rationales' in row]
     frozen_reference = sha256(reference_bytes).hexdigest() if reference_bytes is not None else None
+    halt_counts, incidents = workflow_halt_summary(batch, spec, expected, summary)
     report = {'planned': len(rows), 'assignment_statuses': statuses,
               'medication_name_list_and_note_completed': statuses.get('completed', 0),
               'reference_sha256': frozen_reference, 'catalogue': directory.descriptor,
+              'initial_ed_diagnosis': initial_ed_diagnosis_summary(rows),
+              'initial_ed_diagnosis_by_preconsultation': {
+                  workflow: initial_ed_diagnosis_summary(subset)
+                  for workflow, subset in sorted(diagnosis_by_condition.items())
+              },
+              'final_disposition': disposition_summary(rows),
+              'final_disposition_by_documentation': {
+                  workflow: disposition_summary(subset) for workflow, subset in sorted(disposition_by_condition.items())
+              },
+              'work_and_time': paper_work_summary(rows),
+              'operation_breakdown': operation_breakdown(rows),
+              'work_and_time_by_configuration': {
+                  label: paper_work_summary(subset) for label, subset in sorted(work_by_configuration.items())
+              },
+              'app_iii_workflow_halts': halt_counts,
               'note_consistency': note_counts,
               'verified_openhis_note_medication_plans': sum(
                   row.get('openhis_note_medication_plan_verified', False) for row in rows),
@@ -173,6 +271,11 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
               'scored': len(comparisons),
               'fully_selectable_references': sum(c['exact_match'] is not None for c in comparisons),
               'exact_name_list_matches': sum(c['exact_match'] is True for c in comparisons),
+              'medication_name_discrepancies': name_discrepancy_summary(comparisons),
+              'medication_name_discrepancies_by_prescribing': {
+                  workflow: name_discrepancy_summary(subset)
+                  for workflow, subset in sorted(prescription_by_condition.items())
+              },
               **{key: sum(len(c[key]) for c in comparisons)
                  for key in ('matched', 'missing_selectable', 'additional', 'unavailable_reference_names')}}
     if ingredient_comparisons:
@@ -185,7 +288,8 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
         }
     directory_path = output / (f'medication_names_{frozen_reference}' if frozen_reference else 'medication_names_workflow')
     directory_path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for file, payload in (('summary.json', report), ('assignments.private.json', rows)):
+    for file, payload in (('summary.json', report), ('assignments.private.json', rows),
+                          ('halts.private.json', incidents)):
         (directory_path / file).write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(report, ensure_ascii=False))
     return report
