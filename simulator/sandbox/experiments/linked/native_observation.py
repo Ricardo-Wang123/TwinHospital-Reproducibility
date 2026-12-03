@@ -38,7 +38,7 @@ READ_AUTH=frozenset(('/auth/login','/auth/selectTenant','/auth/selectHospital','
  '/doctorStationAdvice/initDoctorStationAdvice','/doctorStationAdvice/pageDoctorStationAdviceCatalog',
  '/doctorStationAdvice/listDoctorStationAdvice','/doctorStationAdvice/getEncounterAdviceDefaultContract',
  '/doctorStationDiagnosis/getConditionDefinitionMetadata','/doctorStationDiagnosis/getEncounterDiagnosis',
- '/documentType/getList','/document/getContent','/outpatientCharge/loadPendingChargeItems'))
+ '/documentType/getList','/document/getList','/document/getContent','/outpatientCharge/loadPendingChargeItems'))
 SCOPE=contextvars.ContextVar('th_observation_scope',default=None)
 class ObservationUnknown(NativeError):pass
 class ObservedAuthorizationRejection(NativeUnauthorized):
@@ -58,7 +58,7 @@ def api_coverage(sources=None,allowed=None):
     """
     if sources is None:
         sources={name:(ROOT/'sandbox/experiments/linked'/name).read_text()
-                 for name in ('native_his.py','protocol_his.py')}
+                 for name in ('native_his.py','protocol_his.py','ed_destination.py')}
     actual=set();dynamic=[]
     for name,source in sources.items():
         tree=ast.parse(source)

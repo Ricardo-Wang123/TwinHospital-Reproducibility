@@ -20,6 +20,12 @@ def save(path, value):
 class FixturePhysician(RecordedRole):
     def respond(self, observation):
         action = observation['action']
+        if action == trial.ed_destination.ACTION:
+            assert self.role == 'doctor'
+            assert observation['signed_medication_names'] == ['EXAMPLEMED']
+            assert observation['clinical_context']['consultation']
+            assert 'source_disposition' not in json.dumps(observation)
+            return {'action': 'ed_disposition', 'code': 'discharge'}
         if observation.get('names_only_response') and action in {
             'sign_medication_names',
             'propose_medication_names',
@@ -188,8 +194,10 @@ def test_all_nine_workflows_one_round_with_native_receipt_fixture(tmp_path):
     restricted_reference = tmp_path / 'source-reference.private.json'
     save(
         restricted_reference,
-        {'example': {'medication_evidence': {'principal': {'ed_orders': [{'drug': ['EXAMPLEMED']}]}}}},
+        {'example': {'source_disposition': 'ADMITTED', 'disposition': 'admit',
+                     'medication_evidence': {'principal': {'ed_orders': [{'drug': ['EXAMPLEMED']}]}}}},
     )
+    spec['ed_stay_reference_path'] = str(restricted_reference)
     spec['historical_reference_sha256'] = file_sha256(restricted_reference)
     for row, workflow, seed in rx_study.assignment_ids(spec):
         rid = f'fixture-{workflow}-{seed}'
@@ -225,10 +233,32 @@ def test_all_nine_workflows_one_round_with_native_receipt_fixture(tmp_path):
     }
     report = rx_study.read(output / 'summary.json')
     assert len(report['cells']) == 9 and len(report['paired_differences']) == 18
+    assert report['ed_disposition']['registered'] == 9
+    assert report['ed_disposition']['agreement'] == 0
+    assert report['ed_disposition']['reference_by_registered']['admit']['discharge'] == 9
+    assert report['timing_coverage'] == {'verified_assignments': 9, 'fully_timed': 9, 'requiring_clock_audit': 0}
     assert report['encounter_seeds'] == [17] and report['assignments_per_patient'] == 9
-    for cell in report['cells'].values():
+    for workflow, cell in report['cells'].items():
+        assert cell['ed_disposition']['registered'] == 1 and cell['ed_disposition']['matched'] == 0
         assert cell['scored_patients'] == 1 and 'complete_triplets' not in cell
         assert set(cell['full_reference']) == {'recall', 'precision', *rx_scores.CATEGORIES}
+        work = cell['workflow_metrics']
+        assert len(work) == 14
+        assert report['end_to_end_time_metric'] == 'registration_to_disposition_seconds'
+        assert work['issue_to_disposition_seconds']['mean'] > 0
+        assert work['registration_to_disposition_seconds']['mean'] == pytest.approx(
+            work['registration_to_issue_seconds']['mean'] + work['issue_to_disposition_seconds']['mean'])
+        assert work['physician_turns_before_assessment']['mean'] >= 1
+        assert work['patient_dialogue_turns']['mean'] >= 1
+        assert work['physician_actions']['mean'] >= work['physician_turns_before_assessment']['mean']
+        reads_report = workflow[1] != '1'
+        assert work['physician_turns_after_report']['n'] == int(reads_report)
+        assert work['report_read_seconds']['n'] == int(reads_report)
+        assert work['registration_to_issue_seconds']['mean'] == pytest.approx(
+            work['registration_to_consultation_seconds']['mean']
+            + work['consultation_to_medication_decision_seconds']['mean']
+            + work['medication_decision_to_issue_seconds']['mean']
+        )
     assert all(set(contrast['effects']) == {'recall', 'exact'} for contrast in report['paired_differences'].values())
     assert all(cell['full_reference']['exact'] == 1 for cell in report['cells'].values())
     # The evaluator reuses the same issued records under two independent references.
@@ -248,11 +278,14 @@ def test_all_nine_workflows_one_round_with_native_receipt_fixture(tmp_path):
     assert primary['reference_cases_with_alternatives'] == 1
     assert primary['signed_readback_sha256'] == report['signed_readback_sha256']
     assert all(cell['full_reference']['exact'] == 1 for cell in primary['cells'].values())
+    assert all(primary['cells'][workflow]['workflow_metrics'] == report['cells'][workflow]['workflow_metrics']
+               for workflow in trial.CONDITIONS)
     book.active['B2'] = 'examplemed and alternate fixture'
     separate_reference = tmp_path / 'both.xlsx'
     book.save(separate_reference)
     rx_scores.score(tmp_path, spec, separate_reference, tmp_path / 'both-required', secondary_reference=True)
     both = rx_study.read(tmp_path / 'both-required/summary.json')
+    assert both['ed_disposition'] == primary['ed_disposition'] == report['ed_disposition']
     assert both['signed_readback_sha256'] == primary['signed_readback_sha256']
     assert all(cell['full_reference']['omission_only'] == 1 for cell in both['cells'].values())
     with pytest.raises(ValueError, match='separate output'):
@@ -266,10 +299,78 @@ def test_all_nine_workflows_one_round_with_native_receipt_fixture(tmp_path):
     sig['model_name'] = 'unplanned-checkpoint'
     with pytest.raises(Exception, match='mixed model routing'):
         trial.verify(damaged)
+    replayed = deepcopy(run)
+    terminal = next(e for e in replayed['events'] if e['event'] == 'business_operation'
+                    and e['operation'] == trial.ed_destination.OPERATION)
+    terminal['response']['status'] = 'replayed'
+    save(unit / 'result.json', replayed)
+    audit = tmp_path / 'timing-check'
+    assert rx_scores.score(tmp_path, spec, restricted_reference, audit)['status'] == 'incomplete_timing'
+    assert rx_study.read(audit / 'timing_audit.private.json') == [{'case_id': 'example', 'workflow': workflow}]
+    save(unit / 'continuation.json', {'identity': rx_study.read(unit / 'identity.json'), 'events': run['events']})
+    assert rx_scores.score(tmp_path, spec, restricted_reference, audit)['status'] == 'complete'
+    assert rx_study.read(audit / 'timing_audit.private.json') == []
     (unit / 'result.json').unlink()
     result = rx_scores.score(tmp_path, spec, restricted_reference, output)
     assert result['verified'] == 8 and result['status'] == 'incomplete'
     assert rx_study.read(output / 'summary.json')['paired_differences'] == {}
+    assert rx_study.read(output / 'summary.json')['ed_disposition']['registered'] == 8
+    for scenario in ('missing', 'replayed', 'different_clock'):
+        timing = deepcopy(run)
+        closing = next(e for e in timing['events'] if e['event'] == 'business_operation'
+                       and e['operation'] == trial.ed_destination.OPERATION)
+        if scenario == 'missing':
+            timing['events'].remove(closing)
+        elif scenario == 'replayed':
+            closing['response']['status'] = 'replayed'
+        else:
+            closing['clock_id'] = 'another-clock'
+        measured = rx_scores.workflow_measures(timing)
+        assert measured['registration_to_issue_seconds'] is not None
+        assert measured['issue_to_disposition_seconds'] is None
+        assert measured['registration_to_disposition_seconds'] is None
+        if scenario != 'missing':
+            restored = rx_scores.workflow_measures(timing, run['events'])
+            assert restored['registration_to_disposition_seconds'] == rx_scores.workflow_measures(run)['registration_to_disposition_seconds']
+    legacy_run = deepcopy(run)
+    legacy_run['prescribing_study']['protocol'] = trial.MEDICATION_ONLY_PROTOCOL
+    assert 'registration_to_disposition_seconds' not in rx_scores.workflow_measures(legacy_run)
+    for field, bad in [('patientId', 'another-patient'), ('status', 'DRAFT')]:
+        damaged = deepcopy(run)
+        last = next(e for e in damaged['events'] if e.get('operation') == trial.ed_destination.OPERATION
+                    and e['event'] == 'business_operation')
+        last['response']['readback'][field] = bad
+        with pytest.raises(Exception, match='disposition'):
+            trial.verify(damaged)
+
+
+def test_disposition_reference_and_schema():
+    from sandbox.experiments.linked.response_contracts import shape_errors
+    dest = trial.ed_destination
+    for source, choice in [('HOME', 'discharge'), ('ADMITTED', 'admit')]:
+        assert dest.source_label({'source_disposition': source}) == choice
+        assert not shape_errors('doctor', dest.ACTION, {'action': 'ed_disposition', 'code': choice})
+    for row in ({'disposition': 'admit'}, {'source_disposition': 'TRANSFER'},
+                {'source_disposition': 'HOME', 'disposition': 'admit'}):
+        with pytest.raises(ValueError, match='source ED-stay'):
+            dest.source_label(row)
+    assert shape_errors('doctor', dest.ACTION, {'action': 'ed_disposition', 'code': 'transfer'})
+
+
+def test_index_outcome_and_ward_observations_are_withheld_before_intake_and_chart_search():
+    source = 'MIMIC-IV-Note admission history, retrospectively documented'
+    phrases = ['Three weeks ago she was admitted to the medical service.',
+               'At triage she reported dizziness.', 'She was admitted to the medical service.',
+               'On arrival to the floor she reported a different symptom.', 'She then reported new nausea.']
+    facts = [{'source_refs': [str(i)], 'value': s, 'topic': 'present_illness', 'source_kind': source}
+             for i, s in enumerate(phrases)]
+    chart = [{'source_ref': str(i), 'display': s, 'source_kind': source} for i, s in enumerate(phrases)]
+    original = {'patient_initial': {'patient_facts': facts}, 'his_initial': {'ed_workup': chart}}
+    public = trial.ed_destination.predecision_case(original)
+    assert [f['value'] for f in public['patient_initial']['patient_facts']] == phrases[:2]
+    assert [r['display'] for r in public['his_initial']['ed_workup']] == phrases[:2]
+    assert public == trial.ed_destination.predecision_case(public)
+    assert len(original['patient_initial']['patient_facts']) == len(original['his_initial']['ed_workup']) == 5
 
 
 def test_native_ollama_receives_one_checkpoint_and_the_assigned_seed(tmp_path, monkeypatch):
@@ -359,7 +460,8 @@ def test_cli_preparation_encounter_and_resume_with_real_camel(tmp_path, monkeypa
     )
     save(
         pack / 'reference.private.json',
-        {'example': {'medication_evidence': {'principal': {'ed_orders': [{'drug': ['EXAMPLEMED']}]}}}},
+        {'example': {'source_disposition': 'HOME',
+                     'medication_evidence': {'principal': {'ed_orders': [{'drug': ['EXAMPLEMED']}]}}}},
     )
     ticket = itertools.count()
     provider_calls = []

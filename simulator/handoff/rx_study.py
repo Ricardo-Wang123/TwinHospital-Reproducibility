@@ -58,7 +58,7 @@ def implementation_hash():
     base = Path(__file__).resolve()
     files = code_fingerprint()
     # Retrospective scoring is versioned in the output and does not generate encounters.
-    for p in (base, Path(trial.__file__)):
+    for p in (base, Path(trial.__file__), Path(trial.ed_destination.__file__)):
         files[p.name] = file_sha256(p)
     return digest(files)
 
@@ -100,8 +100,12 @@ def plan(root, pack, *, pilot=False):
             }
         )
     reference = pack / 'reference.private.json'
+    source_rows = read(reference)
+    for case in cases:
+        trial.ed_destination.source_label(source_rows[case['case_id']])
     spec = {
         'primary_reference': 'clinician',
+        'ed_stay_reference_path': str(reference),
         'historical_reference_sha256': file_sha256(reference),
         'protocol': trial.PROTOCOL,
         'model': trial.MODEL,
@@ -186,12 +190,14 @@ def frozen_profile(root, profile, revision):
     return profile
 
 
-def shared_identity(case):
+def shared_identity(case, *, protocol=trial.PROTOCOL):
+    if protocol == trial.PROTOCOL:
+        case = trial.ed_destination.predecision_case(case)
     return {'case_id': case['case_id'], 'input_hash': digest(runtime_case(case)), 'family': 'tool_a'}
 
 
-def require_report(root, case):
-    ident = shared_identity(case)
+def require_report(root, case, *, protocol=trial.PROTOCOL):
+    ident = shared_identity(case, protocol=protocol)
     path = root / 'intake' / f'{digest(ident)}.json'
     report = read(path)
     if (
@@ -287,7 +293,7 @@ def work_one(args, spec, row, workflow, seed, profile):
         factory = continuation.factory(factory)
         if prep:
             runner = LinkedEncounterRunner(factory, None, **common)
-            ex = _Execution(runner, case, rid, 'frozen_intake')
+            ex = _Execution(runner, trial.ed_destination.predecision_case(case), rid, 'frozen_intake')
             ex.prepare_shared_intake('tool_a')
             require_report(study, case)
             return 'frozen'

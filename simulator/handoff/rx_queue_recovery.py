@@ -1,0 +1,125 @@
+"""Reconcile an interrupted inference call without replaying committed OpenHIS writes."""
+
+from pathlib import Path
+
+from .rx_study import digest, read
+from sandbox.experiments.linked.run_batch import _atomic
+from sandbox.experiments.linked.technical_attempts import fresh_retry_reason
+
+REJECTED = {'model_output_json_invalid', 'model_output_contract_invalid', 'model_output_boundary_invalid',
+            'repeated_clinical_inquiry', 'repeated_history_lookup', 'repeated_formulary_lookup',
+            'prescription_validation_failed'}
+INVALID_EVENTS = {'role_response_json_invalid', 'role_response_schema_invalid', 'role_response_boundary_invalid'}
+
+
+def optional(path):
+    return read(path) if path.is_file() else {}
+
+
+def classify_failure(unit):
+    checkpoint = optional(unit / 'continuation.json')
+    result = optional(unit / 'result.json')
+    marker = checkpoint.get('inflight') or {}
+    if marker and marker.get('kind') not in ('role', 'timestamp') and marker.get('operation') != 'registration.create':
+        return None
+    if marker.get('kind') in ('role', 'timestamp'):
+        return 'interrupted_local_step'
+    unresolved = [i for i in checkpoint.get('interruptions', []) if i['status'] == 'waiting_retry'
+                  and i['entry_position'] == len(checkpoint['entries'])]
+    if unresolved:
+        return unresolved[-1]['reason_code']
+    if result.get('status') == 'failed':
+        reason = fresh_retry_reason(result)
+        if reason in REJECTED:
+            return reason
+    if not result and checkpoint.get('events'):
+        last = checkpoint['events'][-1]
+        if last['event'] in INVALID_EVENTS and last.get('correction_scheduled') is False:
+            return 'model_output_contract_invalid'
+    return None
+
+
+def verify_resume(unit, *, require_complete):
+    archive = unit / 'queue-recovery'
+    if not archive.is_dir():
+        return
+    checkpoint = read(unit / 'continuation.json')
+    if checkpoint['identity'] != read(unit / 'identity.json'):
+        raise ValueError('Checkpoint identity mismatch during queue reconciliation')
+    for path in sorted(archive.glob('*/receipt.json')):
+        record = read(path)
+        if record['run_id'] != checkpoint['identity']['run_id']:
+            raise ValueError('Retry receipt belongs to another encounter')
+        position = record['entry_position']
+        if position < len(checkpoint['entries']):
+            entry = checkpoint['entries'][position]
+            if (entry['kind'], entry['request_hash']) != (record['kind'], record['request_hash']):
+                raise ValueError('Recovered step diverged from the recorded request')
+        elif require_complete:
+            raise ValueError('A previously interrupted step has no matching completed request')
+
+
+def prepare_resume(unit):
+    path = unit / 'continuation.json'
+    if not path.is_file():
+        return
+    checkpoint = read(path)
+    if checkpoint['identity'] != read(unit / 'identity.json'):
+        raise ValueError('Refusing to resume a different encounter')
+    before = digest(checkpoint)
+    archive = unit / 'queue-recovery'
+    staged = archive / before
+    if (staged / 'receipt.json').is_file():
+        after = read(staged / 'resume.json')
+        if read(staged / 'receipt.json')['resume_sha256'] != digest(after):
+            raise ValueError('Damaged recovery transaction')
+        _atomic(path, after)
+        verify_resume(unit, require_complete=False)
+        return
+    verify_resume(unit, require_complete=False)
+    marker = checkpoint.get('inflight') or {}
+    kind = marker.get('kind')
+    if marker and kind not in ('role', 'timestamp'):
+        if marker.get('operation') == 'registration.create':
+            return  # The native idempotent registration has its own readback recovery.
+        raise ValueError('Unconfirmed OpenHIS operation requires native reconciliation')
+    entries = checkpoint['entries']
+    events = checkpoint['events']
+    result = optional(unit / 'result.json')
+    if marker:
+        reason, position, expected = 'interrupted_local_step', len(entries), marker['request_hash']
+    else:
+        reason = classify_failure(unit)
+        if reason not in REJECTED:
+            return
+        # A prior retry can stop again before the rejected response has been regenerated.
+        # If the saved failure is stale, keep the already prepared checkpoint intact.
+        if not entries or entries[-1]['kind'] != 'role':
+            if archive.is_dir() and any(read(r)['entry_position'] == len(entries) for r in archive.glob('*/receipt.json')):
+                return
+            raise ValueError('No uncommitted role response can be retried at this boundary')
+        position, kind, expected = len(entries)-1, 'role', entries[-1]['request_hash']
+    staged.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _atomic(staged / 'original.json', checkpoint)
+    if result:
+        _atomic(staged / 'result.json', result)
+    if marker:
+        checkpoint.pop('inflight')
+    else:
+        # Drop exactly one rejected inference. All earlier responses and native effects stay in the journal.
+        entry = entries[-1]
+        req_id = entry.get('metadata', {}).get('last_request_id')
+        last_call = next((i for i in reversed(range(len(events))) if events[i]['event'] == 'role_call'), None)
+        allowed = INVALID_EVENTS | {'role_call', 'role_response_schema_valid', 'role_response_json_valid',
+                                    'role_response_boundary_valid'}
+        if (last_call is None or any(e['event'] not in allowed for e in events[last_call:]) or
+                (req_id and result and result.get('calls') and result['calls'][-1].get('request_id') != req_id)):
+            raise ValueError('Rejected inference cannot be separated from subsequent effects')
+        del events[last_call:]
+        entries.pop()
+    receipt = {'run_id':checkpoint['identity']['run_id'], 'reason':reason, 'kind':kind,
+               'entry_position':position, 'request_hash':expected, 'original_sha256':before,
+               'resume_sha256':digest(checkpoint)}
+    _atomic(staged / 'resume.json', checkpoint)
+    _atomic(staged / 'receipt.json', receipt)
+    _atomic(path, checkpoint)

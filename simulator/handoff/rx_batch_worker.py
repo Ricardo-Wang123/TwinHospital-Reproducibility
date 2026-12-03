@@ -1,0 +1,32 @@
+"""Verify the original request hash before issuing any previously interrupted role call."""
+
+from pathlib import Path
+import sys
+
+from . import rx_study
+from sandbox.experiments.linked import continuation
+
+
+class CheckedContinuation(continuation.EncounterContinuation):
+    def __init__(self, path, identity):
+        super().__init__(path, identity)
+        self.bindings = {}
+        for receipt in (Path(path).parent / 'queue-recovery').glob('*/receipt.json'):
+            row = rx_study.read(receipt)
+            if row['run_id'] != identity['run_id']:
+                raise ValueError('Recovery receipt belongs to another encounter')
+            expected = (row['kind'],row['request_hash'])
+            if self.bindings.setdefault(row['entry_position'],expected) != expected:
+                raise ValueError('Conflicting recovery receipts for this step')
+
+    def invoke(self, kind, request, function, metadata=None):
+        bound = self.bindings.get(self.position)
+        if bound is not None and bound != (kind,rx_study.digest(request)):
+            raise ValueError('Recovered step diverged before external dispatch')
+        return super().invoke(kind, request, function, metadata)
+
+
+if __name__ == '__main__':
+    # A process handles exactly one assignment. The clinical worker and its frozen source hash are shared.
+    continuation.EncounterContinuation = CheckedContinuation
+    rx_study.main(sys.argv[1:])

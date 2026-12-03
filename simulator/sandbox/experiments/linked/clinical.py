@@ -903,7 +903,7 @@ class _Execution:
                     'inherits the table common fields. A returned report supplies findings in addition to '
                     'the order. If text spans rows, read the ordered parts together. Preserve material '
                     'findings, limitations, attribution and timing in your assessment and signed note.')
-        if self.prescribing_required and role in {'doctor', 'rx_ai', 'pharmacist'}:
+        if self.prescribing_required and role in {'doctor', 'rx_ai', 'pharmacist'} and base['action'] != 'choose_ed_destination':
             base['ed_prescribing_task'] = (
                 'This cohort received ED medication. Select the initial regimen and revisit it after ED '
                 'reassessment, including any indicated additions or changes. You manage the full ED course starting at '
@@ -1803,7 +1803,8 @@ class _Execution:
     def read_history(self, action, phase, *, actor_role="doctor"):
         reconciliation_phase = (phase.startswith('in_hospital_reconciliation_') and
             phase[len('in_hospital_reconciliation_'):].isdigit() and actor_role == 'pharmacist')
-        if phase not in PHYSICIAN_DIALOGUE_PHASES and not reconciliation_phase:
+        disposition_lookup = phase == 'final_ed_disposition' and actor_role == 'doctor'
+        if phase not in PHYSICIAN_DIALOGUE_PHASES and not reconciliation_phase and not disposition_lookup:
             raise WorkflowFailure("history lookup is unavailable in this role phase")
         if self.history_queries_remaining(phase) <= 0:
             raise WorkflowFailure("physician history lookup limit exhausted")

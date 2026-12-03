@@ -44,10 +44,15 @@ ROLE_ACTIONS = {
     "pharmacist": ("review_prescription", "reconcile_medications"), "rx_ai": ("draft_prescription", "advise_prescription"),
     "scribe": ("document",),
 }
-ROLE_ACTIONS['doctor'] += ('propose_medication_names', 'sign_medication_names')
+ROLE_ACTIONS['doctor'] += ('propose_medication_names', 'sign_medication_names', 'choose_ed_destination')
 ROLE_ACTIONS['rx_ai'] += ('propose_medication_names',)
 ROLE_ACTIONS['pharmacist'] += ('review_medication_names',)
 CONTRACTS = {
+    'choose_ed_destination': {'response_actions': ['ed_disposition', 'read_history'],
+        'required_response': 'Choose the ED destination now: {action:"ed_disposition",code:"admit"|"discharge"}. '
+        'admit means admission to this hospital; discharge means discharge from the ED. A focused chart lookup '
+        'uses {action:"read_history",section:string,term:string,offset:integer,limit:integer}. '
+        'When choice_required is true, return the final destination.'},
     "request_ed_source_inventory": {"response_actions": ["request_available_sources"], "required_response":
         "Ask which clinical records are available at this point. Return {action:'request_available_sources'}. "
         "The chart will deliver the available records without requiring guesses about test names."},
@@ -202,6 +207,12 @@ def shape_errors(role, action, response, *, fixed_allergy_history=False):
         from .emergency import DISPOSITIONS
         if response.get('code') not in DISPOSITIONS or not text_field(response, 'reason'):
             errors.append('An ED disposition code and physician reason are required')
+    if action == 'choose_ed_destination':
+        if response_action == 'ed_disposition' and (set(response) != {'action', 'code'}
+                                                     or response.get('code') not in ('admit', 'discharge')):
+            errors.append('Select either admit or discharge using the code field')
+        if response_action == 'read_history' and not (text_field(response, 'section') and text_field(response, 'term')):
+            errors.append('Identify the chart section and a specific search term')
     if action == 'reassess_ed_prescription' and response_action not in ('ask', 'read_history'):
         if response_action == 'defer' and response.get('decision') != 'defer':
             errors.append('An explicit defer action requires decision=defer')

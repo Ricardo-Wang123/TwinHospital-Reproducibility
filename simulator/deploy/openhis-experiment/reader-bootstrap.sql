@@ -41,7 +41,8 @@ INSERT INTO cus_supplier (id, tenant_id, created_at, bus_no, name, type_enum, cr
 VALUES (4100000000000000004, 1, now(), 'TH-SUPPLIER', 'Simulated supplier', '2', 'TH-FICTIONAL', 'SIM', 'SIM', 1, 'ACTIVE');
 
 INSERT INTO emr_document_type (id, tenant_id, created_at, code, name, category_code)
-VALUES (323100000000000101, 1, now(), 'OUTPATIENT_RECORD', 'Outpatient record', 'OUTPATIENT');
+VALUES (323100000000000101, 1, now(), 'OUTPATIENT_RECORD', 'Outpatient record', 'OUTPATIENT'),
+       (323100000000000102, 1, now(), 'TH_ED_DISPOSITION', 'TwinHospital ED disposition', 'OUTPATIENT');
 
 -- The native order-entry API resolves this definition even for orders without a skin test.
 INSERT INTO wkf_activity_definition (id, tenant_id, created_at, category_code, bus_no, name, type_enum, status_enum)

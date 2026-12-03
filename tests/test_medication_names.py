@@ -280,7 +280,14 @@ class RecordedHIS:
             assert payload == {'order_id': self.order, 'signatory_id': 'fixture-doctor'}
             data = {'order_id': self.order, 'status': 'signed', 'native_ids': ['request-1']}
             readback = [{**self.order_row, 'statusEnum': 'ACTIVE', 'reqAuthoredTime': '2026-01-01T00:00:00',
-                         'prescriptionNo': 'rx-1'}]
+                         'prescriptionNo': 'rx-1', 'authoredById': 'fixture-doctor'}]
+        elif operation == 'encounter.record_disposition':
+            assert context['role'] == 'doctor' and payload['order_id'] == self.order
+            data = {'code': payload['code'], 'document_id': 'destination-1'}
+            body = {**payload, 'physician_id': 'fixture-doctor'}
+            readback = {'id': 'destination-1', 'documentTypeCode': 'TH_ED_DISPOSITION', 'status': 'LOCKED',
+                        'patientId': context['patient_id'], 'encounterId': context['encounter_id'],
+                        'content': {'content': [{'content': [{'text': json.dumps(body)}]}]}}
         elif operation in {'note.save', 'note.revise'}:
             self.note = deepcopy(payload['content'])
             data = {'version': payload['expected_version'] + 1}

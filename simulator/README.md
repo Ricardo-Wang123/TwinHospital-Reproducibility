@@ -1,6 +1,6 @@
 # Prescribing study runner
 
-Run commands below from the `simulator` directory with Python 3.12 and the dependencies in `requirements.txt`. The formal entry point is `python -m handoff.rx_study`. It runs the nine paired ED workflows using the same local `gemma4:26b-a4b-it-qat` model for every role. The runner records the installed weight digest from the local Ollama service. A separate OpenHIS instance provides registration and issued-order readbacks. [Native deployment](../openhis/README.md)
+Run commands below from the `simulator` directory with Python 3.12 and the dependencies in `requirements.txt`. Use `handoff.rx_study` to freeze inputs and score results, and `handoff.rx_batch` to dispatch the formal queue. It runs the nine paired ED workflows using the same local `gemma4:26b-a4b-it-qat` model for every role. The runner records the installed weight digest from the local Ollama service. An isolated OpenHIS instance returns the visit registration, issued medication names and final physician-selected ED disposition. [Native deployment](../openhis/README.md)
 
 ## Run an experiment
 
@@ -9,18 +9,17 @@ Set `ED_COHORT` to the aligned, private single-prescription input directory, `RX
 ```sh
 python -m handoff.rx_study plan --pack "$ED_COHORT" --study "$RX_STUDY"
 
-python -m handoff.rx_study intake --study "$RX_STUDY" \
-  --profile config/prescribing.gemma.json --data-policy "$LOCAL_DATA_POLICY"
-
-python -m handoff.rx_study run --study "$RX_STUDY" \
+python -m handoff.rx_batch --study "$RX_STUDY" --workers 4 \
   --profile config/prescribing.gemma.json --data-policy "$LOCAL_DATA_POLICY" \
-  --credentials "$OPENHIS_ACCOUNTS"
+  --credentials "$OPENHIS_ACCOUNTS" --diagnosis-mapping "$OPENHIS_DIAGNOSIS_MAPPING"
 
 python -m handoff.rx_study score --study "$RX_STUDY" --comparison mimic \
   --reference "$ED_COHORT/reference.private.json" --output "$RX_STUDY/scores-mimic"
 ```
 
-Use the diagnosis mapping loaded into the study instance through `--diagnosis-mapping` if it differs from the packaged mapping. Initialize OpenHIS with the native products matching the cohort's `catalog.json` and `products.sql`. The plan and score commands need no inference service. The intake command prepares one report per patient at seed 101. The run command dispatches one encounter at seed 17 per patient and workflow. Use `--case` or `--condition` (for example `A3-B2`) to narrow dispatch. Repeating a completed assignment verifies its stored issuance. A continuation uses the original encounter identity.
+Set `OPENHIS_DIAGNOSIS_MAPPING` to the diagnosis mapping loaded into the study instance through `--diagnosis-mapping` if it differs from the packaged mapping. Initialize OpenHIS with the native products matching the cohort's `catalog.json` and `products.sql`. The plan and score commands need no inference service. The batch prepares each shared intake once, releases its worker on a recoverable interruption, and places that assignment at the end of the queue. Restart the same batch command to resume its durable queue. Completed assignments retain their signed outputs. Each interrupted case keeps its original run ID and prior native effects. An unresolved native write or failed readback check stops new dispatch for reconciliation. A repeatedly failing model step is held for repair while independent work continues. The queue journal is stored under `$RX_STUDY/queue`. A clinical mismatch never triggers a retry.
+
+For individual debugging, the `handoff.rx_study intake` command prepares one report per patient at seed 101. The run command dispatches one encounter at seed 17 per patient and workflow. Use `--case` or `--condition` (for example `A3-B2`) to narrow dispatch. Repeating a completed assignment verifies its stored issuance. A continuation uses the original encounter identity.
 
 After independent physician review, set `CLINICIAN_SHEET` to the completed private workbook. The returned workbook uses the sheet `最终用药` and columns `病例编号` and `最终用药（填写）`. Use `and`, a line break or `、` between required groups and `or` between alternatives within one group. For example, `a and b or c` requires a plus either b or c. The evaluator recognizes whole catalogue names, including compound names containing the word “and”, before splitting medication groups. Separate lines can disambiguate distinct products. The JSON equivalent accepts an array under `medication_names` for a fixed set or a string under `medication_expression` for choices. Scoring ignores capitalization. A blank answer remains pending. The explicit entries `无需用药` and `资料不足` record no medication and insufficient evidence, respectively.
 
@@ -39,4 +38,4 @@ cd ..
 PYTHONPATH=simulator python3.12 -m pytest -q tests/test_prescribing_study.py
 ```
 
-The fixture takes one fictional patient through nine workflows once and supplies simulated native receipts. Archived three-seed prescribing plans support retrospective scoring. The retained three-stage protocols in `handoff.run` support their previous artifacts. The formal two-stage study uses `handoff.rx_study`.
+The fixture takes one fictional patient through nine workflows once and supplies simulated native receipts. Archived three-seed prescribing plans support retrospective scoring. The retained three-stage protocols in `handoff.run` support their previous artifacts. The current `handoff.rx_study` protocol adds a shared ED disposition task after medication issuance. Use a new study directory for this protocol. Earlier medication-only artifacts remain scorable under their original plans.

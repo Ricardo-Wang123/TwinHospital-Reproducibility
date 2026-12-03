@@ -1,17 +1,19 @@
-"""Two-factor ED study ending at native physician prescription readback."""
+"""Two-factor ED study with signed medication selection and a common disposition decision."""
 
 from copy import deepcopy
 
 from . import medication_names as names
+from . import ed_destination
 from .contracts import TaskCondition, digest
 from .emergency import registered_encounter, require
 from .scenario_design import WORKFLOWS
 
-PROTOCOL = 'twinhospital.ed.gemma-prescribing/2'
+PROTOCOL = 'twinhospital.ed.gemma-prescribing/3'
+MEDICATION_ONLY_PROTOCOL = 'twinhospital.ed.gemma-prescribing/2'
 LEGACY_PROTOCOL = 'twinhospital.ed.gemma-prescribing/1'
 MODEL = 'gemma4:26b-a4b-it-qat'
 SEEDS = (17,)
-PROTOCOL_SEEDS = {PROTOCOL: SEEDS, LEGACY_PROTOCOL: (17, 43, 89)}
+PROTOCOL_SEEDS = {PROTOCOL: SEEDS, MEDICATION_ONLY_PROTOCOL: SEEDS, LEGACY_PROTOCOL: (17, 43, 89)}
 INTAKE_SEED = 101
 CONDITIONS = tuple(f'A{a}-B{b}' for a in range(1, 4) for b in range(1, 4))
 
@@ -128,11 +130,15 @@ def verify(run):
         'native order not bound to the final physician decision',
     )
     ops = [e['operation'] for e in events if e['event'] == 'business_operation']
-    require(
-        ops.count('order.save') == ops.count('order.attest') == 1 and ops[-1] == 'order.attest',
-        'encounter must end at one issued, read-back prescription',
-    )
-    return names.verified_native_names(run, patient, encounter, signed['order_id'], signed['names'])
+    require(ops.count('order.save') == ops.count('order.attest') == 1, 'expected one signed medication order')
+    bound = names.verified_native_names(run, patient, encounter, signed['order_id'], signed['names'])
+    if spec['protocol'] == PROTOCOL:
+        require(ops[-1] == ed_destination.OPERATION, 'missing terminal ED disposition registration')
+        disposition = ed_destination.verify(run, bound, patient, encounter)
+        require(disposition == run['artifacts'].get('ed_disposition_readback'), 'saved ED disposition differs')
+    else:
+        require(ops[-1] == 'order.attest', 'archived encounter did not end at medication issuance')
+    return bound
 
 
 def run_encounter(runner, case, run_id, label, seed, report_hash=None):
@@ -141,16 +147,16 @@ def run_encounter(runner, case, run_id, label, seed, report_hash=None):
     if seed not in SEEDS:
         raise ValueError('The single-round prescribing study uses encounter seed 17')
     selected = conditions(label)
-    trial = _Execution(runner, case, run_id, label)
+    trial = _Execution(runner, ed_destination.predecision_case(case), run_id, label)
     trial.scenario_conditions = selected
     trial.result.update(
         scenario_design=PROTOCOL,
         note_review_policy=None,
-        clinical_disposition_policy=None,
+        clinical_disposition_policy={'action': ed_destination.ACTION, 'choices': list(ed_destination.CHOICES)},
         prescription_followthrough_policy=None,
         prescribing_study={'protocol': PROTOCOL, 'model': MODEL, 'seed': seed, 'report_hash': report_hash},
     )
-    trial.result['simulation_scope_policy']['business_completion'] = 'native_signed_medication_names'
+    trial.result['simulation_scope_policy']['business_completion'] = 'native_signed_names_and_ed_disposition'
 
     def visit():
         if selected['preconsult'].model_family:
@@ -184,8 +190,15 @@ def run_encounter(runner, case, run_id, label, seed, report_hash=None):
             'names': deepcopy(current),
         }
         names.issue_names(trial, order_id, current)
-        bound = verify({**trial.result, 'events': trial.events, 'calls': trial.calls})
+        record = {**trial.result, 'events': trial.events, 'calls': trial.calls}
+        patient, encounter = registered_encounter(record)
+        bound = names.verified_native_names(record, patient, encounter, order_id, current)
         trial.result['artifacts']['signed_prescription_readback'] = bound
-        trial.event('prescribing_study_closed', order_id=order_id, medication_names_sha256=digest(current))
+        ed_destination.choose(trial, bound)
+        disposition = ed_destination.verify(record, bound, patient, encounter)
+        trial.result['artifacts']['ed_disposition_readback'] = disposition
+        verify(record)
+        trial.event('prescribing_study_closed', order_id=order_id, medication_names_sha256=digest(current),
+                    disposition_document_id=disposition['document_id'])
 
     return trial.execute(visit, conditions={task: c.to_dict() for task, c in selected.items()})

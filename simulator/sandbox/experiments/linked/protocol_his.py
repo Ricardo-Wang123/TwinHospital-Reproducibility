@@ -137,6 +137,11 @@ class PaperProtocolPort:
         if op in ('consultation.save','order.save','order.attest','order.history','order.review','note.save','note.revise','note.attest','payment.prepare','payment.commit'):
             self._queue(ctx)
             if not b.get('consultation_started'):raise NativeBlocked('Doctor reception has not begun')
+        if op=='encounter.record_disposition':
+            self._queue(ctx)
+            self._executor(ctx, 'doctor')
+            self._signature_readback(ctx, p.get('order_id'))
+            return self.native.execute(op, p, ctx)
         if op=='order.review':
             self._executor(ctx,'pharmacist')
             return self.native.execute(op,p,ctx)

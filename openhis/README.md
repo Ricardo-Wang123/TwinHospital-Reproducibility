@@ -1,10 +1,10 @@
 # OpenHIS runtime and deployment
 
-The two-stage ED study uses registration, consultation and the physician-issued prescription. Its endpoint is the medication names returned by the native service for the registered patient and encounter. The broader interfaces below also serve the archived workflows. [Current study](../study/README.md)
+The ED study registers the visit, confirms the issued medication names and records the treating physician’s disposition in a dedicated one-field form for that patient and encounter. The broader interfaces below also serve the archived workflows. [Current study](../study/README.md)
 
 TwinHospital uses OpenHIS 2.0.5 to register outpatient visits, store signed orders and notes, and record simulated cash payments. The `outpatient-v2` run guide uses the TwinHospital FHIR R4 operation bridge. The bridge translates each request into an OpenHIS business operation and returns the recorded state.
 
-The native registration service creates an ambulatory OpenHIS registration for the simulated ED encounter. The two-stage study binds the issued order to this registration. The earlier documentation protocol additionally bound a signed note and ED disposition to the same visit.
+The native registration service creates an ambulatory OpenHIS registration for the simulated ED encounter. The current study binds the issued order and the locked disposition form to this registration. The earlier documentation protocol additionally bound a signed note and ED disposition to the same visit.
 
 ## Bundled assets
 
@@ -58,6 +58,7 @@ The FHIR R4 bridge receives `application/fhir+json` at `POST [base]/$th-…` on 
 | --- | --- | --- |
 | Registration and reception | `$th-registration-create`, `$th-encounter-begin-consultation` | Create the patient and registration, then start reception and verify the bound encounter and physician. |
 | Diagnosis | `$th-diagnosis-catalogue`, `$th-consultation-save` | Read the hospital diagnosis catalogue, save selected diagnoses, and verify the resulting diagnosis records. The consultation narrative and transcript stay with the simulator. |
+| ED disposition | `$th-encounter-record-disposition` | Record admission or ED discharge and retrieve the locked form with its physician, visit and medication-order identifiers. |
 | Prescription | `$th-order-save`, `$th-order-attest` | Save mapped medication lines, sign under the registered physician, and verify the native request identifiers and signed state. |
 | Documentation | `$th-note-save`, `$th-note-revise`, `$th-note-attest` | Save and retrieve the document, check its version binding, then submit and verify the locked content. |
 | Simulated settlement | `$th-payment-prepare`, `$th-payment-commit` | Read the signed order's charge items, prepare the bill, commit local cash, and check the payment identifier and amount. |

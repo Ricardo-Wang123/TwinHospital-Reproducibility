@@ -428,6 +428,11 @@ def response_format(messages):
     if (action == 'review_ed_chart_page' and observation.get('source_quote_required')
             and (observation.get('schema_correction') or observation.get('required_evidence_section'))):
         return chart_receipt_format(observation)
+    if action == 'choose_ed_destination':
+        choice = closed_object({'action': {'enum': ['ed_disposition']}, 'code': {'enum': ['admit', 'discharge']}})
+        if observation.get('choice_required'):
+            return choice
+        return {'oneOf': [choice, history_query_format({**observation, 'ips_on_demand': True})]}
     if action == 'decide_ed_disposition':
         return closed_object({'action': {'enum': ['ed_disposition']},
                               'code': {'enum': list(emergency.DISPOSITIONS)},

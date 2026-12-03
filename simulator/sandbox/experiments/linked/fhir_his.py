@@ -27,6 +27,7 @@ OPERATIONS = {
     'history.fhir_import': {'record': 'Bundle', 'chart_context': 'Attachment'},
     'registration.create': {'patient_key': 'Identifier', 'demographics': 'Attachment'},
     'encounter.begin_consultation': {},
+    'encounter.record_disposition': {'order_id': 'Identifier', 'code': 'code'},
     'diagnosis.catalogue': {'codes': 'Attachment'},
     'consultation.save': {'artifact_id': 'Identifier', 'content': 'Attachment', 'transcript': 'Attachment'},
     'order.save': {'order_id': 'Identifier', 'items': 'Attachment', 'parent_order_id': 'Identifier',
@@ -283,7 +284,7 @@ class _FhirPort:
         try:
             return self._send(operation, message)
         except NativeTransportError as exc:
-            if not context.get('idempotency_key') or operation not in {'order.save', 'order.attest', 'order.review', 'order.history'}:
+            if not context.get('idempotency_key') or operation not in {'order.save', 'order.attest', 'order.review', 'order.history', 'encounter.record_disposition'}:
                 raise
             receipt = self._send(operation, message)
             return {**receipt, 'transport_recovery': str(exc)}

@@ -62,7 +62,7 @@ ALLOWED={
  '/doctorStationEncounterManage/startOutpatientReception','/doctorStationEncounterManage/pageOutpatientInfoForDoctorStation',
  '/doctorStationAdvice/initDoctorStationAdvice','/doctorStationAdvice/pageDoctorStationAdviceCatalog','/doctorStationAdvice/listDoctorStationAdvice','/doctorStationAdvice/getEncounterAdviceDefaultContract','/doctorStationAdvice/saveDoctorStationAdviceDraftBatch','/doctorStationAdvice/signDoctorStationAdviceBatch','/doctorStationAdvice/withdrawDoctorStationAdviceBatch',
  '/doctorStationDiagnosis/getConditionDefinitionMetadata','/doctorStationDiagnosis/saveDoctorDiagnosis','/doctorStationDiagnosis/getEncounterDiagnosis',
- '/documentType/getList','/document/create','/document/save','/document/getContent','/document/submit','/document/changeLockState',
+ '/documentType/getList','/document/getList','/document/create','/document/save','/document/getContent','/document/submit','/document/changeLockState',
  '/outpatientCharge/loadPendingChargeItems','/outpatientCharge/preSettleOutpatientCharges','/outpatientCharge/confirmOutpatientChargeSettlement','/outpatientCharge/printChargeReceipt',
 }
 class OpenHISClient:
@@ -168,13 +168,13 @@ class NativeOpenHISPort:
                         result=copy.deepcopy(old['result']);result['status']='replayed';return result
                     order=self._binding(ctx).get('orders',{}).get(payload.get('order_id'),{}) if op in {'order.attest', 'order.review'} else {}
                     resumable = {'order.attest': 'prepared', 'order.review': 'signed'}
-                    observe_note = op == old.get('operation') and op in {'note.attest', 'note.revise'}
+                    observe_note = op == old.get('operation') and op in {'note.attest', 'note.revise', 'encounter.record_disposition'}
                     observe_registration = op == old.get('operation') == 'registration.create'
                     if not (observe_note or observe_registration) and (
                             not order.get('course') or order.get('status') != resumable.get(op)):
                         raise NativeBlocked('Previous request is unresolved; reconcile native state before retry')
                 role=ctx.get('role','')
-                if op in ('order.save','order.attest','order.history','note.attest','consultation.save','encounter.begin_consultation') and role not in ('doctor','physician','attending_physician'):
+                if op in ('order.save','order.attest','order.history','note.attest','consultation.save','encounter.begin_consultation','encounter.record_disposition') and role not in ('doctor','physician','attending_physician'):
                     raise NativeBlocked('Only physician role may write or attest clinical outputs')
                 if op == 'order.review' and role != 'pharmacist':
                     raise NativeBlocked('Only the pharmacy role may write a pharmacy review')
@@ -229,6 +229,9 @@ class NativeOpenHISPort:
             if rb.get('statusEnum')!='IN_PROGRESS' or str(rb.get('doctorId'))!=principal:raise NativeError('Native reception transition/operator not observed')
             b['consultation_started']=True
             return self._result({'status':'in_progress','encounter_id':b['encounter_id'],'doctor_id':principal},rb)
+        if op=='encounter.record_disposition':
+            from .ed_destination import record_native
+            return record_native(self,p,b,pair)
         if op=='diagnosis.catalogue':return self._diagnosis_catalogue(pair,p)
         if op=='consultation.save':return self._save_consultation(p,ctx,b,pair)
         if op in ('history.import','handoff.save'):
@@ -606,7 +609,9 @@ class NativeOpenHISPort:
         else:
             if recover_revision:
                 raise NativeBlocked('No known document for the interrupted revision')
-            types=c.post('/documentType/getList',{'enabled':True});eligible=[x for x in types if x.get('categoryCode')=='OUTPATIENT']
+            from .ed_destination import FORM_TYPE
+            types=c.post('/documentType/getList',{'enabled':True})
+            eligible=[x for x in types if x.get('categoryCode')=='OUTPATIENT' and x.get('code') != FORM_TYPE]
             selected=next((x for x in eligible if x.get('code')==self.document_type),eligible[0] if eligible else None)
             if not selected:raise NativeBlocked('No outpatient document type')
             made=c.post('/document/create',{**pair,'documentTypeCode':selected['code']});note={'logical_id':logical,'native_id':str(made['id']),'version':0,'status':'draft'};b['note']=note
