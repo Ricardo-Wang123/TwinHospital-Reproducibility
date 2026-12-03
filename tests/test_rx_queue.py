@@ -117,3 +117,38 @@ def test_changed_inflight_request_blocked_before_dispatch(tmp_path):
     with pytest.raises(ValueError,match='before external dispatch'):
         guard.invoke('role',{'action':'changed'},lambda:pytest.fail('dispatched divergent request'))
     assert guard.invoke('role',{'action':'original'},lambda:'valid')=='valid'
+
+
+def test_format_retry_preserves_preceding_role_and_counts_observed_model_time(tmp_path):
+    from handoff.rx_batch_worker import CheckedContinuation
+    identity={'run_id':'stable'};_atomic(tmp_path/'identity.json',identity)
+    c=EncounterContinuation(tmp_path/'continuation.json',identity); first={'action':'initial'};last={'action':'review'}
+    recorded=[]
+    class Model:
+        def session(self,*args):
+            return self
+        def respond(self,obs):
+            recorded.append(obs)
+            return 'reply'
+    actor=c.factory(Model()).session('scope','doctor')
+    actor.respond(first);actor.respond(last)
+    c.data['events']=[{'event':'role_call','elapsed_seconds':0},{'event':'role_call','elapsed_seconds':0},
+                      {'event':'role_response_schema_invalid','correction_scheduled':False,'elapsed_seconds':0}]
+    c.data['entries'][-1]['elapsed_seconds']=7.25
+    c.save();_atomic(tmp_path/'result.json',{'status':'failed','events':[],'error_type':'TechnicalWorkflowFailure',
+                                              'technical_failure_code':'model_output_contract_invalid'})
+    recovery.prepare_resume(tmp_path);recovery.prepare_resume(tmp_path)
+    assert len(json.loads(c.path.read_bytes())['entries'])==1
+    same=CheckedContinuation(c.path,identity);worker=same.factory(Model()).session('scope','doctor')
+    worker.respond(first);worker.respond(last)
+    assert len(recorded)==3 and recorded[-1]['action']=='review'
+    assert set(recorded[-1])-set(last)=={'technical_retry_feedback'}
+    assert len(list((tmp_path/'queue-recovery').glob('feedback-*.json')))==1
+    recovery.verify_resume(tmp_path,require_complete=True)
+    run={'run_id':'stable','calls':[{'request_id':'observed'}], 'continuation':{'interruptions':[
+        {'number':1,'request_id':'observed','reason_code':'timeout','operation':{
+            'role':'doctor','elapsed_start_seconds':2,'elapsed_end_seconds':6}},
+        {'number':2,'request_id':'interrupted','reason_code':'timeout','operation':{
+            'role':'doctor','elapsed_start_seconds':10,'elapsed_end_seconds':13}},
+        {'number':3,'reason_code':'registration_readback_pending','operation':{'role':'registrar'}}]}}
+    assert recovery.additional_role_seconds(tmp_path,run)==10.25

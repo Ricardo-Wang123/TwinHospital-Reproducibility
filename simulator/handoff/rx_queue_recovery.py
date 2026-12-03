@@ -1,6 +1,6 @@
 """Reconcile an interrupted inference call without replaying committed OpenHIS writes."""
 
-from pathlib import Path
+from math import isfinite
 
 from .rx_study import digest, read
 from sandbox.experiments.linked.run_batch import _atomic
@@ -94,9 +94,9 @@ def prepare_resume(unit):
             return
         # A prior retry can stop again before the rejected response has been regenerated.
         # If the saved failure is stale, keep the already prepared checkpoint intact.
+        if archive.is_dir() and any(read(r)['entry_position'] == len(entries) for r in archive.glob('*/receipt.json')):
+            return
         if not entries or entries[-1]['kind'] != 'role':
-            if archive.is_dir() and any(read(r)['entry_position'] == len(entries) for r in archive.glob('*/receipt.json')):
-                return
             raise ValueError('No uncommitted role response can be retried at this boundary')
         position, kind, expected = len(entries)-1, 'role', entries[-1]['request_hash']
     staged.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -119,7 +119,44 @@ def prepare_resume(unit):
         entries.pop()
     receipt = {'run_id':checkpoint['identity']['run_id'], 'reason':reason, 'kind':kind,
                'entry_position':position, 'request_hash':expected, 'original_sha256':before,
+               'original_segment':checkpoint['segments'],
                'resume_sha256':digest(checkpoint)}
     _atomic(staged / 'resume.json', checkpoint)
     _atomic(staged / 'receipt.json', receipt)
     _atomic(path, checkpoint)
+
+
+def additional_role_seconds(unit, run):
+    """Count observed role calls discarded at a technical retry exactly once."""
+    known = {('request', c['request_id']) for c in run['calls'] if c.get('request_id')}
+    durations = []
+
+    def add(key, seconds):
+        if key in known:
+            return
+        if type(seconds) not in (float, int) or not isfinite(seconds) or seconds < 0:
+            raise ValueError('Invalid duration on a recorded role attempt')
+        known.add(key)
+        durations.append(seconds)
+
+    for receipt in (unit / 'queue-recovery').glob('*/receipt.json'):
+        row = read(receipt)
+        if row['reason'] not in REJECTED:
+            continue
+        checkpoint = read(receipt.parent / 'original.json')
+        pos = row['entry_position']
+        entry = checkpoint['entries'][pos]
+        if (checkpoint['identity']['run_id'] != run['run_id'] or entry['kind'] != 'role'
+                or entry['request_hash'] != row['request_hash'] or pos != len(checkpoint['entries'])-1):
+            raise ValueError('Unbound rejected role response in timing evidence')
+        rid = entry.get('metadata', {}).get('last_request_id')
+        key = ('request',rid) if rid else ('entry',pos,entry['execution_segment'],entry['started_at'])
+        add(key, entry['elapsed_seconds'])
+    for issue in run.get('continuation', {}).get('interruptions', []):
+        op = issue.get('operation', {})
+        if issue.get('reason_code') == 'registration_readback_pending' or not op.get('role'):
+            continue
+        rid = issue.get('request_id')
+        key = ('request',rid) if rid else ('interruption',issue['number'])
+        add(key, op['elapsed_end_seconds']-op['elapsed_start_seconds'])
+    return sum(durations)

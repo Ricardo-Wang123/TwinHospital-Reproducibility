@@ -126,6 +126,24 @@ def workflow_measures(run, checkpoint_events=()):
     return metrics
 
 
+def recorded_workflow_measures(unit, run, identity):
+    from .rx_queue_recovery import additional_role_seconds
+
+    measures = workflow_measures(run)
+    if run['prescribing_study']['protocol'] == trial.PROTOCOL and any(
+            measures[k] is None for k in ('registration_to_disposition_seconds', 'registration_to_issue_seconds',
+                                          'registration_to_consultation_seconds', 'issue_to_disposition_seconds')):
+        file = unit / 'continuation.json'
+        if file.is_file():
+            from .rx_study import read
+            journal = read(file)
+            if journal.get('identity') == identity:
+                measures = workflow_measures(run, journal.get('events', ()))
+    if measures['model_call_seconds'] is not None:
+        measures['model_call_seconds'] += additional_role_seconds(unit, run)
+    return measures
+
+
 def workflow_summary(rows):
     if not rows:
         return {}
@@ -325,15 +343,7 @@ def score(root, spec, reference_path, output, *, reference_kind=None, secondary_
         key = (cid, workflow)
         private.setdefault(key, {})[seed] = signed
         if not archived_repeats:
-            measures = workflow_measures(run)
-            if has_destination and any(measures[k] is None for k in (
-                    'registration_to_disposition_seconds', 'registration_to_issue_seconds', 'issue_to_disposition_seconds')):
-                checkpoint = path.parent / 'continuation.json'
-                if checkpoint.is_file():
-                    journal = read(checkpoint)
-                    if journal.get('identity') == identity:
-                        measures = workflow_measures(run, journal.get('events', ()))
-            workflow_records[workflow][cid] = measures
+            workflow_records[workflow][cid] = recorded_workflow_measures(path.parent, run, identity)
         states['verified'] += 1
     cells = {}
     per_patient = []

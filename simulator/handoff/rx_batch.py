@@ -219,6 +219,11 @@ class Study:
                     identity['run_id'], case, workflow, seed):
                 raise Hold('Signed record belongs to a different assignment')
             rx_study.trial.verify(result)
+            from .rx_scores import recorded_workflow_measures
+            metrics = recorded_workflow_measures(folder, result, identity)
+            exempt = {'report_read_seconds','physician_turns_after_report'} if workflow[1]=='1' else set()
+            if {name for name, value in metrics.items() if value is None} != exempt:
+                raise Hold('A required manuscript measure is missing or incorrectly applicable')
         verify_resume(folder, require_complete=True)
         return True
 
