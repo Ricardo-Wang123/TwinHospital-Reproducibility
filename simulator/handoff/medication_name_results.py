@@ -16,6 +16,8 @@ from .ed_metrics import (compare_ed_disposition, compare_initial_ed_diagnosis, d
                          initial_ed_diagnosis_summary, medication_name_process_measures,
                          medication_name_process_summary, note_comparisons, paper_work_measures, paper_work_summary)
 from .emergency_results import PRIMARY_SCOPE, primary_regimen, product_ingredients, recorded_runs
+from .physician_sheet import read_answers
+from .prescription_reference import PrescriptionReference, SCORING_RULE, catalogue_keys
 
 DISEASE_GROUPS = ('type2_diabetes', 'heart_failure', 'copd', 'pneumonia', 'uti')
 
@@ -36,26 +38,33 @@ def reference_names(reference):
     return names
 
 
+def prescription_reference(reference, catalogue):
+    if 'medication_expression' in reference:
+        if 'medication_names' in reference:
+            raise ValueError('Provide only one physician medication reference')
+        return PrescriptionReference.from_expression(reference['medication_expression'], catalogue)
+    return PrescriptionReference.fixed(reference_names(reference))
+
+
 def compare_names(signed, reference, directory):
     observed = exact_names(signed)
     if not observed or len(observed) != len(signed) or not observed <= directory:
         raise ValueError('The approved list contains an invalid catalogue name or duplicate.')
-    expected = reference_names(reference)
-    unavailable = expected - directory
-    if unavailable and 'medication_names' in reference:
+    catalogue = catalogue_keys(frozenset(directory))
+    rule = prescription_reference(reference, catalogue)
+    unavailable = rule.names - catalogue
+    if unavailable and ('medication_names' in reference or 'medication_expression' in reference):
         raise ValueError(f'Clinician reference includes names outside the catalogue: {sorted(unavailable)!r}')
-    missing = sorted((expected & directory) - observed)
-    additional = sorted(observed - expected)
-    category = {
-        (False, False): 'exact',
-        (True, False): 'omission_only',
-        (False, True): 'additional_only',
-        (True, True): 'omission_and_additional',
-    }[bool(missing), bool(additional)]
-    return {'matched': sorted(expected & observed), 'missing_selectable': missing,
-            'additional': additional, 'unavailable_reference_names': sorted(unavailable),
+    comparison = rule.compare(signed)
+    missing = sorted(set(comparison['missing']) - unavailable)
+    category = {'addition_only': 'additional_only', 'omission_and_addition': 'omission_and_additional'}.get(
+        comparison['category'], comparison['category'])
+    return {'matched': comparison['matched'], 'missing_selectable': missing,
+            'additional': comparison['extra'], 'unavailable_reference_names': sorted(unavailable),
+            'reference_groups': comparison['reference_groups'],
+            'compared_reference_names': comparison['compared_reference_names'],
             'discrepancy_category': None if unavailable else category,
-            'exact_match': None if unavailable else expected == observed}
+            'exact_match': None if unavailable else category == 'exact'}
 
 
 def name_discrepancy_summary(comparisons):
@@ -143,13 +152,17 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
     ingredients_by_name = {product['name']: product_ingredients(product) for product in directory.products.values()}
     available_ingredients = set().union(*ingredients_by_name.values())
     reference_bytes = Path(reference_path).read_bytes() if reference_path else None
-    gold = json.loads(reference_bytes) if reference_bytes is not None else None
+    gold = (read_answers(reference_path, content=reference_bytes, expected_catalogues=[directory.descriptor['sha256']])
+            if reference_bytes is not None else None)
     if gold is not None:
         if not set(frozen) <= gold.keys():
             raise ValueError('The reference does not cover all frozen cases.')
         for cid in frozen:
-            if 'medication_names' in gold[cid] and reference_names(gold[cid]) - directory.orderable_names:
-                raise ValueError(f'{cid}: clinician reference names must appear verbatim in the frozen catalogue.')
+            label = gold[cid]
+            if 'medication_names' in label or 'medication_expression' in label:
+                keys = catalogue_keys(directory.orderable_names)
+                if prescription_reference(label, keys).names - keys:
+                    raise ValueError(f'{cid}: clinician reference contains a name outside the frozen catalogue.')
     summary = json.loads((batch / 'batch_summary.json').read_bytes())
     for case in summary['cases']:
         for profile_label, attempt in case.get('attempts', {}).items():
@@ -180,11 +193,11 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
             note_consistency = note_comparisons(run, closure=proof)
             process_measures = medication_name_process_measures(run, proof)
             work_and_time, operations = paper_work_measures(run, proof)
-            if reference is not None:
+            if reference is not None and reference != {'status': 'insufficient_evidence'}:
                 comparison = compare_names(proof['medication_names'], reference, directory.orderable_names)
                 ingredient_comparison = (compare_primary_ingredients(
                     proof['medication_names'], reference, ingredients_by_name, available_ingredients)
-                    if 'medication_names' not in reference and reference.get('scope') == PRIMARY_SCOPE else None)
+                    if 'medication_evidence' in reference and reference.get('scope') == PRIMARY_SCOPE else None)
             else:
                 comparison = None
                 ingredient_comparison = None
@@ -239,7 +252,7 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
     halt_counts, incidents = workflow_halt_summary(batch, spec, expected, summary)
     report = {'planned': len(rows), 'assignment_statuses': statuses,
               'medication_name_list_and_note_completed': statuses.get('completed', 0),
-              'reference_sha256': frozen_reference, 'catalogue': directory.descriptor,
+              'reference_sha256': frozen_reference, 'catalogue': directory.descriptor, 'scoring_rule': SCORING_RULE,
               'initial_ed_diagnosis': initial_ed_diagnosis_summary(rows),
               'initial_ed_diagnosis_by_preconsultation': {
                   workflow: initial_ed_diagnosis_summary(subset)
@@ -287,6 +300,9 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
                ('matched', 'missing_selectable', 'additional', 'unavailable_reference_ingredients')},
         }
     directory_path = output / (f'medication_names_{frozen_reference}' if frozen_reference else 'medication_names_workflow')
+    previous_summary = directory_path / 'summary.json'
+    if previous_summary.exists() and json.loads(previous_summary.read_bytes()).get('scoring_rule') != SCORING_RULE:
+        raise ValueError('Use a separate output directory for the new medication scoring rule')
     directory_path.mkdir(mode=0o700, parents=True, exist_ok=True)
     for file, payload in (('summary.json', report), ('assignments.private.json', rows),
                           ('halts.private.json', incidents)):

@@ -65,6 +65,10 @@ def read_answers(path, *, content=None, expected_catalogues=()):
                 answers[cid] = {'medication_names': []}
             elif value_text == '资料不足':
                 answers[cid] = {'status': 'insufficient_evidence'}
+            elif re.search(r'\b(?:and|or)\b', value_text, re.I):
+                # Resolve compound product names against the case's frozen catalogue
+                # during evaluation, before interpreting conjunctions or alternatives.
+                answers[cid] = {'medication_expression': value_text}
             else:
                 names = [n.strip() for n in re.split(r'[\r\n、]+', value_text) if n.strip()]
                 if not names:

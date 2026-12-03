@@ -10,8 +10,9 @@ from sandbox.experiments.linked import prescribing_trial as trial
 from sandbox.experiments.linked.formulary_search import directory_for_case
 from sandbox.experiments.linked.contracts import digest
 from sandbox.experiments.linked.run_batch import _atomic, file_sha256
-from .medication_name_results import reference_names
+from .medication_name_results import prescription_reference, reference_names
 from .physician_sheet import read_answers
+from .prescription_reference import PrescriptionReference, SCORING_RULE, catalogue_keys, name_key
 
 CATEGORIES = ('exact', 'omission_only', 'addition_only', 'omission_and_addition')
 METRICS = (
@@ -27,28 +28,15 @@ METRICS = (
 
 
 def compare(observed, expected):
-    signed = set(observed)
-    if not signed or len(signed) != len(observed):
-        raise ValueError('Distinct, nonempty signed catalogue names are required')
-    missing, extra = expected - signed, signed - expected
-    if missing:
-        category = 'omission_and_addition' if extra else 'omission_only'
-    else:
-        category = 'addition_only' if extra else 'exact'
-    return {
-        'recall': len(signed & expected) / len(expected) if expected else None,
-        'precision': len(signed & expected) / len(signed),
-        'category': category,
-        'missing': sorted(missing),
-        'extra': sorted(extra),
-    }
+    rule = expected if isinstance(expected, PrescriptionReference) else PrescriptionReference.fixed(expected)
+    return rule.compare(observed)
 
 
 def patient_scores(prescriptions, expected):
     if len(prescriptions) != 3:
         raise ValueError('Each condition requires the three prespecified repeats')
     per_run = [compare(p, expected) for p in prescriptions]
-    sets = [set(p) for p in prescriptions]
+    sets = [{name_key(n) for n in p} for p in prescriptions]
     distances = [len(a ^ b) / len(a | b) for a, b in combinations(sets, 2)]
     values = {k: defined_mean(row[k] for row in per_run) for k in ('recall', 'precision')}
     values.update({k: sum(row['category'] == k for row in per_run) / 3 for k in CATEGORIES})
@@ -104,14 +92,18 @@ def clinician_reference(root, spec, reference_path, *, seal=False, content=None)
         label = refs[case['case_id']]
         if label == {'status': 'insufficient_evidence'}:
             continue
-        if not isinstance(label, dict) or set(label) != {'medication_names'}:
+        if not isinstance(label, dict) or set(label) not in ({'medication_names'}, {'medication_expression'}):
             raise ValueError('The primary reference requires independent physician catalogue names')
-        names = reference_names(label)
-        if len(names) != len(label['medication_names']):
-            raise ValueError('Duplicate catalogue names in the clinician set')
+        if 'medication_names' in label and len(reference_names(label)) != len(label['medication_names']):
+            raise ValueError(f'{case["case_id"]}: duplicate catalogue name in the clinician set')
         directory = directory_for_case({'formulary_directory': case['formulary']}, case['path'])
-        if not names <= directory.orderable_names:
-            raise ValueError('Clinician reference contains a name outside the shared catalogue')
+        keys = catalogue_keys(directory.orderable_names)
+        try:
+            rule = prescription_reference(label, keys)
+            if rule.names - keys:
+                raise ValueError('Clinician reference contains a name outside the shared catalogue')
+        except ValueError as error:
+            raise ValueError(f'{case["case_id"]}: {error}') from error
     receipt = {'reference_sha256': sha256(content).hexdigest(), 'cases': len(case_ids),
                'case_inputs': {case['case_id']: case['sha256'] for case in spec['cases']}}
     lock = root / 'evaluation' / 'clinician_reference.json'
@@ -147,8 +139,9 @@ def score(root, spec, reference_path, output, *, reference_kind=None, secondary_
         previous_kind = previous.get('reference_kind')
         if previous_kind == 'frozen_historical':
             previous_kind = 'historical_mimic'
-        if previous.get('reference_sha256') != reference_digest or previous_kind != reference_kind:
-            raise ValueError('Use a separate output directory for each reference')
+        if (previous.get('reference_sha256') != reference_digest or previous_kind != reference_kind
+                or previous.get('scoring_rule') != SCORING_RULE):
+            raise ValueError('Use a separate output directory for each reference and scoring rule')
     refs = read_answers(reference_path, content=content)
     private = {}
     states = Counter()
@@ -162,15 +155,16 @@ def score(root, spec, reference_path, output, *, reference_kind=None, secondary_
         ref = refs.get(cid)
         if not isinstance(ref, dict):
             raise ValueError(f'Missing scoring reference for {cid}')
+        directory = directory_for_case({'formulary_directory': case['formulary']}, case['path'])
+        keys = catalogue_keys(directory.orderable_names)
         if reference_kind == 'clinician_primary' and ref == {'status': 'insufficient_evidence'}:
             expected = None
         else:
-            expected = reference_names(ref)
-        if not expected and reference_kind != 'clinician_primary':
+            expected = prescription_reference(ref, keys)
+        if (expected is None or not expected.groups) and reference_kind != 'clinician_primary':
             raise ValueError(f'Empty scoring reference for {cid}')
-        directory = directory_for_case({'formulary_directory': case['formulary']}, case['path'])
-        absent = expected - directory.orderable_names if expected is not None else set()
-        if 'medication_names' in ref and absent:
+        absent = expected.names - keys if expected is not None else set()
+        if ('medication_names' in ref or 'medication_expression' in ref) and absent:
             raise ValueError('Clinician reference contains a name outside the shared catalogue')
         coverage[cid] = {'expected': expected, 'unavailable': absent, 'catalogue': directory.orderable_names}
     signed_receipts = {}
@@ -239,14 +233,17 @@ def score(root, spec, reference_path, output, *, reference_kind=None, secondary_
         'model': trial.MODEL,
         'reference_sha256': reference_digest,
         'reference_kind': reference_kind,
+        'scoring_rule': SCORING_RULE,
         'patients': len(enrollment),
         'planned': planned,
         'verified': states['verified'],
         'status': 'complete' if complete else 'incomplete',
         'statuses': dict(states),
         'reference_fully_selectable_cases': sum(x['expected'] is not None and not x['unavailable'] for x in coverage.values()),
-        'reference_cases_with_drugs': sum(bool(x['expected']) for x in coverage.values()),
-        'reference_cases_without_drugs': sum(x['expected'] == set() for x in coverage.values()),
+        'reference_cases_with_drugs': sum(x['expected'] is not None and bool(x['expected'].groups) for x in coverage.values()),
+        'reference_cases_without_drugs': sum(x['expected'] is not None and not x['expected'].groups for x in coverage.values()),
+        'reference_cases_with_alternatives': sum(x['expected'] is not None and any(
+            len(group) > 1 for group in x['expected'].groups) for x in coverage.values()),
         'reference_cases_insufficient_evidence': sum(x['expected'] is None for x in coverage.values()),
         'signed_readback_sha256': digest([(*k, v) for k, v in sorted(signed_receipts.items())]),
         'cells': {},

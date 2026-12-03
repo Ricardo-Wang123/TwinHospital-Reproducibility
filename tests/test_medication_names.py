@@ -78,10 +78,10 @@ def test_exact_name_membership_and_reference_replacement():
     assert not response_errors(request, {**answer, 'medication_names': ['ExampleMed', 'EXAMPLEMED']})
     mimic = {'medication_evidence': {'fixture': {'ed_orders': [{'drug': ['examplemed']}]}}}
     old = compare_names(['ExampleMed'], mimic, directory.orderable_names)
-    assert old['unavailable_reference_names'] == ['examplemed'] and old['missing_selectable'] == []
-    assert old['exact_match'] is None
+    assert old['unavailable_reference_names'] == [] and old['missing_selectable'] == []
+    assert old['exact_match'] is True
     assert compare_names(['ExampleMed'], {'medication_names': ['EXAMPLEMED']},
-                         directory.orderable_names)['exact_match'] is False
+                         directory.orderable_names)['exact_match'] is True
     assert compare_names(['ExampleMed'], {'medication_names': ['ExampleMed']},
                          directory.orderable_names)['exact_match'] is True
 
@@ -577,8 +577,8 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
     first = write_medication_name_report(batch, rows, original, tmp_path / 'results')
     second = write_medication_name_report(batch, rows, clinician, tmp_path / 'results')
     assert first['medication_name_list_and_note_completed'] == second['medication_name_list_and_note_completed'] == 27
-    assert first['exact_name_list_matches'] == 0 and second['exact_name_list_matches'] == 27
-    assert first['medication_name_discrepancies']['categories']['omission_and_additional'] == 27
+    assert first['exact_name_list_matches'] == second['exact_name_list_matches'] == 27
+    assert first['medication_name_discrepancies']['categories']['exact'] == 27
     assert second['medication_name_discrepancies']['additional_prescription_rate'] == 0.0
     assert len(first['medication_name_discrepancies_by_prescribing']) == 3
     assert first['initial_ed_diagnosis'] == {'status_counts': {'scored': 27}, 'scored': 27,

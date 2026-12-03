@@ -49,7 +49,8 @@ def assignment_ids(spec):
 def implementation_hash():
     base = Path(__file__).resolve()
     files = code_fingerprint()
-    for p in (base, base.with_name('rx_scores.py'), Path(trial.__file__)):
+    # Retrospective scoring is versioned in the output and does not generate encounters.
+    for p in (base, Path(trial.__file__)):
         files[p.name] = file_sha256(p)
     return digest(files)
 

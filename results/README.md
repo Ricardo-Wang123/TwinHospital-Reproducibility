@@ -1,6 +1,8 @@
 # Prescribing agreement and repeatability
 
-Each verified assignment contributes the distinct, exactly spelled medication names returned from the physician-signed OpenHIS order. Let **R** denote the independent physician's reference set for the principal ED condition and **S** the agent's issued selection. The historical analysis substitutes the documented MIMIC set for **R** and labels the output separately.
+Each verified assignment contributes the drug names read back from its physician-signed OpenHIS order. The evaluator converts the signed and reference names to lowercase and counts each distinct name once. OpenHIS receipts retain the original spelling and product ID. Let **S** be the resulting signed set.
+
+For the historical comparison, **R** is the set of recorded MIMIC names. A physician reference can allow multiple sets. Each `and` clause contributes one required drug, and adjacent alternatives joined by `or` form a single clause. For example, `a or b and c` permits exactly {a, c} and {b, c}. Signing both alternatives adds one drug. For partial agreement, **R** is the permitted set with the fewest missing plus extra names. Ties favor more matched names and then lexical order. The private report includes the original choice groups and the particular set used for each comparison. Repeat disagreement compares the actual signed sets across seeds, so two different permitted choices can both score as exact and still disagree across repeats.
 
 | Measure | Definition |
 | --- | --- |

@@ -61,7 +61,8 @@ def test_agreement_and_repeatability_are_independent():
     for signed, category in [
         (['a'], 'omission_only'),
         (['a', 'b', 'c'], 'addition_only'),
-        (['A', 'B'], 'omission_and_addition'),
+        (['A', 'B'], 'exact'),
+        (['A', 'x'], 'omission_and_addition'),
     ]:
         assert rx_scores.compare(signed, reference)['category'] == category
     stable = rx_scores.patient_scores([['c'], ['c'], ['c']], reference)
@@ -93,12 +94,44 @@ def test_explicit_no_drug_and_insufficient_evidence_survive_sheet_import(tmp_pat
         read_answers(file)
 
 
+def test_and_requires_each_group_and_or_accepts_one_drug():
+    from handoff.prescription_reference import PrescriptionReference
+    from handoff.medication_name_results import compare_names
+
+    catalogue = {'alpha', 'beta', 'gamma', 'delta', 'long and compound (sr)'}
+    for expression in ('alpha and beta or gamma', 'ALPHA、(BETA or GAMMA)',
+                       'beta OR gamma AND alpha', 'alpha\nbeta or gamma'):
+        rule = PrescriptionReference.from_expression(expression, catalogue)
+        assert rule.compare(['Alpha', 'Beta'])['category'] == 'exact'
+        assert rule.compare(['gamma', 'ALPHA'])['category'] == 'exact'
+        assert rule.compare(['alpha'])['recall'] == 0.5
+        assert rule.compare(['beta'])['missing'] == ['alpha']
+        assert rule.compare(['beta', 'delta'])['category'] == 'omission_and_addition'
+        both = rule.compare(['alpha', 'beta', 'gamma'])
+        assert both['category'] == 'addition_only' and both['precision'] == pytest.approx(2 / 3)
+        assert compare_names(['alpha', 'gamma'], {'medication_expression': expression}, catalogue)['exact_match']
+        repeated = rx_scores.patient_scores([['Alpha', 'Beta'], ['ALPHA', 'BETA'], ['alpha', 'gamma']], rule)
+        assert repeated['exact'] == 1 and repeated['repeat_disagreement'] == pytest.approx(4 / 9)
+    compound = PrescriptionReference.from_expression('long and compound (SR) and beta or gamma or delta', catalogue)
+    assert compound.compare(['LONG AND COMPOUND (SR)', 'delta'])['category'] == 'exact'
+    fixed = PrescriptionReference.fixed(['Alpha', 'ALPHA'])
+    assert fixed.compare(['alpha', 'ALPHA'])['precision'] == 1
+    for text in ('alpha or outside', 'alpha and', 'or alpha', 'alpha and (beta or gamma'):
+        with pytest.raises(ValueError):
+            PrescriptionReference.from_expression(text, catalogue)
+
+
 def test_all_nine_workflows_three_seeds_with_native_receipt_fixture(tmp_path):
-    directory = FormularyDirectory(catalogue())
+    source_directory = catalogue()
+    source_directory['official_names'].append('Alternate Fixture')
+    source_directory['products'].append({
+        **source_directory['products'][0], 'name': 'Alternate Fixture', 'drug_code': 'MIM-alternate',
+    })
+    directory = FormularyDirectory(source_directory)
     case = name_case(directory)
     case_path = tmp_path / 'inputs/cases/example.json'
     save(case_path, case)
-    save(case_path.parent.parent / 'formulary_directory.json', catalogue())
+    save(case_path.parent.parent / 'formulary_directory.json', source_directory)
     spec = {
         'cases': [
             {
@@ -173,21 +206,29 @@ def test_all_nine_workflows_three_seeds_with_native_receipt_fixture(tmp_path):
     assert len(report['cells']) == 9 and len(report['paired_differences']) == 18
     assert all(cell['full_reference']['exact'] == 1 for cell in report['cells'].values())
     # The evaluator reuses the same issued records under two independent references.
-    # Only the spelling in the physician's sheet changes; case is significant.
+    # A lowercased alternative set evaluates the same native receipts.
     from openpyxl import Workbook
     sheet_path = tmp_path / 'physician.xlsx'
     book = Workbook()
     book.active.title = '最终用药'
     book.active.append(['病例编号', '最终用药（填写）'])
-    book.active.append(['example', 'ExampleMed'])
+    book.active.append(['example', 'examplemed or alternate fixture'])
     book.save(sheet_path)
     spec['primary_reference'] = 'clinician'
     rx_scores.clinician_reference(tmp_path, spec, sheet_path, seal=True)
     rx_scores.score(tmp_path, spec, sheet_path, tmp_path / 'physician-scores')
     primary = rx_study.read(tmp_path / 'physician-scores/summary.json')
     assert primary['reference_kind'] == 'clinician_primary'
+    assert primary['reference_cases_with_alternatives'] == 1
     assert primary['signed_readback_sha256'] == report['signed_readback_sha256']
-    assert all(cell['full_reference']['omission_and_addition'] == 1 for cell in primary['cells'].values())
+    assert all(cell['full_reference']['exact'] == 1 for cell in primary['cells'].values())
+    book.active['B2'] = 'examplemed and alternate fixture'
+    separate_reference = tmp_path / 'both.xlsx'
+    book.save(separate_reference)
+    rx_scores.score(tmp_path, spec, separate_reference, tmp_path / 'both-required', secondary_reference=True)
+    both = rx_study.read(tmp_path / 'both-required/summary.json')
+    assert both['signed_readback_sha256'] == primary['signed_readback_sha256']
+    assert all(cell['full_reference']['omission_only'] == 1 for cell in both['cells'].values())
     with pytest.raises(ValueError, match='separate output'):
         rx_scores.score(tmp_path, spec, sheet_path, output)
     book.active['B2'] = 'unknown spelling'
