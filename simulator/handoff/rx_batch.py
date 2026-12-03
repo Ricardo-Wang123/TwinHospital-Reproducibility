@@ -82,7 +82,10 @@ class Queue:
                     row['status'] = 'ready'
                     self.event('reconcile_interrupted_dispatch', row['unit'])
                 if repaired and row['status'] == 'needs_repair':
-                    row.update(status='ready', retries=0, due=0)
+                    self.event('requeued_after_repair', row['unit'], previous_retries=row['retries'],
+                               order=self.state['next_order'])
+                    row.update(status='ready', retries=0, due=0, order=self.state['next_order'])
+                    self.state['next_order'] += 1
         else:
             items = {self.key(u): dict(unit=u, status='ready', order=i, due=0, retries=0, launches=0)
                      for i, u in enumerate(self.units)}

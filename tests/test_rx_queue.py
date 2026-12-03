@@ -172,3 +172,20 @@ def test_dry_requeue_checks_local_lookup_marker_and_rejects_external_effect(tmp_
     if allowed:
         recovery.prepare_resume(tmp_path)
         assert not json.loads(p.read_bytes())['entries']
+
+
+
+def test_recovery_recognises_corrected_lookup_without_reversing_other_calls(tmp_path):
+    identity={'run_id':'fixed'};_atomic(tmp_path/'identity.json',identity)
+    p=tmp_path/'continuation.json';c=EncounterContinuation(p,identity)
+    c.invoke('role',{'action':'lookup'},lambda:'duplicate')
+    call={'role':'doctor','phase':'select','call_sequence':4,'elapsed_seconds':0}
+    c.data['events']=[{'event':'role_call',**call},{'event':'role_response_structure_normalized',**call},
+                      {'event':'role_response_corrected',**call},
+                      {'event':'medication_name_search_repeated','role':'doctor','phase':'select'}]
+    c.save();_atomic(tmp_path/'result.json',{'status':'failed','events':[],'error_type':'TechnicalWorkflowFailure',
+                                              'technical_failure_code':'repeated_formulary_lookup'})
+    recovery.prepare_resume(tmp_path,check_only=True)
+    c.data['events'][2]['call_sequence']=3;c.save()
+    with pytest.raises(ValueError,match='subsequent effects'):
+        recovery.prepare_resume(tmp_path,check_only=True)

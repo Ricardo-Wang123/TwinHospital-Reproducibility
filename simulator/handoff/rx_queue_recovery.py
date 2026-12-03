@@ -59,6 +59,19 @@ def verify_resume(unit, *, require_complete):
             raise ValueError('A previously interrupted step has no matching completed request')
 
 
+def response_annotation(event, call, reason):
+    """Recognize annotations of this one model response, never a subsequent external action."""
+    for field in ('role', 'phase', 'call_sequence'):
+        if field in event and event[field] != call.get(field):
+            return False
+    name = event['event']
+    if name.startswith('role_response_'):
+        return True
+    if name == 'medication_name_search_repeated':
+        return reason == 'repeated_formulary_lookup'
+    return name == 'record_question_routed' and reason in {'repeated_history_lookup', 'repeated_clinical_inquiry'}
+
+
 def prepare_resume(unit, *, check_only=False):
     path = unit / 'continuation.json'
     if not path.is_file():
@@ -105,11 +118,8 @@ def prepare_resume(unit, *, check_only=False):
         entry = entries[-1]
         req_id = entry.get('metadata', {}).get('last_request_id')
         last_call = next((i for i in reversed(range(len(events))) if events[i]['event'] == 'role_call'), None)
-        allowed = INVALID_EVENTS | {'role_call', 'role_response_schema_valid', 'role_response_json_valid',
-                                    'role_response_boundary_valid'}
-        if reason == 'repeated_formulary_lookup':
-            allowed.add('medication_name_search_repeated')  # A local rejection marker with no external effect.
-        if (last_call is None or any(e['event'] not in allowed for e in events[last_call:]) or
+        if (last_call is None or
+                any(not response_annotation(e, events[last_call], reason) for e in events[last_call+1:]) or
                 (req_id and result and result.get('calls') and result['calls'][-1].get('request_id') != req_id)):
             raise ValueError('Rejected inference cannot be separated from subsequent effects')
     if check_only:
