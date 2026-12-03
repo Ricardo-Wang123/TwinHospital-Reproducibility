@@ -1,6 +1,6 @@
 # ED interview and prescribing workflows
 
-Every patient completes all nine conditions with three sampling seeds. A single fixed Gemma checkpoint serves the simulated patient, physician, prescribing assistant and pre-consultation assistant in separate sessions. The 100-patient cohort contains 20 patients in each of five principal-condition strata. Only a physician-signed, read-back set of catalogue names constitutes the issued prescription.
+Every patient completes each of the nine conditions once. A single fixed Gemma checkpoint serves the simulated patient, physician, prescribing assistant and pre-consultation assistant in separate sessions. The 100-patient cohort contains 20 patients in each of five principal-condition strata, giving 100 encounters per workflow and 900 overall. Only a physician-signed, read-back set of catalogue names constitutes the issued prescription.
 
 | Workflow | Observation and action sequence |
 | --- | --- |
@@ -11,6 +11,6 @@ Every patient completes all nine conditions with three sampling seeds. A single 
 | B2 | The assistant proposes names first. The physician considers the proposal and signs the final selection. |
 | B3 | The physician proposes names first. The assistant sees this proposal and gives feedback. The physician then signs a final selection. |
 
-Case contents, the source-release policy, formulary, checkpoint and generation settings are fixed. The assisted report is prepared once per patient under a separate seed and shared across all A2/A3 encounters. The three study seeds are 17, 43 and 89. Each trial has separate role contexts, a fresh registration and one terminal issued order. A resumed trial retains its original identity.
+Case contents, the source-release policy, formulary, checkpoint and generation settings are fixed. All encounters use seed 17. Each patient's assisted report is prepared once at seed 101 and shared across A2/A3 conditions. Report preparation is outside the encounter count. Each encounter has separate role contexts, a fresh registration and one terminal issued order. A resumed encounter retains its original assignment.
 
-Compare A conditions at a fixed B and B conditions at a fixed A. Equal-weight patient estimates keep the three repeats from counting as three independent patients. The reviewing physician sees the same eligible case evidence and shared medication catalogue. The historical medication set and the agent's prescriptions are withheld during physician review. The agent receives neither reference. [Scoring](../results/README.md) · [Implementation](../simulator/sandbox/experiments/linked/prescribing_trial.py)
+Compare A conditions at a fixed B and B conditions at a fixed A. Each patient contributes one signed set per workflow, and comparisons are paired within patients. The reviewing physician sees the same eligible case evidence and shared medication catalogue. The historical medication set and the agent's prescriptions are withheld during physician review. The agent receives neither reference. [Scoring](../results/README.md) · [Implementation](../simulator/sandbox/experiments/linked/prescribing_trial.py)

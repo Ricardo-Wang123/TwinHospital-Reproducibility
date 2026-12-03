@@ -39,9 +39,17 @@ def freeze(path, value):
             _atomic(path, value)
 
 
+def validate_schedule(spec):
+    seeds = trial.PROTOCOL_SEEDS.get(spec.get('protocol'))
+    if (seeds is None or tuple(spec.get('seeds', ())) != seeds
+            or tuple(spec.get('conditions', ())) != trial.CONDITIONS or spec.get('report_seed') != trial.INTAKE_SEED):
+        raise ValueError('The seeds or workflows differ from the frozen prescribing protocol')
+
+
 def assignment_ids(spec):
+    validate_schedule(spec)
     for case in spec['cases']:
-        for workflow in trial.CONDITIONS:
+        for workflow in spec['conditions']:
             for seed in spec['seeds']:
                 yield case, workflow, seed
 
@@ -241,8 +249,14 @@ def work_one(args, spec, row, workflow, seed, profile):
             raise ValueError('This assignment changed since its original dispatch')
         rid = identity['run_id']
         saved = unit / 'result.json'
-        if saved.exists() and read(saved)['status'] == 'completed':
-            trial.verify(read(saved))
+        previous = read(saved) if saved.exists() else None
+        if previous is not None and previous['status'] == 'completed':
+            issued = previous['prescribing_study']
+            if (issued['protocol'] != spec['protocol'] or issued['seed'] != seed
+                    or previous['run_id'] != rid or previous['case_id'] != row['case_id']
+                    or previous['config_id'] != workflow):
+                raise ValueError('Stored encounter differs from the selected assignment')
+            trial.verify(previous)
             return 'completed'
         check_data_policy(case['data_kind'], profile.get('data_policy', {}), profile['endpoint'], formal=True)
         ledger = BudgetLedger(study / 'budget.sqlite')
@@ -335,8 +349,7 @@ def main(argv=None):
         print(json.dumps(plan(args.study, args.pack, pilot=args.pilot)))
         return
     spec = read(args.study / 'plan.json')
-    if spec['protocol'] != trial.PROTOCOL:
-        raise ValueError('Unexpected study protocol')
+    validate_schedule(spec)
     if args.command == 'freeze-clinician':
         from .rx_scores import clinician_reference
         receipt = clinician_reference(args.study, spec, args.reference, seal=True)
@@ -361,6 +374,8 @@ def main(argv=None):
             )
         )
         return
+    if spec['protocol'] != trial.PROTOCOL:
+        raise ValueError('This archived study can be scored; create a single-round plan for new encounters')
     if spec['implementation'] != implementation_hash():
         raise ValueError('Implementation changed after freezing this study')
     rows = [r for r in spec['cases'] if not args.case or r['case_id'] == args.case]
@@ -372,7 +387,7 @@ def main(argv=None):
         else [
             (row, w, s)
             for row in rows
-            for w in trial.CONDITIONS
+            for w in spec['conditions']
             if args.condition in (None, w)
             for s in spec['seeds']
             if args.seed in (None, s)

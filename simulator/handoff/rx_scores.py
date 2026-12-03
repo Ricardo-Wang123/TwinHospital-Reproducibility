@@ -15,16 +15,6 @@ from .physician_sheet import read_answers
 from .prescription_reference import PrescriptionReference, SCORING_RULE, catalogue_keys, name_key
 
 CATEGORIES = ('exact', 'omission_only', 'addition_only', 'omission_and_addition')
-METRICS = (
-    'recall',
-    'precision',
-    'exact',
-    'omission_only',
-    'addition_only',
-    'omission_and_addition',
-    'repeat_disagreement',
-    'all_three_identical',
-)
 
 
 def compare(observed, expected):
@@ -33,13 +23,15 @@ def compare(observed, expected):
 
 
 def patient_scores(prescriptions, expected):
-    if len(prescriptions) != 3:
-        raise ValueError('Each condition requires the three prespecified repeats')
+    if len(prescriptions) not in (1, 3):
+        raise ValueError('Score a single signed prescription or all three archived repeats')
     per_run = [compare(p, expected) for p in prescriptions]
+    values = {k: defined_mean(row[k] for row in per_run) for k in ('recall', 'precision')}
+    values.update({k: sum(row['category'] == k for row in per_run) / len(per_run) for k in CATEGORIES})
+    if len(per_run) == 1:
+        return values
     sets = [{name_key(n) for n in p} for p in prescriptions]
     distances = [len(a ^ b) / len(a | b) for a, b in combinations(sets, 2)]
-    values = {k: defined_mean(row[k] for row in per_run) for k in ('recall', 'precision')}
-    values.update({k: sum(row['category'] == k for row in per_run) / 3 for k in CATEGORIES})
     values.update(repeat_disagreement=mean(distances), all_three_identical=int(sets[0] == sets[1] == sets[2]))
     return values
 
@@ -50,14 +42,14 @@ def defined_mean(values):
 
 
 def average(cells):
-    return {k: defined_mean(c[k] for c in cells) for k in METRICS} if cells else None
+    return {k: defined_mean(c[k] for c in cells) for k in cells[0]} if cells else None
 
 
 def paired_difference(rows, *, draws=2000):
-    """Resample patients within disease strata, retaining their paired conditions and seeds."""
+    """Resample patients within disease strata, retaining their paired conditions."""
     if not rows:
         return None
-    observed = {k: defined_mean(row[1][k] for row in rows) for k in ('recall', 'exact', 'repeat_disagreement')}
+    observed = {k: defined_mean(row[1][k] for row in rows) for k in rows[0][1]}
     strata = defaultdict(list)
     for group, values in rows:
         strata[group].append(values)
@@ -115,8 +107,10 @@ def clinician_reference(root, spec, reference_path, *, seal=False, content=None)
 
 
 def score(root, spec, reference_path, output, *, reference_kind=None, secondary_reference=False):
-    from .rx_study import assignment_ids, read, require_report
+    from .rx_study import assignment_ids, read, require_report, validate_schedule
 
+    validate_schedule(spec)
+    archived_repeats = spec['protocol'] == trial.LEGACY_PROTOCOL
     content = reference_path.read_bytes()
     reference_digest = sha256(content).hexdigest()
     if reference_kind is None:
@@ -140,8 +134,8 @@ def score(root, spec, reference_path, output, *, reference_kind=None, secondary_
         if previous_kind == 'frozen_historical':
             previous_kind = 'historical_mimic'
         if (previous.get('reference_sha256') != reference_digest or previous_kind != reference_kind
-                or previous.get('scoring_rule') != SCORING_RULE):
-            raise ValueError('Use a separate output directory for each reference and scoring rule')
+                or previous.get('scoring_rule') != SCORING_RULE or previous.get('protocol') != spec['protocol']):
+            raise ValueError('Use a separate output directory for each reference, scoring rule and study protocol')
     refs = read_answers(reference_path, content=content)
     private = {}
     states = Counter()
@@ -186,6 +180,7 @@ def score(root, spec, reference_path, output, *, reference_kind=None, secondary_
             run['case_id'] != cid
             or run['run_id'] != identity['run_id']
             or run['config_id'] != workflow
+            or info['protocol'] != spec['protocol']
             or info['model'] != trial.MODEL
             or info['seed'] != seed
             or not run['native_complete']
@@ -229,7 +224,9 @@ def score(root, spec, reference_path, output, *, reference_kind=None, secondary_
     planned = sum(states.values())
     complete = states['verified'] == planned
     aggregate = {
-        'protocol': trial.PROTOCOL,
+        'protocol': spec['protocol'],
+        'encounter_seeds': list(spec['seeds']),
+        'assignments_per_patient': len(spec['conditions']) * len(spec['seeds']),
         'model': trial.MODEL,
         'reference_sha256': reference_digest,
         'reference_kind': reference_kind,
@@ -253,12 +250,15 @@ def score(root, spec, reference_path, output, *, reference_kind=None, secondary_
         matched = [(cid, cells[cid, workflow]) for cid in enrollment if (cid, workflow) in cells]
         selectable = [value for cid, value in matched if not coverage[cid]['unavailable']]
         aggregate['cells'][workflow] = {
-            'complete_triplets': len(matched),
+            'scored_patients': len(matched),
             'full_reference': average([value for cid, value in matched]),
             'selectable_cases': len(selectable),
             'selectable_reference_sensitivity': average(selectable),
         }
+        if archived_repeats:
+            aggregate['cells'][workflow]['complete_triplets'] = len(matched)
     if complete:
+        contrast_metrics = ('recall', 'exact', 'repeat_disagreement') if archived_repeats else ('recall', 'exact')
         contrasts = {}
         for b in (1, 2, 3):
             for left, right in ((2, 1), (3, 1), (2, 3)):
@@ -272,7 +272,7 @@ def score(root, spec, reference_path, output, *, reference_kind=None, secondary_
                     group,
                     {
                         k: (cells[cid, left][k] - cells[cid, right][k]) if cells[cid, left][k] is not None else None
-                        for k in ('recall', 'exact', 'repeat_disagreement')
+                        for k in contrast_metrics
                     },
                 )
                 for cid, group in enrollment.items() if (cid, left) in cells and (cid, right) in cells

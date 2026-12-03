@@ -39,6 +39,7 @@ class FixtureRoles:
 
 def test_single_checkpoint_profile_and_seed(tmp_path):
     template = Path(__file__).resolve().parents[1] / 'simulator/config/provider.ollama.example.json'
+    assert trial.SEEDS == (17,) and trial.INTAKE_SEED == 101
     for seed in trial.SEEDS:
         profile = rx_study.load_profile(template, seed)
         assert profile['role_model'] == trial.MODEL
@@ -121,7 +122,24 @@ def test_and_requires_each_group_and_or_accepts_one_drug():
             PrescriptionReference.from_expression(text, catalogue)
 
 
-def test_all_nine_workflows_three_seeds_with_native_receipt_fixture(tmp_path):
+def test_single_round_schedule_and_archived_score_only(tmp_path):
+    spec = {'protocol': trial.PROTOCOL, 'conditions': list(trial.CONDITIONS), 'seeds': [17],
+            'report_seed': trial.INTAKE_SEED, 'cases': [{'case_id': str(i)} for i in range(100)]}
+    assignments = [(c['case_id'], w, seed) for c, w, seed in rx_study.assignment_ids(spec)]
+    assert len(set(assignments)) == len(assignments) == 900
+    assert {seed for _, _, seed in assignments} == {17}
+    legacy = {**spec, 'protocol': trial.LEGACY_PROTOCOL, 'seeds': [17, 43, 89]}
+    assert len(list(rx_study.assignment_ids(legacy))) == 2700
+    with pytest.raises(ValueError, match='seeds or workflows'):
+        list(rx_study.assignment_ids({**spec, 'seeds': legacy['seeds']}))
+    save(tmp_path / 'plan.json', legacy)
+    with pytest.raises(ValueError, match='archived'):
+        rx_study.main(['intake', '--study', str(tmp_path), '--profile', 'never-opened'])
+    with pytest.raises(ValueError, match='seed 17'):
+        trial.run_encounter(None, {}, 'unused', 'A1-B1', 43)
+
+
+def test_all_nine_workflows_one_round_with_native_receipt_fixture(tmp_path):
     source_directory = catalogue()
     source_directory['official_names'].append('Alternate Fixture')
     source_directory['products'].append({
@@ -133,6 +151,9 @@ def test_all_nine_workflows_three_seeds_with_native_receipt_fixture(tmp_path):
     save(case_path, case)
     save(case_path.parent.parent / 'formulary_directory.json', source_directory)
     spec = {
+        'protocol': trial.PROTOCOL,
+        'conditions': list(trial.CONDITIONS),
+        'report_seed': trial.INTAKE_SEED,
         'cases': [
             {
                 'case_id': 'example',
@@ -198,12 +219,17 @@ def test_all_nine_workflows_three_seeds_with_native_receipt_fixture(tmp_path):
     assert counts == {
         'status': 'complete',
         'patients': 1,
-        'planned': 27,
-        'verified': 27,
+        'planned': 9,
+        'verified': 9,
         'reference_fully_selectable_cases': 1,
     }
     report = rx_study.read(output / 'summary.json')
     assert len(report['cells']) == 9 and len(report['paired_differences']) == 18
+    assert report['encounter_seeds'] == [17] and report['assignments_per_patient'] == 9
+    for cell in report['cells'].values():
+        assert cell['scored_patients'] == 1 and 'complete_triplets' not in cell
+        assert set(cell['full_reference']) == {'recall', 'precision', *rx_scores.CATEGORIES}
+    assert all(set(contrast['effects']) == {'recall', 'exact'} for contrast in report['paired_differences'].values())
     assert all(cell['full_reference']['exact'] == 1 for cell in report['cells'].values())
     # The evaluator reuses the same issued records under two independent references.
     # A lowercased alternative set evaluates the same native receipts.
@@ -242,7 +268,7 @@ def test_all_nine_workflows_three_seeds_with_native_receipt_fixture(tmp_path):
         trial.verify(damaged)
     (unit / 'result.json').unlink()
     result = rx_scores.score(tmp_path, spec, restricted_reference, output)
-    assert result['verified'] == 26 and result['status'] == 'incomplete'
+    assert result['verified'] == 8 and result['status'] == 'incomplete'
     assert rx_study.read(output / 'summary.json')['paired_differences'] == {}
 
 

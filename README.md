@@ -4,7 +4,7 @@ TwinHospital links a simulated emergency department interview to a physician-sig
 
 ## Study design
 
-There are 100 patients, 20 each with type 2 diabetes, heart failure, chronic obstructive pulmonary disease, pneumonia or urinary tract infection as the principal ED diagnosis. Three interview workflows cross three prescribing workflows. Three seeded repeats give 27 encounters per patient and 2,700 planned assignments. Each encounter ends at native readback of the signed prescription.
+There are 100 patients, 20 each with type 2 diabetes, heart failure, chronic obstructive pulmonary disease, pneumonia or urinary tract infection as the principal ED diagnosis. Three interview workflows cross three prescribing workflows. Each patient completes each of the nine workflows once, giving 900 planned encounters at a fixed sampling seed. Each encounter ends at native readback of the signed prescription.
 
 Physicians independently select medications for the assigned principal condition from the same catalogue available to the agent. The primary comparison uses the finalized physician reference. The historical comparison uses recorded MIMIC orders. Both score the original signed OpenHIS prescriptions after converting names to lowercase. In a physician answer, every group joined by `and` is required. One drug from each `or` group satisfies that group. The shared catalogue covers all 169 recorded patient–drug-name pairs in the 100-case cohort.
 

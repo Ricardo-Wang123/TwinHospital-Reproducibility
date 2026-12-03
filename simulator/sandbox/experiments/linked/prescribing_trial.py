@@ -7,9 +7,11 @@ from .contracts import TaskCondition, digest
 from .emergency import registered_encounter, require
 from .scenario_design import WORKFLOWS
 
-PROTOCOL = 'twinhospital.ed.gemma-prescribing/1'
+PROTOCOL = 'twinhospital.ed.gemma-prescribing/2'
+LEGACY_PROTOCOL = 'twinhospital.ed.gemma-prescribing/1'
 MODEL = 'gemma4:26b-a4b-it-qat'
-SEEDS = (17, 43, 89)
+SEEDS = (17,)
+PROTOCOL_SEEDS = {PROTOCOL: SEEDS, LEGACY_PROTOCOL: (17, 43, 89)}
 INTAKE_SEED = 101
 CONDITIONS = tuple(f'A{a}-B{b}' for a in range(1, 4) for b in range(1, 4))
 
@@ -49,8 +51,10 @@ def verify(run):
     """Reconstruct the signed choice and condition ordering from role calls and native receipts."""
     spec = run['prescribing_study']
     label = run['config_id']
-    require(spec['protocol'] == PROTOCOL and label in CONDITIONS, 'unexpected prescribing protocol')
-    require(spec['model'] == MODEL and spec['seed'] in SEEDS, 'unexpected checkpoint or seed')
+    require(spec['protocol'] in PROTOCOL_SEEDS and run.get('scenario_design') == spec['protocol']
+            and label in CONDITIONS, 'unexpected prescribing protocol')
+    require(spec['model'] == MODEL and spec['seed'] in PROTOCOL_SEEDS[spec['protocol']],
+            'unexpected checkpoint or seed')
     require(run['conditions'] == {k: c.to_dict() for k, c in conditions(label).items()}, 'condition mismatch')
     patient, encounter = registered_encounter(run)
     calls = [c for c in run['calls'] if c['status'] == 'completed']
@@ -134,6 +138,8 @@ def verify(run):
 def run_encounter(runner, case, run_id, label, seed, report_hash=None):
     from .clinical import _Execution
 
+    if seed not in SEEDS:
+        raise ValueError('The single-round prescribing study uses encounter seed 17')
     selected = conditions(label)
     trial = _Execution(runner, case, run_id, label)
     trial.scenario_conditions = selected

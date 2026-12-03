@@ -20,7 +20,7 @@ python -m handoff.rx_study score --study "$RX_STUDY" --comparison mimic \
   --reference "$ED_COHORT/reference.private.json" --output "$RX_STUDY/scores-mimic"
 ```
 
-Use the diagnosis mapping loaded into the study instance through `--diagnosis-mapping` if it differs from the packaged mapping. Initialize OpenHIS with the native products matching the cohort's `catalog.json` and `products.sql`. The plan and score commands need no inference service. The intake command prepares one report per patient at seed 101. The run command accepts `--case`, `--condition` (for example `A3-B2`) and `--seed` (17, 43 or 89) to select an assignment. Repeating a completed assignment verifies its stored issuance. A continuation uses the original encounter identity.
+Use the diagnosis mapping loaded into the study instance through `--diagnosis-mapping` if it differs from the packaged mapping. Initialize OpenHIS with the native products matching the cohort's `catalog.json` and `products.sql`. The plan and score commands need no inference service. The intake command prepares one report per patient at seed 101. The run command dispatches one encounter at seed 17 per patient and workflow. Use `--case` or `--condition` (for example `A3-B2`) to narrow dispatch. Repeating a completed assignment verifies its stored issuance. A continuation uses the original encounter identity.
 
 After independent physician review, set `CLINICIAN_SHEET` to the completed private workbook. The returned workbook uses the sheet `最终用药` and columns `病例编号` and `最终用药（填写）`. Use `and`, a line break or `、` between required groups and `or` between alternatives within one group. For example, `a and b or c` requires a plus either b or c. The evaluator recognizes whole catalogue names, including compound names containing the word “and”, before splitting medication groups. Separate lines can disambiguate distinct products. The JSON equivalent accepts an array under `medication_names` for a fixed set or a string under `medication_expression` for choices. Scoring ignores capitalization. A blank answer remains pending. The explicit entries `无需用药` and `资料不足` record no medication and insufficient evidence, respectively.
 
@@ -39,4 +39,4 @@ cd ..
 PYTHONPATH=simulator python3.12 -m pytest -q tests/test_prescribing_study.py
 ```
 
-The fixture takes one fictional patient through nine workflows at three seeds and supplies simulated native receipts. The retained three-stage protocols in `handoff.run` support their previous artifacts. The formal two-stage study uses `handoff.rx_study`.
+The fixture takes one fictional patient through nine workflows once and supplies simulated native receipts. Archived three-seed prescribing plans support retrospective scoring. The retained three-stage protocols in `handoff.run` support their previous artifacts. The formal two-stage study uses `handoff.rx_study`.
