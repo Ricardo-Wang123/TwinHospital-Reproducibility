@@ -874,7 +874,7 @@ def signed_medications(run, patient, encounter):
             **({'signed_order_states': states} if history else {})}
 
 
-def signed_note(run, patient, encounter):
+def signed_note(run, patient, encounter, *, approved_order=None):
     artifacts = run['artifacts']
     note = artifacts['attested_note']
     lock = receipt(run, 'note.attest')
@@ -904,7 +904,13 @@ def signed_note(run, patient, encounter):
                 'locked ED note differs from the approved medication-name list')
         from .medication_rationale import PROTOCOL, note_rationales_match
         if artifacts.get('medication_name_review_protocol') == PROTOCOL:
-            require(note_rationales_match(body, artifacts['approved_medication_rationales']),
+            note_order = artifacts.get('ed_note_approved_order')
+            if note_order is not None:
+                if approved_order is None:
+                    from .medication_names import verified_medication_names
+                    approved_order = verified_medication_names(run, patient, encounter)
+                require(note_order == approved_order, 'note uses a different OpenHIS order')
+            require(note_rationales_match(body, artifacts['approved_medication_rationales'], order=note_order),
                     'locked ED note differs from the approved per-medication rationales')
     if artifacts.get('ed_allergy_updates'):
         require(body.get('ed_allergy_history', {}).get('updates') == artifacts['ed_allergy_updates'],
@@ -920,8 +926,9 @@ def verified_closure(run):
     if run.get('medication_names_only'):
         from .medication_names import ENDPOINT as NAMES_ENDPOINT, verified_medication_names
 
+        order = verified_medication_names(run, patient, encounter)
         return {'endpoint': NAMES_ENDPOINT, 'patient_id': patient, 'encounter_id': encounter,
-                **verified_medication_names(run, patient, encounter), **signed_note(run, patient, encounter)}
+                **order, **signed_note(run, patient, encounter, approved_order=order)}
     return {'endpoint': ENDPOINT, 'patient_id': patient, 'encounter_id': encounter,
             **signed_medications(run, patient, encounter), **signed_note(run, patient, encounter)}
 

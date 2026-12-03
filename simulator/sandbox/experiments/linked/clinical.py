@@ -856,12 +856,10 @@ class _Execution:
                 'in that order. Use the encounter language in the body. Record unavailable evidence as undocumented.')
             if self.medication_names_only:
                 base['ed_note_template'] += (
-                    f' Include separate lines in the authored Plan. {emergency.NOTE_MEDICATION_LABEL}: '
-                    'list the exact signed catalogue names from approved_prescription separated by |. '
-                    f'{emergency.NOTE_DISPOSITION_LABEL}: use the recorded disposition code. '
-                    'Describe any proposed or historical medication separately from these signed orders. '
-                    'The signed medication rationale block is copied from the approved order when the '
-                    'note is saved. Leave this block to the application; keep your own Plan narrative.')
+                    f' Include {emergency.NOTE_DISPOSITION_LABEL}: followed by the recorded disposition code. '
+                    'Use Plan prose for monitoring and follow-up. Distinguish historical or proposed care '
+                    'from the approved prescription. The application inserts the final medication list '
+                    'and reasons from the approved OpenHIS order when the note is saved.')
             elif base.get('ed_note_final_state'):
                 base['ed_note_template'] += (
                     ' Include two separate lines in the authored Plan. '
@@ -4752,6 +4750,12 @@ class _Execution:
         brief = None
         addendum = None
         signed_rationales = self.result['artifacts'].get('approved_medication_rationales')
+        verified_order = None
+        if self.medication_names_only:
+            verified_order = medication_names.verified_medication_names(
+                {**self.result, 'calls': self.calls, 'events': self.events},
+                str(self.context['patient_id']), str(self.context['encounter_id']))
+            self.result['artifacts']['ed_note_approved_order'] = deepcopy(verified_order)
         rationale_source = ({'approved_medication_rationales': deepcopy(signed_rationales)}
                             if signed_rationales is not None else {})
         if condition.workflow == 'brief_to_note':
@@ -4856,7 +4860,8 @@ class _Execution:
             if self.medication_names_only:
                 new_content['approved_medication_names'] = deepcopy(self.result['artifacts']['approved_medication_names'])
                 if signed_rationales is not None:
-                    new_content.update(medication_rationale.carry_into_note(new_content, deepcopy(signed_rationales)))
+                    new_content.update(medication_rationale.carry_into_note(
+                        new_content, deepcopy(signed_rationales), order=verified_order))
             if self.emergency and 'ed_disposition' in self.result['artifacts']:
                 new_content['ed_disposition'] = deepcopy(self.result['artifacts']['ed_disposition'])
             nonlocal version

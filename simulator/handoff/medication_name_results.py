@@ -131,6 +131,8 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
         if rationales is not None:
             row['approved_medication_rationales'] = rationales
             row['verified_signatures_with_rationale'] = len(versions)
+        if run['artifacts'].get('ed_note_approved_order') is not None:
+            row['openhis_note_medication_plan_verified'] = True
         billing = receipt(run, 'order.save', 'order_id', proof['order_id'])['data'].get('billing_quantity')
         if billing is not None:
             row['billing_quantity'] = billing
@@ -141,7 +143,7 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
                               if row.get('primary_ingredient_comparison') is not None]
     note_checks = [row['note_consistency'] for row in rows if 'note_consistency' in row]
     note_counts = {
-        stage: {field: dict(Counter(check[stage][field] for check in note_checks if stage in check))
+        stage: {field: dict(Counter(check[stage][field] for check in note_checks if field in check.get(stage, {})))
                 for field in ('medication', 'disposition')}
         for stage in ('draft', 'signed')
     }
@@ -156,6 +158,8 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
               'medication_name_list_and_note_completed': statuses.get('completed', 0),
               'reference_sha256': frozen_reference, 'catalogue': directory.descriptor,
               'note_consistency': note_counts,
+              'verified_openhis_note_medication_plans': sum(
+                  row.get('openhis_note_medication_plan_verified', False) for row in rows),
               'process_measures': medication_name_process_summary(measured),
               'process_measures_by_condition': {
                   f'{task}/{condition}': medication_name_process_summary(subset)

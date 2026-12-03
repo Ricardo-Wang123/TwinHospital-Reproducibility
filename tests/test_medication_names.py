@@ -80,6 +80,29 @@ def test_copying_only_the_rationale_heading_does_not_invalidate_the_locked_plan(
     assert not note_rationales_match(altered, rationales)
 
 
+@pytest.mark.parametrize('authored', [
+    'Final ED orders: none | none\nED disposition: admit',
+    '**Final ED orders:** WrongMed | ED disposition: admit',
+    'Signed medication orders:\nEXAMPLEMED\nED disposition: admit',
+    '- 最终ED指令：WrongMed\nED disposition: admit',
+])
+def test_saved_final_order_field_is_generated_from_openhis(authored):
+    original = {'text': 'Plan: Preserve the documented home medication history.\n' + authored}
+    order = {'order_id': 'approved-order', 'medication_names': ['EXAMPLEMED'],
+             'native_request_ids': ['request-1']}
+    rationales = [{'name': 'EXAMPLEMED', 'reason': 'Documented reason', 'evidence_id': 'E1',
+                   'evidence': {'source': 'Patient report', 'source_locator': '2', 'excerpt': 'Fixture complaint'}}]
+    output = carry_into_note(original, rationales, order=order)
+    assert 'Preserve the documented home medication history.' in output['text']
+    assert 'ED disposition: admit' in output['text']
+    assert output['text'].count('Final ED orders: EXAMPLEMED') == 1
+    assert 'WrongMed' not in output['text'] and 'none | none' not in output['text']
+    assert output['approved_medication_order_id'] == order['order_id']
+    assert carry_into_note(output, rationales, order=order) == output
+    assert note_rationales_match(output, rationales, order=order)
+    assert not note_rationales_match(output, rationales, order={**order, 'order_id': 'another-order'})
+
+
 @pytest.mark.parametrize(('plan', 'expected'), [
     ('**Final ED orders:** EXAMPLEMED | **OtherMed**', 'match'),
     ('Final ED orders:**OtherMed** | EXAMPLEMED', 'match'),
@@ -500,18 +523,19 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
     assert first['medication_name_list_and_note_completed'] == second['medication_name_list_and_note_completed'] == 27
     assert first['exact_name_list_matches'] == 0 and second['exact_name_list_matches'] == 27
     assert first['note_consistency'] == second['note_consistency'] == {
-        stage: {'medication': {'match': 27}, 'disposition': {'match': 27}}
+        stage: {'medication': {}, 'disposition': {'match': 27}}
         for stage in ('draft', 'signed')
     }
-    assert first['process_measures']['authored_note_fields']['medication']['signed_matches'] == 27
+    assert first['verified_openhis_note_medication_plans'] == second['verified_openhis_note_medication_plans'] == 27
+    assert first['process_measures']['authored_note_fields']['medication']['paired_notes'] == 0
     assert first['process_measures']['returned_prescription_names_changed'] == 27
     assert first['signed_rationale_verification'] == {
         'encounters_with_verified_drug_links': 27, 'verified_drug_links': 27, 'verified_signatures': 54,
     }
     assignment_path = tmp_path / 'results' / f"medication_names_{first['reference_sha256']}" / 'assignments.private.json'
     assert all(row['note_consistency'] == {
-        'draft': {'medication': 'match', 'disposition': 'match'},
-        'signed': {'medication': 'match', 'disposition': 'match'},
+        'draft': {'disposition': 'match'},
+        'signed': {'disposition': 'match'},
     } for row in json.loads(assignment_path.read_bytes()))
 
     archived_profile = next(iter(profiles))

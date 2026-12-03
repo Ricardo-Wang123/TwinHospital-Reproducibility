@@ -18,6 +18,18 @@ _START_LINE = r'^[ \t]*' + re.escape(PLAN_START) + r'[ \t]*$'
 _END_LINE = r'^[ \t]*' + re.escape(PLAN_END) + r'[ \t]*$'
 PLAN_BLOCK = re.compile(_START_LINE + r'\n(?:(?!' + _START_LINE + r').)*?' + _END_LINE, re.M | re.S)
 PLAN_MARKERS = re.compile(r'(?:' + _START_LINE + '|' + _END_LINE + r')\n?', re.M)
+FINAL_ORDER_LABEL = 'Final ED orders'
+_PLAN_HEADING = re.compile(
+    r'^[ \t]*#*[ \t]*(?:\*\*)?(?:Plan|计划|诊疗计划)(?:\*\*)?'
+    r'(?:[ \t]*[:：](?:\*\*)?[ \t]*|[ \t]*$)', re.I)
+_AUTHORED_ORDER_FIELD = re.compile(
+    r'^[ \t]*(?:(?:[-*]+|\d+[.)])[ \t]+)?(?:\*\*)?'
+    r'(?:final\s+(?:ED\s+)?(?:orders?|prescription|medication\s+(?:plan|list))'
+    r'|ED\s+medications?|(?:signed|approved)\s+(?:ED\s+)?(?:medication\s+)?(?:orders?|prescription)'
+    r'|最终\s*(?:ED\s*)?(?:医嘱|订单|指令|处方|用药清单)|(?:已)?签署(?:药物)?(?:医嘱|订单|处方))'
+    r'(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*(.*)$', re.I)
+_INLINE_DISPOSITION = re.compile(r'[ \t]*\|[ \t]*(?=(?:\*\*)?(?:ED\s*)?(?:disposition|处置)[ \t]*[:：])',
+                                 re.I)
 
 
 def _excerpt(value):
@@ -88,8 +100,35 @@ def authored_note_text(text):
     return PLAN_MARKERS.sub('', PLAN_BLOCK.sub('', text)).rstrip()
 
 
-def _plan_block(rationales):
+def _remove_authored_order_field(text, names):
+    """Replace authored copies of the final-order field while retaining Plan narrative."""
+    plan = continuation = False
+    kept = []
+    known_entries = {name.casefold() for name in names} | {'none'}
+    for line in text.splitlines():
+        heading = _PLAN_HEADING.match(line)
+        plan = plan or heading is not None
+        if plan:
+            value = line[heading.end():] if heading else line
+            field = _AUTHORED_ORDER_FIELD.fullmatch(value)
+            entries = _INLINE_DISPOSITION.split(field[1] if field else value, maxsplit=1)
+            parts = {part.strip().casefold() for part in entries[0].strip().split('|') if part.strip()}
+            if field or (continuation and parts and parts <= known_entries):
+                if heading:
+                    kept.append(heading[0].rstrip())
+                if len(entries) > 1:
+                    kept.append(entries[1])
+                continuation = not entries[0].strip()
+                continue
+        continuation = False
+        kept.append(line)
+    return '\n'.join(kept).rstrip()
+
+
+def _plan_block(rationales, order=None):
     lines = [PLAN_START]
+    if order is not None:
+        lines.append(f"{FINAL_ORDER_LABEL}: {' | '.join(order['medication_names'])}")
     for row in rationales:
         evidence = row['evidence']
         reason = ' '.join(row['reason'].split())
@@ -99,13 +138,19 @@ def _plan_block(rationales):
     return '\n\n' + '\n'.join(lines)
 
 
-def note_rationales_match(content, rationales):
+def note_rationales_match(content, rationales, *, order=None):
     """Verify the protected section as stored, independently of the authored prose."""
     return (content.get('approved_medication_rationales') == rationales
-            and content['text'].endswith(_plan_block(rationales)))
+            and (order is None or content.get('approved_medication_order_id') == order['order_id'])
+            and content['text'].endswith(_plan_block(rationales, order)))
 
 
-def carry_into_note(content, rationales):
+def carry_into_note(content, rationales, *, order=None):
     """Write the same approved structured records and their rendering into the SOAP Plan."""
-    return {**content, 'approved_medication_rationales': rationales,
-            'text': authored_note_text(content['text']) + _plan_block(rationales)}
+    authored = authored_note_text(content['text'])
+    updated = {**content, 'approved_medication_rationales': rationales}
+    if order is not None:
+        authored = _remove_authored_order_field(authored, order['medication_names'])
+        updated.update(approved_medication_order_id=order['order_id'],
+                       approved_medication_names=order['medication_names'])
+    return {**updated, 'text': authored + _plan_block(rationales, order)}

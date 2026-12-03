@@ -476,7 +476,8 @@ def execution_checks(run, profile, models):
                 content['approved_medication_names'] = artifacts['approved_medication_names']
                 if 'approved_medication_rationales' in artifacts:
                     from .medication_rationale import carry_into_note
-                    content = carry_into_note(content, artifacts['approved_medication_rationales'])
+                    content = carry_into_note(content, artifacts['approved_medication_rationales'],
+                                              order=artifacts.get('ed_note_approved_order'))
             edits = content == signed_note.get('content')
         endpoint_sequence = (next((e['sequence'] for e in events if e['event'] == 'ed_encounter_closed'), -1)
                              if run.get('scenario_design') == EMERGENCY else operations.get('payment.commit', -1))

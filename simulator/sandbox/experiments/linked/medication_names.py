@@ -336,4 +336,5 @@ def verified_medication_names(run, patient, encounter):
                     and saved.get('unitCode') and issued_row.get('unitCode') == saved['unitCode']
                     and saved.get('quantity') == issued_row.get('quantity') == billing_quantity['value'],
                     'native billing quantity differs from the system default')
-    return {'order_id': previous, 'medication_names': names, 'native_request_ids': ids}
+    return {'order_id': previous, 'medication_names': [issued_by_id[identifier]['adviceDisplayName'] for identifier in ids],
+            'native_request_ids': ids}

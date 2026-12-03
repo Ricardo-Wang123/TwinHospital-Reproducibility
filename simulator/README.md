@@ -129,8 +129,9 @@ frozen catalogue. OpenHIS receives the product identifier and one catalogue unit
 simulated billing. The readback records this quantity as a system default and scoring excludes it.
 Each physician-signed name has a short selection rationale and a pointer to a supporting excerpt
 delivered before that signature. The pharmacist sees the rationales for the version under review.
-The SOAP Plan carries the approved names, reasons and source excerpts into the signed note.
-The simulator checks that the three records agree. Dose, route and frequency are left blank.
+The simulator inserts the final medication list into the SOAP Plan from the signed OpenHIS readback.
+It joins the selected names to the approved reasons and source excerpts for that same prescription
+version. The locked note is verified against the readback. Dose, route and frequency are left blank.
 Completion requires readback of the issued prescription and the locked note.
 One comparison batch can dispatch all 27 workflows for each patient. For 100 source patients that
 is 2,700 assignments. The scheduler continues a recoverable provider interruption in the same

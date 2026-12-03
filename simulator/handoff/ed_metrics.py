@@ -97,9 +97,14 @@ def note_comparisons(run, stages=None, *, closure=None):
     versions = artifacts.get('note_versions') or []
     first = (versions[0].get('content') or {}).get('text') if versions else None
     signed = artifacts['attested_note']['content']['text']
-    return {name: note_order_disposition_check(authored_note_text(text), orders, disposition,
-                                               exact_medication_names=names_only)
-            for name, text in [('draft', first), ('signed', signed)] if text}
+    checks = {name: note_order_disposition_check(authored_note_text(text), orders, disposition,
+                                                exact_medication_names=names_only)
+              for name, text in [('draft', first), ('signed', signed)] if text}
+    if names_only and artifacts.get('ed_note_approved_order') is not None:
+        # The medication list is verified at closure as an OpenHIS field.
+        for check in checks.values():
+            del check['medication']
+    return checks
 
 
 def medication_name_process_measures(run, closure):
@@ -136,8 +141,9 @@ def medication_name_process_summary(rows):
                 if m['returned_prescription_names_changed'] is not None]
     note_counts = {}
     for field in ('medication', 'disposition'):
-        paired = [(row['note_consistency']['draft'][field], row['note_consistency']['signed'][field])
-                  for row in rows if {'draft', 'signed'} <= row['note_consistency'].keys()]
+        paired = [(checks['draft'][field], checks['signed'][field])
+                  for row in rows if (checks := row['note_consistency'])
+                  and all(field in checks.get(stage, {}) for stage in ('draft', 'signed'))]
         note_counts[field] = {
             'paired_notes': len(paired),
             'draft_matches': sum(draft == 'match' for draft, _ in paired),
