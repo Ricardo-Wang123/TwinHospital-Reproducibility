@@ -59,7 +59,7 @@ def verify_resume(unit, *, require_complete):
             raise ValueError('A previously interrupted step has no matching completed request')
 
 
-def prepare_resume(unit):
+def prepare_resume(unit, *, check_only=False):
     path = unit / 'continuation.json'
     if not path.is_file():
         return
@@ -73,7 +73,8 @@ def prepare_resume(unit):
         after = read(staged / 'resume.json')
         if read(staged / 'receipt.json')['resume_sha256'] != digest(after):
             raise ValueError('Damaged recovery transaction')
-        _atomic(path, after)
+        if not check_only:
+            _atomic(path, after)
         verify_resume(unit, require_complete=False)
         return
     verify_resume(unit, require_complete=False)
@@ -99,6 +100,20 @@ def prepare_resume(unit):
         if not entries or entries[-1]['kind'] != 'role':
             raise ValueError('No uncommitted role response can be retried at this boundary')
         position, kind, expected = len(entries)-1, 'role', entries[-1]['request_hash']
+    if not marker:
+        # Drop exactly one rejected inference. All earlier responses and native effects stay in the journal.
+        entry = entries[-1]
+        req_id = entry.get('metadata', {}).get('last_request_id')
+        last_call = next((i for i in reversed(range(len(events))) if events[i]['event'] == 'role_call'), None)
+        allowed = INVALID_EVENTS | {'role_call', 'role_response_schema_valid', 'role_response_json_valid',
+                                    'role_response_boundary_valid'}
+        if reason == 'repeated_formulary_lookup':
+            allowed.add('medication_name_search_repeated')  # A local rejection marker with no external effect.
+        if (last_call is None or any(e['event'] not in allowed for e in events[last_call:]) or
+                (req_id and result and result.get('calls') and result['calls'][-1].get('request_id') != req_id)):
+            raise ValueError('Rejected inference cannot be separated from subsequent effects')
+    if check_only:
+        return
     staged.mkdir(mode=0o700, parents=True, exist_ok=True)
     _atomic(staged / 'original.json', checkpoint)
     if result:
@@ -106,15 +121,6 @@ def prepare_resume(unit):
     if marker:
         checkpoint.pop('inflight')
     else:
-        # Drop exactly one rejected inference. All earlier responses and native effects stay in the journal.
-        entry = entries[-1]
-        req_id = entry.get('metadata', {}).get('last_request_id')
-        last_call = next((i for i in reversed(range(len(events))) if events[i]['event'] == 'role_call'), None)
-        allowed = INVALID_EVENTS | {'role_call', 'role_response_schema_valid', 'role_response_json_valid',
-                                    'role_response_boundary_valid'}
-        if (last_call is None or any(e['event'] not in allowed for e in events[last_call:]) or
-                (req_id and result and result.get('calls') and result['calls'][-1].get('request_id') != req_id)):
-            raise ValueError('Rejected inference cannot be separated from subsequent effects')
         del events[last_call:]
         entries.pop()
     receipt = {'run_id':checkpoint['identity']['run_id'], 'reason':reason, 'kind':kind,

@@ -152,3 +152,23 @@ def test_format_retry_preserves_preceding_role_and_counts_observed_model_time(tm
             'role':'doctor','elapsed_start_seconds':10,'elapsed_end_seconds':13}},
         {'number':3,'reason_code':'registration_readback_pending','operation':{'role':'registrar'}}]}}
     assert recovery.additional_role_seconds(tmp_path,run)==10.25
+
+
+@pytest.mark.parametrize(('event','allowed'),[('medication_name_search_repeated',True),('business_operation',False)])
+def test_dry_requeue_checks_local_lookup_marker_and_rejects_external_effect(tmp_path,event,allowed):
+    identity={'run_id':'fixed'};_atomic(tmp_path/'identity.json',identity)
+    p=tmp_path/'continuation.json';c=EncounterContinuation(p,identity)
+    c.invoke('role',{'action':'search'},lambda:'duplicate')
+    c.data['events']=[{'event':'role_call','elapsed_seconds':0},{'event':event,'elapsed_seconds':0}]
+    c.save();before=p.read_bytes()
+    _atomic(tmp_path/'result.json',{'status':'failed','events':[],'error_type':'TechnicalWorkflowFailure',
+                                    'technical_failure_code':'repeated_formulary_lookup'})
+    if allowed:
+        recovery.prepare_resume(tmp_path,check_only=True)
+    else:
+        with pytest.raises(ValueError,match='subsequent effects'):
+            recovery.prepare_resume(tmp_path,check_only=True)
+    assert p.read_bytes()==before and not (tmp_path/'queue-recovery').exists()
+    if allowed:
+        recovery.prepare_resume(tmp_path)
+        assert not json.loads(p.read_bytes())['entries']

@@ -269,6 +269,7 @@ class Study:
         reason = classify_failure(folder) if revisions() != before else None
         if not reason:
             raise Hold(f'Worker exited {proc.returncode}; inspect its private dispatch.log')
+        prepare_resume(folder, check_only=True)
         return reason
 
 
