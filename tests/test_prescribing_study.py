@@ -9,7 +9,7 @@ from sandbox.experiments.linked import prescribing_trial as trial
 from sandbox.experiments.linked.clinical import LinkedEncounterRunner, _Execution
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.run_batch import file_sha256
-from test_medication_names import RecordedRole, RecordedHIS, catalogue, name_case
+from test_medication_names import DIAGNOSIS, RecordedRole, RecordedHIS, catalogue, name_case
 
 
 def save(path, value):
@@ -41,6 +41,59 @@ class FixtureRoles:
         actor = FixturePhysician(role, family)
         actor.model_name = trial.MODEL
         return actor
+
+
+@pytest.mark.parametrize('has_candidate', [False, True])
+def test_unconfirmed_working_code_preserves_assessment_and_finishes_visit(tmp_path, has_candidate):
+    primary = {**DIAGNOSIS, 'code': 'X00.99', 'display': 'Unmapped fixture condition',
+               'primary': True, 'certainty': 'working'}
+    secondary = {**DIAGNOSIS, 'primary': False, 'certainty': 'working'}
+
+    class Physician(FixturePhysician):
+        def respond(self, observation):
+            action = observation['action']
+            if action == 'resolve_diagnosis_coding':
+                assert bool(observation['coding_options']) == has_candidate
+                assert observation['clinical_diagnosis'] == primary
+                return {'action': 'coded_diagnoses', 'coding_option': None, 'reason': 'No matching code.'}
+            if action == 'assess':
+                assert 'prescribing_task' not in observation
+                assert 'ed_treatment_plan' not in observation
+                assert 'ed_prescribing_target' not in observation
+                return {**super().respond(observation), 'diagnoses': [secondary, primary]}
+            if action in {'sign_medication_names', trial.ed_destination.ACTION}:
+                assert observation['clinical_context']['consultation']['diagnoses'] == [secondary, primary]
+                assert 'not confirmed' in observation['clinical_context']['working_diagnosis_coding']
+            if action == 'sign_medication_names':
+                assert observation['ed_prescribing_target']['code'] != primary['code']
+                assert 'nonempty' in observation['ed_prescribing_task']
+            return super().respond(observation)
+
+    class Roles(FixtureRoles):
+        def session(self, scope, role, family):
+            actor = Physician(role, family)
+            actor.model_name = trial.MODEL
+            return actor
+
+    class Hospital(RecordedHIS):
+        def execute(self, operation, payload, context):
+            assert operation != 'consultation.save', 'A secondary diagnosis must not become the native primary'
+            result = super().execute(operation, payload, context)
+            if operation == 'diagnosis.catalogue' and payload.get('codes') and has_candidate:
+                result['data']['coding_candidates'] = [{'requested': primary, 'matches': [DIAGNOSIS]}]
+            return result
+
+    directory = FormularyDirectory(catalogue())
+    runner = LinkedEncounterRunner(Roles(), Hospital(), medication_directory=directory,
+                                   close_prescription_loop=True, medication_names_only=True, output_dir=tmp_path)
+    run = trial.run_encounter(runner, name_case(directory), 'unmapped-fixture', 'A1-B2', trial.SEEDS[0])
+    assert run['status'] == 'completed', run.get('failure_reason')
+    audit = run['artifacts']['consultation_persistence']
+    assert audit['clinical_decision_recorded'] and not audit['native_diagnosis_recorded']
+    assert audit['reason'] == 'primary_code_unconfirmed_by_physician'
+    assert run['artifacts']['diagnosis_coding_returns'][-1]['physician_response']['coding_option'] is None
+    assert trial.verify(run)['medication_names'] == ['EXAMPLEMED']
+    assert run['artifacts']['ed_disposition_readback']['code'] == 'discharge'
 
 
 def test_single_checkpoint_profile_and_seed(tmp_path):

@@ -565,6 +565,10 @@ class _Execution:
         return bool(self.scenario_conditions and self.runner.close_prescription_loop)
 
     @property
+    def selection_study(self):
+        return 'prescribing_study' in self.result
+
+    @property
     def prescribing_required(self):
         policy = self.runner.workflow_policy
         return (self.emergency and self.runner.close_prescription_loop and
@@ -810,8 +814,9 @@ class _Execution:
                     'history, reconciled home medicines and current findings. Distinguish active, historical '
                     'and unresolved problems. Describe an ordered investigation only at the specificity actually '
                     'recorded; a proposed body site or test does not establish what was already ordered.')
-                if observation['action'] in {'assess', 'consult', 'draft_prescription', 'advise_prescription',
-                                              'finalize_prescription', 'revise_prescription', 'reassess_ed_prescription'}:
+                if not self.selection_study and observation['action'] in {
+                        'assess', 'consult', 'draft_prescription', 'advise_prescription',
+                        'finalize_prescription', 'revise_prescription', 'reassess_ed_prescription'}:
                     if self.independent_order_actions:
                         base['prescribing_task'] = {'types': list(ACTION_TYPES), 'no_action': True,
                             'instruction': 'Independently select any applicable order actions or none at this checkpoint. '
@@ -912,7 +917,15 @@ class _Execution:
                 'evidence and leave undocumented details unknown. A concern about one product returns to '
                 'the treating physician to resolve. Completion requires independently chosen, reviewed and '
                 'signed medication and a signed ED note. The reference regimen is withheld.')
-            if self.independent_order_actions:
+            if self.selection_study:
+                base['ed_prescribing_task'] = (
+                    'First record your working assessment. At medication selection, the physician signs one '
+                    'nonempty set of catalogue names for the assigned ED condition. After issuance the '
+                    'physician records the ED disposition.')
+                base['ed_order_scope'] = (
+                    'Treat the condition named at medication selection. Use the rest of the history, '
+                    'available findings and allergies to inform the choice.')
+            elif self.independent_order_actions:
                 base['ed_order_indication_policy'] = INDICATION_POLICY
                 base['ed_order_scope'] = (
                     'Prescribe for the main problem you identify as responsible for this ED visit. Use other '
@@ -2298,6 +2311,11 @@ class _Execution:
         context = {"hospital_history": deepcopy(self.history), "handoff": deepcopy(self.handoff),
                 "current_encounter_measurements": deepcopy(self.current_measurement_panel),
                 "consultation": deepcopy(self.consultation_record), "conversation": self.physician_transcript()}
+        persistence = self.result['artifacts'].get('consultation_persistence', {})
+        if self.selection_study and persistence.get('reason') == 'primary_code_unconfirmed_by_physician':
+            context['working_diagnosis_coding'] = (
+                'The working assessment was recorded locally. Its primary code was not confirmed '
+                'in the hospital catalogue.')
         if self.pending_clinical_work is not None:
             context['pending_clinical_work'] = deepcopy(self.pending_clinical_work)
         assessments = self.result['artifacts'].get('focused_assessments')
@@ -2492,18 +2510,24 @@ class _Execution:
                 self.result['artifacts'].setdefault('consultation_versions', []).append(deepcopy(response))
                 diagnoses_mapped = True
                 native_content = response
+                persistence_reason = 'no_prescription_and_no_mapped_current_diagnosis'
                 if self.diagnosis_catalogue:
                     diagnoses = response.get("diagnoses")
                     if self.medication_names_only and isinstance(diagnoses, list):
                         mapped = [d for d in diagnoses if all_mapped([d], self.diagnosis_catalogue)]
                         uncoded = [d for d in diagnoses if d not in mapped]
-                        if uncoded and any(d.get('primary') for d in uncoded):
-                            raise WorkflowFailure('The physician primary diagnosis has no verified native code')
-                        if uncoded:
+                        if any(d.get('primary') for d in uncoded):
+                            if not self.selection_study:
+                                raise WorkflowFailure('The physician primary diagnosis has no verified native code')
+                            # The diagnostic write needs a primary. Keep the complete assessment locally
+                            # rather than silently promoting a mapped secondary diagnosis.
+                            diagnoses = []
+                            persistence_reason = 'primary_code_unconfirmed_by_physician'
+                        elif uncoded:
                             native_content = {**response, 'diagnoses': mapped,
                                               'uncoded_secondary_diagnoses': deepcopy(uncoded)}
                             self.event('secondary_diagnoses_retained_as_text', diagnoses=deepcopy(uncoded))
-                        diagnoses = mapped
+                            diagnoses = mapped
                     diagnoses_mapped = all_mapped(diagnoses, self.diagnosis_catalogue)
                     if candidate["items"] and (not isinstance(diagnoses, list) or not diagnoses):
                         raise WorkflowFailure("physician did not supply a structured diagnosis")
@@ -2513,14 +2537,12 @@ class _Execution:
                     self.perform("consultation.save", {"artifact_id": self.prefix + ":consultation",
                                  "content": native_content, "transcript": self.physician_transcript()}, "doctor")
                 else:
-                    # Native diagnosis persistence requires a mapped diagnosis.
-                    # An honest no-Rx/undetermined diagnosis remains an audited
-                    # clinical decision; never invent a code to satisfy the HIS.
                     self.event("consultation_recorded_without_native_diagnosis", content=deepcopy(response),
                         content_hash=digest(response), persistence="private_local_audit_journal",
-                        native_write_attempted=False, reason="no_prescription_and_no_mapped_current_diagnosis")
+                        native_write_attempted=False, reason=persistence_reason)
                     self.result["artifacts"]["consultation_persistence"] = {
                         "clinical_decision_recorded": True, "native_diagnosis_recorded": False,
+                        "reason": persistence_reason,
                         "persistence": "private_local_audit_journal" if self.directory else "in_memory_engineering_test"}
                 self.event("consultation_completed", content_hash=digest(response),
                            physician_dialogue_segments=len(self.physician_transcript()))
@@ -2885,7 +2907,8 @@ class _Execution:
                            if (group['requested']['system'], group['requested']['code']) ==
                            (normalized[index]['system'], normalized[index]['code']) for item in group['matches']]
                 choice = self.confirm_primary_code(diagnoses, original, options, receipt)
-                result['diagnoses'][index] = {**original, **{k: choice[k] for k in ('code', 'display', 'system')}}
+                if choice is not None:
+                    result['diagnoses'][index] = {**original, **{k: choice[k] for k in ('code', 'display', 'system')}}
                 return result
             if not self.continuous and attempt>=self.runner.limits['diagnosis_coding_returns']:
                 raise WorkflowFailure('Physician diagnosis remains outside the configured source vocabulary after coding return')
@@ -2931,6 +2954,8 @@ class _Execution:
             if correction['action'] == 'coded_diagnoses':
                 selected = correction['coding_option']
                 if selected is None:
+                    if self.selection_study:
+                        return None
                     raise WorkflowFailure('The physician did not confirm a matching primary code')
                 choice = choices[selected]
                 if not all_mapped([choice], self.diagnosis_catalogue):

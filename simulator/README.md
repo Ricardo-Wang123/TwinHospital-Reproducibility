@@ -33,6 +33,8 @@ python -m handoff.rx_study score --study "$RX_STUDY" --comparison clinician \
 
 Both score directories contain a summary and the private encounter-level scores. Compare `signed_readback_sha256` across summaries to verify that both comparisons used the same prescriptions. Intake, inference and OpenHIS signing run once per assignment. [Measures](../results/README.md)
 
+The intake assessment and the assigned condition for medication selection are recorded separately. If the physician explicitly confirms that no returned code fits the working diagnosis, the encounter journal preserves the original assessment, proposed code and lookup response. OpenHIS receives a diagnosis record only when the physician confirms a matching primary code. Medication issuance and ED disposition each require their own verified OpenHIS readback.
+
 ## Fictional example
 
 ```sh
