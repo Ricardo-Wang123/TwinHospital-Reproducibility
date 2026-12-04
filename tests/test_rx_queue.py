@@ -26,6 +26,22 @@ def test_tail_resume_and_skip_completed(tmp_path):
     assert [e['unit'][0] for e in logs if e['event']=='requeued_at_tail']==['P']
 
 
+def test_separate_shared_report_and_visit_retries_without_counting_a_redispatch_twice():
+    from handoff.rx_retry_counts import summarize
+    plan = {'cases': [{'case_id': 'P', 'group': 'example'}], 'conditions': ['A1-B1', 'A2-B1'],
+            'seeds': [17], 'report_seed': 101}
+    prep = {'unit': ['P', 'intake', 101], 'event': 'requeued_at_tail', 'reason': 'completion_length_limit', 'dispatch': 1}
+    visit = {**prep, 'unit': ['P', 'A2-B1', 17]}
+    journal = [prep, visit, {**visit, 'event': 'retry_limit', 'dispatch': 2},
+               {**visit, 'event': 'requeued_after_repair'}, {**visit, 'event': 'verified', 'dispatch': 3}]
+    counts = summarize(plan, journal)
+    assert counts['shared_intake_stops'] == {'completion_length_limit': 1}
+    assert counts['disease_counts'] == {'completion_length_limit': {'example': 2}}
+    assert counts['assignments_with_documented_failure'] == counts['assignments_with_multiple_failed_attempts'] == 1
+    with pytest.raises(ValueError, match='Multiple stop causes'):
+        summarize(plan, [*journal, visit])
+
+
 def test_blocked_preparation_allows_unassisted_and_other_cases(tmp_path):
     prep=('P','intake',101); assisted=('P','A2-B1',17); solo=('P','A1-B1',17); other=('Q','A1-B1',17)
     trace=[];done=set()
@@ -117,6 +133,34 @@ def test_changed_inflight_request_blocked_before_dispatch(tmp_path):
     with pytest.raises(ValueError,match='before external dispatch'):
         guard.invoke('role',{'action':'changed'},lambda:pytest.fail('dispatched divergent request'))
     assert guard.invoke('role',{'action':'original'},lambda:'valid')=='valid'
+
+
+@pytest.mark.parametrize('role,action', [('patient', 'answer'), ('doctor', 'sign_medication_names')])
+def test_first_truncated_role_call_resumes_only_the_same_request(tmp_path, role, action):
+    from sandbox.experiments.linked.continuation import EncounterDeferred
+    from sandbox.experiments.linked.provider import ModelCallError
+    identity = {'run_id': 'frozen'}
+    _atomic(tmp_path/'identity.json', identity)
+    path = tmp_path/'continuation.json'
+    run = EncounterContinuation(path, identity, retry_output_limit=True)
+    request = {'scope': 'fixture', 'role': role, 'model_family': None, 'observation': {'action': action}}
+    def truncated():
+        raise ModelCallError('Truncated before a valid response', request_id='incomplete', reason_code='completion_length_limit')
+    with pytest.raises(EncounterDeferred):
+        run.invoke('role', request, truncated)
+    assert not run.data['entries'] and not (tmp_path/'result.json').exists()
+    assert recovery.classify_failure(tmp_path) == 'completion_length_limit'
+    again = EncounterContinuation(path, identity, retry_output_limit=True)
+    with pytest.raises(ValueError, match='differs'):
+        again.invoke('role', {**request, 'role': 'different'}, lambda: pytest.fail('changed input was dispatched'))
+    response = {'action': action}
+    assert again.invoke('role', request, lambda: response, lambda: {'last_request_id': 'complete'}) == response
+    issue, = again.data['interruptions']
+    assert (issue['request_id'],issue['recovery_request_id'],issue['status']) == ('incomplete','complete','response_recovered')
+    duration = issue['operation']['elapsed_end_seconds'] - issue['operation']['elapsed_start_seconds']
+    assert recovery.additional_role_seconds(tmp_path, {'calls': [], 'continuation': again.data}) == duration
+    with pytest.raises(ValueError, match='retry policy'):
+        EncounterContinuation(path, identity)
 
 
 def test_truncated_corrective_call_keeps_order_binding_and_charges_its_time_once(tmp_path):

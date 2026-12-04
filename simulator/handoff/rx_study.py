@@ -282,7 +282,7 @@ def work_one(args, spec, row, workflow, seed, profile):
             config_id=workflow,
             transport=transport,
         )
-        continuation = EncounterContinuation(unit / 'continuation.json', identity)
+        continuation = EncounterContinuation(unit / 'continuation.json', identity, retry_output_limit=True)
         common = dict(
             close_prescription_loop=True,
             medication_names_only=True,

@@ -334,6 +334,12 @@ def response_format(messages):
     observation = json.loads(user)
     action = observation.get('action')
     correction = observation.get('schema_correction', {})
+    if action == 'answer' and 'patient_facts' in observation.get('patient_memory', {}):
+        ids = list(dict.fromkeys(fact['fact_id'] for fact in observation['patient_memory']['patient_facts']))
+        facts = ({'type': 'array', 'items': {'enum': ids}, 'uniqueItems': True, 'maxItems': len(ids)}
+                 if ids else {'const': []})
+        return closed_object({'action': {'enum': ['answer']}, 'expressed_fact_ids': facts,
+                              'unanswered': {'type': 'boolean'} if ids else {'const': True}})
     if action == 'review_medication_names':
         return closed_object({'action': {'enum': [action]}, 'decision': {'enum': ['approve', 'return']},
                               'reason': {'type': 'string', 'minLength': 1}})

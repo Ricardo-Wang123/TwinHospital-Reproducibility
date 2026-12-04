@@ -22,8 +22,8 @@ REPAIR_FEEDBACK = {
 
 
 class CheckedContinuation(continuation.EncounterContinuation):
-    def __init__(self, path, identity):
-        super().__init__(path, identity)
+    def __init__(self, path, identity, *, retry_output_limit=False):
+        super().__init__(path, identity, retry_output_limit=retry_output_limit)
         self.bindings = {}
         self.rejected = {}
         self.rejected_records = {}

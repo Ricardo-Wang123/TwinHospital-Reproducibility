@@ -35,6 +35,8 @@ Both score directories contain a summary and the private encounter-level scores.
 
 The intake assessment and the assigned condition for medication selection are recorded separately. If the physician explicitly confirms that no returned code fits the working diagnosis, the encounter journal preserves the original assessment, proposed code and lookup response. OpenHIS receives a diagnosis record only when the physician confirms a matching primary code. Medication issuance and ED disposition each require their own verified OpenHIS readback.
 
+The simulated patient selects information from the fact identifiers released for that question and can report missing information. A model response that reaches the output limit before completion leaves the decision pending. The dispatcher can resume that step with the same input, retaining earlier decisions and elapsed time. Run `python3 -m handoff.rx_retry_counts --study "$RX_STUDY"` to count encounter stops by reason and condition. The report lists shared intake interruptions separately because multiple workflows use each intake.
+
 ## Fictional example
 
 ```sh

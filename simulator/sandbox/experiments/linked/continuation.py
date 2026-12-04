@@ -29,7 +29,7 @@ class EncounterDeferred(RuntimeError):
 
 
 class EncounterContinuation:
-    def __init__(self, path, identity):
+    def __init__(self, path, identity, *, retry_output_limit=False):
         self.path = Path(path)
         self.resuming = self.path.exists()
         self.data = (json.loads(self.path.read_text()) if self.resuming else
@@ -38,6 +38,10 @@ class EncounterContinuation:
              'started_at': datetime.now(timezone.utc).isoformat(), 'monotonic_origin': time.monotonic()})
         if self.data['identity'] != identity or self.data['policy'] != POLICY:
             raise ValueError('Continuation requires the unchanged case, condition, models and implementation')
+        if self.resuming and self.data.get('retry_output_limit', False) != retry_output_limit:
+            raise ValueError('Continuation requires the original output-limit retry policy')
+        if retry_output_limit:
+            self.data['retry_output_limit'] = True
         if self.data.get('inflight') and self.data['inflight'].get('operation') != 'registration.create':
             raise ValueError('Unresolved external request requires reconciliation before continuation')
         self.clock_origin = self.data.get('monotonic_origin')
@@ -75,6 +79,10 @@ class EncounterContinuation:
             if 'error' in entry:
                 self.raise_recorded(entry['error'])
             return deepcopy(entry['value'])
+        for issue in self.data['interruptions']:
+            if (issue['entry_position'] == self.position and issue['status'] == 'waiting_retry'
+                    and issue['request_hash'] != request_hash):
+                raise ValueError('The resumed request differs from the interrupted request')
         registration = kind == 'business' and request.get('operation') == 'registration.create'
         inflight = {'kind': kind, 'request_hash': request_hash}
         if registration:
@@ -95,7 +103,9 @@ class EncounterContinuation:
             raise
         except ModelCallError as exc:
             self.data.pop('inflight', None)
-            if kind != 'role' or not exc.retryable:
+            truncated = (self.data.get('retry_output_limit') and exc.reason_code == 'completion_length_limit'
+                         and bool(exc.request_id))
+            if kind != 'role' or not (exc.retryable or truncated):
                 self.save()
                 raise
             issue = {'number': len(self.data['interruptions'])+1,

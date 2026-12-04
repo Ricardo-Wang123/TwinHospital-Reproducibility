@@ -7,6 +7,22 @@ from handoff import rx_retry_format as retry
 from sandbox.experiments.linked import ollama
 
 
+@pytest.mark.parametrize('ids', [[], ['first', 'second']])
+def test_patient_responds_with_only_released_facts_or_unknown(ids):
+    observation = {'action': 'answer', 'patient_memory': {'patient_facts': [{'fact_id': i} for i in ids]}}
+    messages = [{'role': 'user', 'content': json.dumps(observation)}]
+    schema = Draft202012Validator(ollama.response_format(messages))
+    def answer(selected, unknown):
+        return {'action': 'answer', 'expressed_fact_ids': selected, 'unanswered': unknown}
+    assert schema.is_valid(answer([], True))
+    assert not schema.is_valid(answer(['absent'], False))
+    if ids:
+        assert schema.is_valid(answer(ids, False)) and schema.is_valid(answer([ids[1]], True))
+        assert not schema.is_valid(answer([ids[0], ids[0]], False))
+    else:
+        assert not schema.is_valid(answer([], False))
+
+
 def validator(reason, obs, previous, directory=None, queries=()):
     feedback = retry.correction(reason, obs, previous, 'ordinary reminder', queries)
     messages = [{'role': 'user', 'content': json.dumps({**obs, 'technical_retry_feedback': feedback})}]
