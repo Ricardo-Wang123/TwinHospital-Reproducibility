@@ -1450,7 +1450,7 @@ class _Execution:
                         (current.get('require_medication_name_decision') or current.get('require_working_assessment'))
                         and response.get('action') in {'ask', 'read_history'}))
                     reason = 'model_output_contract_invalid'
-                    if repeated_inquiry:
+                    if repeated_inquiry or medication_names.REJECTED_LOOKUP_ERROR in errors:
                         reason = 'repeated_clinical_inquiry'
                     elif any(error == medication_names.DUPLICATE_NAME_ERROR or
                              error.startswith(medication_names.UNAVAILABLE_NAME_ERROR) for error in errors):
@@ -1813,6 +1813,31 @@ class _Execution:
         used = self.history_query_counts.get(phase, 0)
         return self.work_limit('history_queries_per_phase', used, scope=phase) - used
 
+    def available_history_sections(self, actor_role):
+        """Section names the actor can query at this point in the encounter."""
+        sections = set(self.history['initial_view'].get('sections', {}))
+        directory = self.history.get('ed_diagnostic_directory') or {}
+        released = set(directory.get('released_sections', ()))
+        if actor_role == 'doctor':
+            sections.update(released)
+        sections.difference_update(set(emergency.REPORT_SECTIONS.values()) - released)
+        if 'ed_workup' in self.history:
+            sections.add('ed_workup')
+        for wave, workup in emergency.WORKUP_SECTIONS.items():
+            if ((self.ips_on_demand and emergency.REPORT_SECTIONS[wave] in released)
+                    or (wave in self.ed_review and workup in self.case['his_initial'])):
+                sections.add(workup)
+        stage = directory.get('stage')
+        if stage != 'closing':
+            sections.discard('ed_closing_workup')
+        if stage not in {'reassessment', 'closing'}:
+            sections.discard('ed_reassessment_workup')
+        if self.emergency:
+            sections.add('current_ed_medication_activity')
+        if self.prescribing_required and not (actor_role == 'doctor' and self.ips_on_demand):
+            sections.update(('ed_examination_record', 'ed_referral_record'))
+        return sections | {alias for alias, canonical in ED_RECORD_SECTIONS.items() if canonical in sections}
+
     def read_history(self, action, phase, *, actor_role="doctor"):
         reconciliation_phase = (phase.startswith('in_hospital_reconciliation_') and
             phase[len('in_hospital_reconciliation_'):].isdigit() and actor_role == 'pharmacist')
@@ -1825,7 +1850,6 @@ class _Execution:
         request.setdefault("offset", 0)
         request.setdefault("limit", 5)
         validation_errors = []
-        sections = self.history["initial_view"].get("sections", {})
         section = request.get('section')
         if section in ED_RECORD_SECTIONS:
             section = request['section'] = ED_RECORD_SECTIONS[section]
@@ -1857,15 +1881,7 @@ class _Execution:
                 validation_errors.append('Use term with the specific fact or test you need.')
             if referral_record or exam_record:
                 validation_errors.append('Search ed_workup or ed_reassessment_workup with a specific term.')
-        searchable_workup = (self.ips_on_demand and directory and section in
-                             {emergency.WORKUP_SECTIONS[wave] for wave, rows in emergency.REPORT_SECTIONS.items()
-                              if rows in released})
-        active_ed_section = (encounter_record or (section == 'ed_workup' and section in self.history) or
-                             searchable_workup or
-                             (section in released and actor_role == 'doctor') or
-                             any(wave in self.ed_review and section == workup and section in self.case['his_initial']
-                                 for wave, workup in emergency.WORKUP_SECTIONS.items()))
-        if section not in sections and not active_ed_section:
+        if not encounter_record and section not in self.available_history_sections(actor_role):
             validation_errors.append("unknown clinical chart section; choose a section from initial_view.sections")
         if (type(request["offset"]) is not int or request["offset"] < 0 or
                 type(request["limit"]) is not int or not 1 <= request["limit"] <= MAX_PAGE_RECORDS):

@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from . import medication_rationale
+from .chart import MAX_PAGE_RECORDS
 from .contracts import WorkflowFailure, digest
 from .emergency import ENDPOINT, receipt, require
 from .order_encoding import VALID_SIGNED_REQUEST_STATES
@@ -13,6 +14,9 @@ DECISIONS = frozenset({'propose_medication_names', 'sign_medication_names', 'rev
 SIGNED_LIST_PROTOCOL = 'signed_reason_and_source_receipts_v2'
 DUPLICATE_NAME_ERROR = 'List each exact medication name once.'
 UNAVAILABLE_NAME_ERROR = 'Search for these names and copy the exact returned entries, including capitalization:'
+REJECTED_LOOKUP_ERROR = ('The chart rejected this exact request at this decision. Correct the fields using '
+                         'the returned error, use search_formulary for orderable drugs, or sign your selection.')
+ANSWERED_CHART_STATES = frozenset({'visible', 'already_visible', 'no_recorded_result'})
 
 
 def decision_names(response):
@@ -55,11 +59,18 @@ def response_errors(observation, response):
         return ['That exact question or chart page already has a receipt. Use its answer, including an '
                 'unknown, and sign your decision or request a different available source.']
     if answer == 'read_history' and action == 'sign_medication_names':
+        if any(lookup_key(response) == lookup_key(r) for r in observation.get('rejected_chart_requests', ())):
+            return [REJECTED_LOOKUP_ERROR]
+        sections = observation.get('available_chart_sections')
+        if sections is not None and response.get('section') not in sections:
+            return ['Choose a section from available_chart_sections for patient records. '
+                    'For orderable drug names use search_formulary with queries and offset.']
         term = response.get('term')
         if (isinstance(term, str) and 0 < len(term.strip()) <= 128
                 and isinstance(response.get('section'), str)
                 and type(response.get('offset')) is int and response['offset'] >= 0
-                and type(response.get('limit')) is int and response['limit'] > 0
+                and type(response.get('limit')) is int and 1 <= response['limit'] <= MAX_PAGE_RECORDS
+                and (response.get('encounter_key') is None or isinstance(response['encounter_key'], str))
                 and not (set(response) - {'action', 'section', 'term', 'offset', 'limit', 'encounter_key'})):
             return []
         return ['Specify a chart section, targeted search term, offset and limit.']
@@ -111,6 +122,7 @@ def choose(execution, role, observation, *, phase, family=None):
     replies = []
     searched = set()
     repeated = set()
+    rejected_chart_requests = []
     while True:
         clinical_context = execution.clinical_context()
         if execution.ed_prescribing_replies:
@@ -119,11 +131,15 @@ def choose(execution, role, observation, *, phase, family=None):
                    'available_medication_names': sorted(available), 'medication_name_search_results': replies,
                    'formulary_search': {'orderable_names': len(directory.orderable_names)}}
         if role == 'doctor' and observation['action'] == 'sign_medication_names':
+            current['available_chart_sections'] = sorted(execution.available_history_sections(role))
+            if rejected_chart_requests:
+                current['rejected_chart_requests'] = list(rejected_chart_requests)
             current['answered_requests'] = [r['request'] for r in execution.ed_prescribing_replies.values()
                                             if r.get('request') and (r.get('owner') == 'patient' or
-                                                r.get('reply', {}).get('status') in
-                                                ('visible', 'already_visible', 'no_recorded_result'))]
+                                                r.get('reply', {}).get('status') in ANSWERED_CHART_STATES)]
             current['decision_instruction'] = (
+                'Use read_history for patient records in available_chart_sections. '
+                'Use search_formulary to look up orderable drug names. '
                 'The clinical context includes what each prior search or patient question returned. '
                 'Use available facts to decide now. Ask only for a different fact that would change '
                 'this decision. A documented unknown remains unknown.')
@@ -132,8 +148,10 @@ def choose(execution, role, observation, *, phase, family=None):
             observation = {**observation, 'require_medication_name_decision': True}
         action = response['action']
         if action in {'read_history', 'ask'}:
-            execution.clarify_ed_prescription(response, observation['consultation'], {'items': []},
-                                              execution.ed_prescribing_replies)
+            receipt = execution.clarify_ed_prescription(response, observation['consultation'], {'items': []},
+                                                       execution.ed_prescribing_replies)
+            if action == 'read_history' and receipt['reply'].get('status') not in ANSWERED_CHART_STATES:
+                rejected_chart_requests.append(response)
         elif action == 'search_formulary':
             offset = response.get('offset', 0)
             replies = [directory.search_names(q, offset) for q in response['queries']]

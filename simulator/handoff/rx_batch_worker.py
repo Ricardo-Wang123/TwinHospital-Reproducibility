@@ -13,7 +13,8 @@ _LOOKUP = ('The previous response repeated a lookup that already returned. Use t
 _FORMAT = 'The previous response did not meet the output schema. Return one response in the requested format.'
 REPAIR_FEEDBACK = {
     'repeated_history_lookup': _LOOKUP, 'repeated_formulary_lookup': _LOOKUP,
-    'repeated_clinical_inquiry': _LOOKUP,
+    'repeated_clinical_inquiry': 'Review the recorded reply. If the request was rejected, correct its fields. '
+                                 'Use search_formulary for orderable drug names or make your own decision.',
     'prescription_validation_failed': 'The previous selection failed the catalogue or duplicate-name check. '
                                      'Use distinct names exactly as shown in the shared catalogue.',
     'model_output_json_invalid': _FORMAT, 'model_output_contract_invalid': _FORMAT,

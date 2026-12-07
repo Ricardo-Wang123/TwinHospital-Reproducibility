@@ -33,6 +33,8 @@ def history_query_format(observation):
         'term': {'type': 'string', 'minLength': 1, 'maxLength': 128},
         'encounter_key': {'type': 'string'},
     }
+    if sections := observation.get('available_chart_sections'):
+        fields['section'] = {'enum': list(dict.fromkeys(sections))}
     required = ['action', 'section', 'offset', 'limit']
     if observation.get('ips_on_demand'):
         required.append('term')
@@ -41,8 +43,6 @@ def history_query_format(observation):
 
 def prescribing_source_format(observation):
     lookup = history_query_format(observation)
-    if sections := observation.get('available_chart_sections'):
-        lookup['properties']['section'] = {'enum': list(dict.fromkeys(sections))}
     question = {'type': 'string', 'minLength': 1}
     patient = closed_object({'action': {'enum': ['ask']}, 'recipient': {'enum': ['patient']},
                              'question': question})
@@ -346,8 +346,9 @@ def response_format(messages):
     if action in {'propose_medication_names', 'sign_medication_names'}:
         choices = [formulary_lookup_format()]
         if action == 'sign_medication_names' and not observation.get('require_medication_name_decision'):
-            choices.extend([history_query_format(observation),
-                            closed_object({'action': {'enum': ['ask']}, 'question': {'type': 'string'}})])
+            if observation.get('available_chart_sections', True):
+                choices.append(history_query_format({**observation, 'ips_on_demand': True}))
+            choices.append(closed_object({'action': {'enum': ['ask']}, 'question': {'type': 'string'}}))
         preserved = correction.get('preserve_medication_names')
         if available := preserved or observation['available_medication_names']:
             reason = {'type': 'string', 'minLength': 1}

@@ -578,3 +578,52 @@ def test_cli_preparation_encounter_and_resume_with_real_camel(tmp_path, monkeypa
     rx_study.main(chosen)
     rx_study.main(['intake', *common])
     assert completed == provider_calls
+
+
+@pytest.mark.parametrize('invalid_section', ['formulary', 'current_ed_medication_activity'])
+@pytest.mark.parametrize('keeps_retrying', [False, True])
+def test_prescribing_lookup_correction_and_signed_readback(tmp_path, invalid_section, keeps_retrying):
+    """A tool-routing error must preserve legitimate chart and formulary access."""
+    wrong_tool = invalid_section == 'formulary'
+    bad = {'action': 'read_history', 'section': invalid_section, 'term': 'ExampleMed',
+           'offset': 0 if wrong_tool else 1, 'limit': 5}
+    corrected = {**bad, 'section': 'historical_orders', 'offset': 0}
+    turns = iter([bad] * 4 if keeps_retrying else [bad] * (1 if wrong_tool else 2) + [corrected])
+    corrections = []
+
+    class Physician(FixturePhysician):
+        def respond(self, observation):
+            if observation['action'] == 'sign_medication_names':
+                if fix := observation.get('schema_correction'):
+                    corrections.extend(fix['contract_errors'])
+                if request := next(turns, None):
+                    return request
+            return super().respond(observation)
+
+    class Roles(FixtureRoles):
+        def session(self, scope, role, family):
+            actor = Physician(role, family)
+            actor.model_name = trial.MODEL
+            return actor
+
+    directory = FormularyDirectory(catalogue())
+    runner = LinkedEncounterRunner(Roles(), RecordedHIS(), medication_directory=directory,
+                                   close_prescription_loop=True, medication_names_only=True,
+                                   shared_intake_directory=tmp_path)
+    run = trial.run_encounter(runner, name_case(directory), 'lookup-correction', 'A1-B1', 17)
+    assert len(corrections) == 1
+    assert ('search_formulary' if wrong_tool else 'rejected') in corrections[0]
+    reads = [e['request'] for e in run['events'] if e['event'] == 'history_query_requested']
+    assert sum(r['section'] == invalid_section and r['offset'] == bad['offset'] for r in reads) == int(not wrong_tool)
+    if keeps_retrying:
+        assert run['status'] == 'failed'
+        expected = 'model_output_contract_invalid' if wrong_tool else 'repeated_clinical_inquiry'
+        assert run['technical_failure_code'] == expected
+        assert sum(c['observation']['action'] == 'sign_medication_names' for c in run['calls']) <= 3
+        assert 'signed_prescription_readback' not in run['artifacts']
+        return
+    assert run['status'] == 'completed', run.get('failure_reason')
+    assert any(r['section'] == 'historical_orders' and r['term'] == 'ExampleMed' for r in reads)
+    assert any(e['event'] == 'medication_names_searched' for e in run['events'])
+    assert trial.verify(run)['medication_names'] == ['EXAMPLEMED']
+    assert run['artifacts']['ed_disposition_readback']['code'] == 'discharge'

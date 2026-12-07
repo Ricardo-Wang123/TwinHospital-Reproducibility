@@ -145,3 +145,21 @@ def test_catalogue_recovery_keeps_every_returned_page_without_selecting_a_drug()
     assert v.is_valid({'queries':['another name'],'action':'search_formulary'})
     assert all(v.is_valid({'medication_names':[n],'action':'sign_medication_names'}) for n in obs['available_medication_names'])
     assert not v.is_valid({'medication_names':['Another name'],'action':'sign_medication_names'})
+
+
+def test_medication_history_and_catalogue_have_distinct_schemas_on_retry():
+    from sandbox.experiments.linked.formulary_search import FormularyDirectory
+    from test_medication_names import catalogue
+
+    directory = FormularyDirectory(catalogue())
+    obs = {'action': 'sign_medication_names', 'names_only_response': True,
+           'available_medication_names': ['ExampleMed'], 'available_chart_sections': ['historical_orders'],
+           'formulary_search': {'orderable_names': len(directory.orderable_names)}}
+    lookup = {'action': 'read_history', 'section': 'formulary', 'term': 'ExampleMed', 'offset': 0, 'limit': 5}
+    schema = ollama.response_format([{'role': 'user', 'content': json.dumps(obs)}])
+    for v in [Draft202012Validator(schema),
+              validator('repeated_formulary_lookup', obs, {'queries': ['unmatched']}, directory)]:
+        assert not v.is_valid(lookup)
+        assert v.is_valid({**lookup, 'section': 'historical_orders'})
+        assert not v.is_valid({**lookup, 'section': 'ed_closing_reports'})
+        assert v.is_valid({'action': 'search_formulary', 'queries': ['examplemed'], 'offset': 0})
