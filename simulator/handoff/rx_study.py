@@ -58,7 +58,9 @@ def implementation_hash():
     base = Path(__file__).resolve()
     files = code_fingerprint()
     # Retrospective scoring is versioned in the output and does not generate encounters.
-    for p in (base, Path(trial.__file__), Path(trial.ed_destination.__file__)):
+    # The worker, retry-format and queue-recovery modules shape model inputs on resumed assignments.
+    for p in (base, Path(trial.__file__), Path(trial.ed_destination.__file__),
+              *(base.with_name(name) for name in ('rx_batch_worker.py', 'rx_retry_format.py', 'rx_queue_recovery.py'))):
         files[p.name] = file_sha256(p)
     return digest(files)
 

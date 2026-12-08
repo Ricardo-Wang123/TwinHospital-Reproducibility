@@ -1,6 +1,5 @@
 """Score intake and SOAP factual fidelity against the inputs of each author."""
 
-import json
 import re
 from collections import Counter
 
@@ -9,11 +8,13 @@ from .contracts import digest
 from .intake import _fact_text, intake_summary
 
 
-POLICY = 'document_fact_verification_v2'
+# v2.1: a citation needs no space before "|", and a fact cited again with or without
+# its recording time counts as a repeat instead of a second supported line.
+POLICY = 'document_fact_verification_v2.1'
 SECTION_LETTERS = {'Subjective': 'S', 'Objective': 'O', 'Assessment': 'A'}
 MAX_FACTS_PER_SECTION = 12
 MAX_FACT_LENGTH = 320
-CLAIM = re.compile(r'^\s*(?:[-*]\s+)?([SOA]-[a-f0-9]{12})\s+\|\s*(.*)$')
+CLAIM = re.compile(r'^\s*(?:[-*]\s+)?([SOA]-[a-f0-9]{12})\s*\|\s*(.*)$')
 RECORDING_TIME_SUFFIX = re.compile(r' \(recorded -?\d+(?:\.\d+)? h from episode start\)$')
 
 
@@ -219,6 +220,10 @@ def _section_score(text, section, candidates):
         fact = indexed.get(identifier)
         status = ('supported' if fact and _fact_matches(fact, statement) else
                   'citation_mismatch' if fact else 'unsupported')
+        if status == 'supported' and identifier in covered:
+            # An Objective fact may be cited with and without its recording time.
+            counts['repeated_lines'] += 1
+            continue
         counts[status] += 1
         if status == 'supported':
             covered.add(identifier)
@@ -245,9 +250,7 @@ def score_soap(content, facts, *, version, medication_ids, disposition, authored
 
 def locked_note_body(run):
     """Read the exact persisted content of a note whose attestation has succeeded."""
-    doc = emergency.receipt(run, 'note.attest')['readback']
-    editor = json.loads(doc['content']) if isinstance(doc['content'], str) else doc['content']
-    return json.loads(editor['content'][0]['content'][0]['text'])
+    return emergency.stored_note_body(emergency.receipt(run, 'note.attest')['readback'])
 
 
 def verified_audits(run, *, policy, assisted):
@@ -256,8 +259,9 @@ def verified_audits(run, *, policy, assisted):
     soap = artifacts['soap_fact_verification']
     first = artifacts['note_versions'][0]
     locked = artifacts['attested_note']
-    if (policy != POLICY or run.get('document_fact_verification_policy') != policy
-            or soap['policy'] != policy or soap['signed_matches'] is not True
+    if policy != POLICY or run.get('document_fact_verification_policy') != policy or soap['policy'] != policy:
+        raise ValueError(f'Document audit policy {soap.get("policy")!r} differs from the current scorer {POLICY!r}.')
+    if (soap['signed_matches'] is not True
             or soap['draft']['version'] != first['version']
             or soap['draft']['content_hash'] != digest(first['content'])
             or soap['signed']['version'] != locked['version']
@@ -293,8 +297,9 @@ def batch_audit_summary(rows, profiles):
         condition = profiles[row['config_id']]['conditions']['documentation']['workflow']
         notes.setdefault(condition, []).append(row['soap_fact_verification'])
     return {
-        'status_counts': dict(Counter(row['document_verification_status'] for row in rows
-                                      if 'document_verification_status' in row)),
+        # Every planned assignment appears; a run that never reached the audit is 'not_audited'.
+        'planned': len(rows),
+        'status_counts': dict(Counter(row.get('document_verification_status', 'not_audited') for row in rows)),
         'intake': {'distinct_reports': len(reports), **pooled_counts(reports.values())},
         'soap_by_documentation': {condition: {
             'encounters': len(audits),

@@ -105,7 +105,9 @@ def code_fingerprint():
              'standard_his.py', 'wst846.py', 'wst846_order.py', 'wst846_server.py', 'wst_workflow.py',
              'case_preparation/anthropometry.py', 'emergency.py', 'ed_order_actions.py', 'ed_order_history.py',
              'scenario_design.py', 'continuation.py', 'workflow_events.py', 'ed_treatment_review.py',
-             'ed_allergy_review.py', 'medication_names.py', 'technical_attempts.py')
+             'ed_allergy_review.py', 'medication_names.py', 'technical_attempts.py',
+             'medication_rationale.py', 'simulation_scope.py', 'ed_destination.py', 'prescribing_trial.py',
+             'mimic_fhir.py', 'mimic_fhir_chart.py')
     sources = {name: root / name for name in names}
     agents = root.parents[2] / 'agents'
     for name in ('__init__.py', 'base_agent.py', 'doctor_agent.py', 'patient_agent.py',
@@ -820,7 +822,9 @@ def main():
     parser.add_argument('--medication-names-only', action='store_true',
         help='Approve exact catalogue names and attest the ED note for the medication-list pilot.')
     parser.add_argument('--verify-document-facts', action='store_true',
-        help='Audit intake facts and the ED SOAP draft and locked note without changing clinical decisions.')
+        help='Audit intake facts and the ED SOAP draft and locked note. Adds source-fact citation '
+             'instructions to the note prompts; the physician sees the resulting draft when deciding '
+             'the disposition. Requires --medication-names-only.')
     parser.add_argument('--engineering-only', action='store_true', help='Declare engineering execution outside the formal study')
     parser.add_argument('--acceptance-patients-per-disease', type=int,
                         default=PATIENTS_PER_GROUP, help='Declared engineering target per disease and workflow')
@@ -848,8 +852,9 @@ def main():
     parser.add_argument('--observation-deploy', type=Path,
         help='Existing isolated deployment directory; never copy credentials into frozen code')
     args = parser.parse_args()
-    if args.verify_document_facts and args.scenario_design != scenarios.EMERGENCY:
-        parser.error('--verify-document-facts requires the ED documentation workflow.')
+    if args.verify_document_facts and not (args.scenario_design == scenarios.EMERGENCY
+                                           and args.medication_names_only):
+        parser.error('--verify-document-facts requires --medication-names-only in the ED documentation workflow.')
     if args.medication_names_only and not (args.scenario_design == scenarios.EMERGENCY
             and args.close_prescription_loop and args.reader_comparison):
         parser.error('--medication-names-only requires a closed-loop ED comparison.')

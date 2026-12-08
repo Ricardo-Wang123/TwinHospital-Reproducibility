@@ -17,7 +17,7 @@ Each source patient contributes one emergency department (ED) stay. Link `ed.eds
 
 The aligned cohort contains 100 encounters and 169 patient–reference-name pairs. Every historical name in all 100 encounters is available in the shared v3 directory. Each simulation has one prescribing decision using the available ED evidence. [Single-prescription case preparation](preparation/freeze_single_prescription.py)
 
-The longitudinal archive is retrospective. The MAS opens the case-specific runtime view for the selected visit. The study compares the issued medication names with the documented principal-condition regimen. [Medication scoring](../simulator/handoff/rx_scores.py)
+The longitudinal archive is retrospective. The MAS opens the case-specific runtime view for the selected visit. The study compares the issued medication names with the documented principal-condition regimen. [Medication scoring](../simulator/handoff/medication_name_results.py) · [Nine-condition protocol scoring](../simulator/handoff/rx_scores.py)
 
 ### Prepare the local study package
 
@@ -37,7 +37,7 @@ For source-aligned ED replay, enable `--align-source-notes` during single-prescr
 | `history.private.sqlite` | Optional index of other patients available to the three-stage ED protocol. Cohort preparation excludes the study patients. The private input bundle records its checksum. |
 | `reference.private.json` | Evaluator-only primary-condition ingredients, continuation/addition status, medication evidence, ED disposition and visit linkage. |
 
-Use the aligned directory as the input to the study planner. The planner resolves its case files and shared formulary and binds the historical reference by checksum. [Freeze the cases](../simulator/README.md#run-an-experiment)
+Use the aligned directory as the input to `handoff.inputs pack`. The bundle records the case files and the shared formulary by checksum. The evaluator reference stays outside the bundle; `handoff.run report --reference` reads it after the run. The nine-condition planner (`handoff.rx_study plan`) also binds the historical reference by checksum. [Freeze the cases](../simulator/README.md#run-an-experiment)
 
 Build the private catalogue from the full source release before evaluating cohort coverage. The builder reads the published medication and formulary code systems, the prescriptions table and the product-coded `product_description` and `product_description_other` fields in eMAR detail. Numeric placeholders, explicitly investigational terms and other non-drug entries are filtered. A name without a recorded orderable presentation is issued by literal name, with a technical billing unit and no inferred clinical strength, route or dose.
 

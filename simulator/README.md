@@ -42,7 +42,7 @@ During consultation, the physician can inspect dated results, ask the patient ab
 | Role prompts and model calls | [Clinical agents](agents/) · [Role selection](sandbox/experiments/linked/actors.py) · [CAMEL provider](sandbox/experiments/linked/camel_provider.py) |
 | Workflow selection and execution | [Clinical conditions](sandbox/experiments/linked/scenario_design.py) · [Coordinator](agents/coordinator.py) · [Stage implementation](sandbox/experiments/linked/clinical.py) |
 | Hospital operations | [FHIR R4 bridge](sandbox/experiments/linked/fhir_his.py) · [OpenHIS connector](sandbox/experiments/linked/native_his.py) |
-| Case input and reporting | [Input preparation](handoff/inputs.py) · [Experiment runner](handoff/run.py) · [Report generator](handoff/reader_report.py) |
+| Case input and reporting | [Input preparation](handoff/inputs.py) · [Experiment runner](handoff/run.py) · [ED reports](handoff/medication_name_results.py) · [Outpatient report](handoff/reader_report.py) |
 
 The source setting is the ED. This OpenHIS distribution uses its ambulatory registration and document services to persist the simulation. Its administrative registration transaction creates the visit identifier. The ED endpoint measures the signed clinical record, orders and destination. Ward admission and medication settlement are outside the measured episode. The legacy `outpatient-v2` configuration retains its paid endpoint.
 
@@ -120,7 +120,7 @@ RUN="$WORK/ed_01/run.local.json"
 
 Enter the API key at the hidden prompt. A loopback endpoint without authentication accepts a local placeholder. Keep OpenHIS running through the state audit. The ED summary and private encounter comparisons appear under `$WORK/ed_01/ed_results/`. [Report contents and denominators](../results/README.md)
 
-The flag `--verify-document-facts` enables source citations at drafting and review, preserves a receipt for the assisted intake report, and scores the first note and native locked note separately. All reports and traces containing source text remain within the authorized data environment. [Verification and denominators](../results/README.md#document-fact-verification)
+The flag `--verify-document-facts` enables source citations at drafting and review, preserves a receipt for the assisted intake report, and scores the first note and native locked note separately. It requires `--medication-names-only`. The citation instructions change the draft text, and the physician sees the first complete draft when choosing the disposition. All reports and traces containing source text remain within the authorized data environment. [Verification and denominators](../results/README.md#document-fact-verification)
 
 The separate nine-condition medication/disposition protocol remains available through `handoff.rx_study` and `handoff.rx_batch`. Its assignments and results belong to that protocol.
 

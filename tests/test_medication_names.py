@@ -11,7 +11,7 @@ from handoff.medication_name_results import (compare_names, compare_primary_ingr
 from sandbox.experiments.linked.chart import HistoryChart
 from sandbox.experiments.linked.clinical import LinkedEncounterRunner
 from sandbox.experiments.linked.contracts import WorkflowFailure, digest, runtime_case
-from sandbox.experiments.linked.emergency import note_order_disposition_check, verified_closure
+from sandbox.experiments.linked.emergency import note_order_disposition_check, stored_note_body, verified_closure
 from sandbox.experiments.linked.document_fact_verification import POLICY as DOCUMENT_POLICY, dictated_facts, score_intake, score_soap, verified_audits
 from sandbox.experiments.linked.intake import intake_summary
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
@@ -343,6 +343,36 @@ def test_soap_scoring_distinguishes_citation_mismatch_and_unsupported():
     assert score['plan'] == {'medication': 'match', 'disposition': 'match'}
 
 
+def test_citation_without_space_before_pipe_is_scored():
+    facts = [{'id': 'O-0123456789ab', 'section': 'Objective', 'text': 'Glucose: 110 mg/dL'}]
+    note = {'text': 'Subjective: Recorded.\nObjective:\nO-0123456789ab| Glucose: 110 mg/dL\n'
+                    'Assessment: Reviewed.\nPlan: Observe.'}
+    score = score_soap(note, facts, version=1, medication_ids=[], disposition=None)
+    assert score['sections']['Objective']['unscored_lines'] == 0
+    assert score['supported'] == 1
+
+
+def test_locked_note_readback_must_hold_one_text_node():
+    body = json.dumps({'text': 'Subjective: Recorded.'})
+    one = {'content': json.dumps({'content': [{'content': [{'text': body}]}]})}
+    assert stored_note_body(one) == {'text': 'Subjective: Recorded.'}
+    two = {'content': {'content': [{'content': [{'text': body}, {'text': body}]}]}}
+    with pytest.raises(WorkflowFailure, match='unexpected stored document structure'):
+        stored_note_body(two)
+
+
+def test_objective_fact_cited_with_and_without_time_counts_once():
+    reading = 'Glucose: 110 mg/dL'
+    fact = {'id': 'O-0123456789ab', 'section': 'Objective',
+            'text': reading + ' (recorded 2.3 h from episode start)'}
+    lines = '\n'.join([f"{fact['id']} | {reading}", f"{fact['id']} | {fact['text']}",
+                       'O-0123456789ac | Temperature 37 C'])
+    note = {'text': f'Subjective: Recorded.\nObjective:\n{lines}\nAssessment: Reviewed.\nPlan: Observe.'}
+    section = score_soap(note, [fact], version=1, medication_ids=[], disposition=None)['sections']['Objective']
+    assert (section['supported'], section['tested'], section['repeated_lines']) == (1, 2, 1)
+    assert section['fact_accuracy'] == 0.5
+
+
 def test_diagnostic_value_can_be_dictated_without_its_timestamp():
     reading = 'Glucose: 110 mg/dL'
     fact = {'id': 'O-0123456789ab', 'section': 'Objective',
@@ -629,7 +659,8 @@ def test_handoff_receipt_requires_an_actual_delivered_fact():
     assert source(evidence_quote='A translation') is None
 
 
-def test_complete_name_workflows_and_rescoring(tmp_path):
+@pytest.mark.parametrize('verify', [True, False], ids=['with_document_audit', 'without_document_audit'])
+def test_complete_name_workflows_and_rescoring(tmp_path, verify):
     from sandbox.experiments.linked.run_batch import record_batch_event
     from sandbox.experiments.linked.workflow_events import HALT_CATEGORIES
 
@@ -653,7 +684,7 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
         backend = RecordedHIS()
         runner = LinkedEncounterRunner(RecordedActors(), backend, medication_directory=directory,
                                        close_prescription_loop=True, medication_names_only=True,
-                                       verify_document_facts=True, shared_intake_directory=tmp_path / 'intake',
+                                       verify_document_facts=verify, shared_intake_directory=tmp_path / 'intake',
                                        output_dir=batch / 'example' / label / 'runs',
                                        limits={'max_note_revisions': 2})
         run = runner.run_case(case, run_id=f'pilot:example:{label}', **conditions)
@@ -677,7 +708,7 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
     (batch / 'batch_summary.json').write_text(json.dumps({'session_started_at': 'fixture',
         'cases': [{'case_id': 'example', 'attempts': attempts}]}))
     (batch / 'specification.json').write_text(json.dumps({'medication_names_only': True, 'models': MODELS,
-        'document_fact_verification_policy': DOCUMENT_POLICY,
+        **({'document_fact_verification_policy': DOCUMENT_POLICY} if verify else {}),
         'execution_policy': {'app_iii_halt_logging': 'first_classified_terminal_anomaly_per_session'},
         'cases': [{'case_id': 'example', 'group': 'copd', 'runtime_input_hash': digest(runtime_case(case))}],
         'linked_acceptance': {'profiles': profile_rows, 'planned_unique_encounters': 27}}))
@@ -693,12 +724,16 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
     second = write_medication_name_report(batch, rows, clinician, tmp_path / 'results')
     assert first['medication_name_list_and_note_completed'] == second['medication_name_list_and_note_completed'] == 27
     assert first['exact_name_list_matches'] == second['exact_name_list_matches'] == 27
-    audits = first['document_fact_verification']
-    assert audits == second['document_fact_verification']
-    assert audits['status_counts'] == {'verified': 27}
-    assert audits['intake']['distinct_reports'] == 1
-    assert len(audits['soap_by_documentation']) == 3
-    assert all(group['encounters'] == 9 for group in audits['soap_by_documentation'].values())
+    if verify:
+        audits = first['document_fact_verification']
+        assert audits == second['document_fact_verification']
+        assert audits['planned'] == 27
+        assert audits['status_counts'] == {'verified': 27}
+        assert audits['intake']['distinct_reports'] == 1
+        assert len(audits['soap_by_documentation']) == 3
+        assert all(group['encounters'] == 9 for group in audits['soap_by_documentation'].values())
+    else:
+        assert 'document_fact_verification' not in first and 'document_fact_verification' not in second
 
     assert first['medication_name_discrepancies']['categories']['exact'] == 27
     assert second['medication_name_discrepancies']['additional_prescription_rate'] == 0.0

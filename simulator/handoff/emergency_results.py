@@ -8,13 +8,12 @@ from pathlib import Path
 import re
 from statistics import median, quantiles
 
-from sandbox.experiments.linked.contracts import digest, runtime_case
+from sandbox.experiments.linked.contracts import digest, linked_config_id, runtime_case
 from sandbox.experiments.linked.ed_order_actions import INDICATION_POLICY, indication_scope
 from sandbox.experiments.linked.ed_treatment_review import PROTOCOL as PRIMARY_DECISION_PROTOCOL
 from sandbox.experiments.linked.emergency import DESIGN, observed_clinical_stages, verified_closure
 from sandbox.experiments.linked import assignment_repeat, scenario_design
-from sandbox.experiments.linked.linked_acceptance import BASELINE_LABEL, attempt_label, linked_profiles
-from sandbox.experiments.linked.contracts import linked_config_id
+from sandbox.experiments.linked.linked_acceptance import BASELINE_LABEL, attempt_label
 from sandbox.experiments.linked.workflow_events import trace_counts
 from . import ed_metrics, order_actions
 
@@ -55,6 +54,11 @@ def drug_name(value):
     name=re.sub(r'\s+(?:iv|po|neb soln|neb|inhaler|tablet|capsule|ec|er|odt|sl|xr|sr|xl)\s*$', '', name)
     name=re.sub(r'\s+\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|%)\s*(?:tablet|capsule|vial|neb soln)?\s*$', '', name)
     return LABELS.get(name,name).strip()
+
+
+def recorded_names(values):
+    """Normalize source timeline names the same way as the reference regimen and the catalogue."""
+    return {drug_name(value) for value in values}
 
 
 PRIMARY_SCOPE = 'retrospective_ed_primary_condition_ingredient_reference'
@@ -243,9 +247,9 @@ def compare(evidence, reference, formulary, *, run=None):
             decisions = []
             for state, source in zip(states, timeline, strict=True):
                 actual = ingredients(state[code_field])
-                excluded = set(source['not_assessable'])
+                excluded = recorded_names(source['not_assessable'])
                 active = (actual if by_indication else actual & expected) - excluded
-                documented = (set(source['active']) & expected) - excluded
+                documented = (recorded_names(source['active']) & expected) - excluded
                 decisions.append({'offset_seconds': source['offset_seconds'],
                                   'matched': sorted(active & documented), 'missing': sorted(documented - active),
                                   'unexpected_active': sorted(active - documented),
@@ -465,9 +469,9 @@ def first_signature_comparison(run, reference, index):
         before = {ingredient for row in first['active'] if indication_scope(row['item']) == 'primary'
                   for ingredient in index.by_code[row['item']['drug_code']]}
         after = {ingredient for code in states[0]['primary_drug_codes'] for ingredient in index.by_code[code]}
-        metrics['first_signature_exact'] = after == set(source['active'])
+        metrics['first_signature_exact'] = after == recorded_names(source['active'])
         if first['order_id'] in run['artifacts']['ed_pharmacy_readback'] and run['artifacts']['ed_pharmacy_readback'][first['order_id']]['decision'] != 'not_applicable':
-            metrics['first_submission_exact'] = before == set(source['active'])
+            metrics['first_submission_exact'] = before == recorded_names(source['active'])
         return metrics
     if not submitted or not timeline or not order_history:
         return metrics
@@ -490,7 +494,7 @@ def first_signature_comparison(run, reference, index):
     before = primary(submitted['items'])
     after = primary([row['item'] for row in original['active']])
     if before is not None and after is not None:
-        recorded = set(source['active'])
+        recorded = recorded_names(source['active'])
         metrics.update(first_submission_exact=before == recorded, first_signature_exact=after == recorded)
     return metrics
 

@@ -1,4 +1,7 @@
-"""Check, start, resume, or audit a frozen TwinHospital experiment."""
+"""Check, start, audit and report a frozen TwinHospital experiment.
+
+An existing batch is never resumed or overwritten. Outpatient batches can run an audited recovery plan.
+"""
 
 import argparse
 from collections import Counter
@@ -21,6 +24,7 @@ from urllib.request import ProxyHandler, build_opener
 from sandbox.experiments.linked.native_his import isolated_port
 
 ROOT = Path(__file__).resolve().parents[1]
+CHECKOUT = ROOT.parent
 
 
 def read(path):
@@ -39,7 +43,9 @@ class RunConfig:
             raise ValueError('Unsupported HIS interface.')
         self.name = self.fields['batch']
         self.scenario_design = self.fields.get('scenario_design')
-        if self.scenario_design not in {'outpatient-v2', 'emergency-v1'} or self.fields.get('frozen_runtime'):
+        if self.fields.get('frozen_runtime'):
+            raise ValueError('Frozen-runtime configurations are no longer supported.')
+        if self.scenario_design not in {'outpatient-v2', 'emergency-v1'}:
             raise ValueError('Unsupported scenario design.')
         if self.scenario_design == 'emergency-v1' and self.mode == 'recover':
             raise ValueError('A paid outpatient recovery plan cannot resume an ED encounter.')
@@ -122,11 +128,21 @@ class RunConfig:
         return [str(x) for x in command]
 
 
+def require_private_location(path, message):
+    """Accept a path outside the repository checkout, or inside it only where Git ignores it."""
+    path = Path(path).resolve()
+    if not path.is_relative_to(CHECKOUT):
+        return
+    try:
+        ignored = subprocess.run(['git', '-C', CHECKOUT, 'check-ignore', '--quiet', '--', path]).returncode == 0
+    except OSError:
+        ignored = False
+    if not ignored:
+        raise ValueError(message)
+
+
 def save_key(path):
-    if path.is_relative_to(ROOT):
-        ignored = subprocess.run(['git', '-C', ROOT, 'check-ignore', '--quiet', '--', path])
-        if ignored.returncode != 0:
-            raise ValueError('Store the API key outside the checkout or in a Git-ignored path.')
+    require_private_location(path, 'Store the API key outside the checkout or in a Git-ignored path.')
     with warnings.catch_warnings():
         warnings.simplefilter('error', GetPassWarning)
         try:
@@ -237,7 +253,7 @@ def provision_his(config):
     for fixture in fixtures:
         command.extend(('--fixture', fixture))
     subprocess.run(command, check=True)
-    if config.mode in {'comparison', 'factorial', 'heldout', 'formal', 'repeat'}:
+    if config.mode in {'comparison', 'factorial', 'heldout', 'repeat'}:
         from sandbox.experiments.linked.native_observation import IsolatedObservationDB
 
         database = IsolatedObservationDB(config.deploy)
@@ -330,9 +346,11 @@ def main():
     actions.add_parser('status', help='Show closed-batch counts without printing case data.')
     launch = actions.add_parser('run', help='Preflight by default; use --execute to launch.')
     launch.add_argument('--execute', action='store_true')
-    audit_parser = actions.add_parser('audit', help='Analyze the closed batch; output stays local.')
-    audit_parser.add_argument('--observe-native', action='store_true')
-    report_parser = actions.add_parser('report', help='Summarize the comparison by paper application.')
+    audit_parser = actions.add_parser('audit', help='Check the closed batch; output stays local. An ED batch gets its '
+                                      'report without a reference; an outpatient batch gets the workflow audit.')
+    audit_parser.add_argument('--observe-native', action='store_true',
+                              help='Also read the isolated OpenHIS instance and compare it with the recorded read-backs.')
+    report_parser = actions.add_parser('report', help='Summarize the closed batch, scored against --reference if given.')
     report_parser.add_argument('--output', type=Path)
     report_parser.add_argument('--reference', type=Path, help='Private ED reference produced during case preparation.')
     args = parser.parse_args()
@@ -392,7 +410,7 @@ def main():
         preflight(cfg, command, session/'preflight.log', enforce_capacity=True)
         require_private_file(cfg.path('key_file'))
         verify_his(cfg)
-        if cfg.mode in {'comparison','recover','factorial','heldout','formal','repeat'}:
+        if cfg.mode in {'comparison','recover','factorial','heldout','repeat'}:
             from sandbox.experiments.linked.campaign import admission_status
             from sandbox.experiments.linked.native_observation import IsolatedObservationDB
 

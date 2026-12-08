@@ -16,7 +16,7 @@ from sandbox.experiments.linked.history_examples import FILENAME as HISTORY_FILE
 from sandbox.experiments.linked.provider import check_data_policy
 from sandbox.experiments.linked.run_batch import select_cases
 
-from .run import ROOT, RunConfig, read
+from .run import ROOT, RunConfig, read, require_private_location
 
 
 BUNDLE_VERSION = 'twinhospital.inputs/1'
@@ -95,8 +95,7 @@ def inputs(manifest, case_files):
 
 def pack(args):
     target = args.output.resolve()
-    if target.is_relative_to(ROOT):
-        raise ValueError('Keep case bundles outside the source checkout.')
+    require_private_location(target, 'Keep case bundles outside the checkout or in a Git-ignored path.')
     manifest = args.manifest
     if manifest is None and not args.case:
         data = ROOT.parent / 'data'
@@ -256,8 +255,9 @@ def configure(args):
             raise ValueError('--medication-names-only requires an ED comparison bundle.')
         fields['medication_names_only'] = True
     if getattr(args, 'verify_document_facts', False):
-        if scenario_design != 'emergency-v1':
-            raise ValueError('--verify-document-facts requires an ED case bundle.')
+        if not fields.get('medication_names_only'):
+            # Only the medication-name report reads the document audits.
+            raise ValueError('--verify-document-facts requires --medication-names-only.')
         fields['verify_document_facts'] = True
     if HISTORY_FILENAME in receipt['files']:
         fields['historical_examples'] = str(bundle / HISTORY_FILENAME)
@@ -335,7 +335,8 @@ def main():
     setup.add_argument('--medication-names-only', action='store_true',
                        help='Sign exact catalogue names for the ED medication-list pilot.')
     setup.add_argument('--verify-document-facts', action='store_true',
-                       help='Verify the intake handoff and the draft and locked SOAP notes against their sources.')
+                       help='Verify the intake handoff and the draft and locked SOAP notes against their sources. '
+                            'Requires --medication-names-only.')
     setup.add_argument('--provider', type=Path, default=ROOT / 'config/provider.example.json')
     setup.add_argument('--data-policy', type=Path)
     setup.add_argument('--his-interface', choices=('native', 'fhir-r4', 'wst-846'), default='fhir-r4')

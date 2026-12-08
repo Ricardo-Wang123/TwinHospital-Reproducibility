@@ -40,6 +40,6 @@ Gładysz et al. (2026, workflows 3–4) describe clinician dictation and full-en
 
 ## Matched comparisons
 
-One assignment is one source case under one three-stage configuration. Stage comparisons pair the same source case and hold the other two conditions fixed. For example, compare A2–B3–C1 with A3–B3–C1 to see how the timing of the intake report changes the physician's questions and any later rework.
+One assignment is one source case under one three-stage configuration. Stage comparisons pair the same source case and hold the other two conditions fixed. For example, compare A2–B3–C1 with A3–B3–C1 to see how the timing of the intake report changes the physician's questions and any later rework. The name-based report does not yet compute these paired contrasts ([measures](../results/README.md#emergency-department-study)).
 
 In the ED design, the physician records the disposition after the approved order is signed and before finalizing the note. Completion requires the same encounter's signed medication orders and locked ED note with the physician's disposition. After closure, the evaluator measures agreement with the documented primary-condition medication names and agreement with the observed ED destination. All configurations share the same source results. Workload includes physician lookups and excludes specimen processing and report turnaround. Same-hospital admission ends at the ED handoff. [Reported outcomes](../results/README.md)

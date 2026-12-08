@@ -280,7 +280,10 @@ def score(root, spec, reference_path, output, *, reference_kind=None, secondary_
             raise ValueError(f'Missing scoring reference for {cid}')
         directory = directory_for_case({'formulary_directory': case['formulary']}, case['path'])
         keys = catalogue_keys(directory.orderable_names)
-        if reference_kind == 'clinician_primary' and ref == {'status': 'insufficient_evidence'}:
+        if ref == {'status': 'insufficient_evidence'}:
+            if reference_kind != 'clinician_primary':
+                raise ValueError(f'{cid}: an insufficient-evidence answer can only be scored as the primary '
+                                 f'clinician reference, not as a {reference_kind} reference')
             expected = None
         else:
             expected = prescription_reference(ref, keys)

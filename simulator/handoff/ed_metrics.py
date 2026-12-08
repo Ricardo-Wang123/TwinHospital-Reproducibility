@@ -44,6 +44,11 @@ NOTE_WORK = {'brief_documentation', 'note_supplementation', 'documentation',
              'note_review', 'note_rework', 'attestation'}
 
 
+def icd_system(system):
+    """Read 'ICD-10-CM' from either the short name or an HL7 system URI."""
+    return system.rstrip('/').rsplit('/', 1)[-1].upper() if isinstance(system, str) else None
+
+
 def diagnosis_group(code, system):
     if not isinstance(code, str) or system not in DIAGNOSIS_GROUPS:
         return None
@@ -54,25 +59,29 @@ def diagnosis_group(code, system):
 
 def compare_initial_ed_diagnosis(run, reference):
     """Read the first completed physician assessment and score its primary code."""
+    assessment = next((call['response'] for call in scenario_design.completed_calls(run)
+                       if call.get('role') == 'doctor' and call.get('observation', {}).get('action') == 'assess'
+                       and call.get('response', {}).get('action') == 'assessment_complete'), None)
+    return score_primary_diagnosis(None if assessment is None else assessment.get('diagnoses'), reference,
+                                   assessed=assessment is not None)
+
+
+def score_primary_diagnosis(diagnoses, reference, *, assessed=True):
+    """Score a unique primary diagnosis against the source ED diagnosis; only 'scored' enters the rates."""
     source = (reference or {}).get('ed_primary_icd') or {}
     ref_code = source.get('code')
     ref_system = f"ICD-{source.get('icd_version')}-CM"
     ref_group = diagnosis_group(ref_code, ref_system)
     if ref_group is None:
         return {'status': 'missing_reference' if not ref_code else 'unsupported_reference'}
-    assessment = next((call['response'] for call in scenario_design.completed_calls(run)
-                       if call.get('role') == 'doctor' and call.get('observation', {}).get('action') == 'assess'
-                       and call.get('response', {}).get('action') == 'assessment_complete'), None)
-    if assessment is None:
+    if not assessed:
         return {'status': 'missing_assessment'}
-    diagnoses = assessment.get('diagnoses')
     primary = [item for item in diagnoses if isinstance(item, dict) and item.get('primary') is True
                ] if isinstance(diagnoses, list) else []
     if len(primary) != 1 or not isinstance(primary[0].get('code'), str) or not primary[0]['code'].strip():
         return {'status': 'missing_unique_primary'}
     code = primary[0]['code']
-    system = primary[0].get('system')
-    system = system.rstrip('/').rsplit('/', 1)[-1].upper() if isinstance(system, str) else None
+    system = icd_system(primary[0].get('system'))
     if system not in DIAGNOSIS_GROUPS:
         return {'status': 'unsupported_system'}
     group_match = diagnosis_group(code, system) == ref_group
@@ -378,12 +387,12 @@ def artifact_measures(run, stages, reference, group, *, note_checks=None):
     source_code = (reference or {}).get('ed_primary_icd')
     if source_code and attempts and isinstance(attempts[0].get('assessment'), dict):
         source_group = diagnosis_group(source_code['code'], 'ICD-' + str(source_code['icd_version']) + '-CM')
-        if source_group != group:
+        if source_group is not None and source_group != group:
             raise ValueError('The held-out ED diagnosis and enrollment stratum differ.')
-        diagnoses = attempts[0]['assessment'].get('diagnoses')
-        primary = [d for d in diagnoses if isinstance(d, dict) and d.get('primary') is True] if isinstance(diagnoses, list) else []
-        result['initial_diagnosis_group_match'] = (
-            len(primary) == 1 and diagnosis_group(primary[0].get('code'), primary[0].get('system')) == source_group)
+        # The same definition and denominator as the name-based report's initial diagnosis measure.
+        scored = score_primary_diagnosis(attempts[0]['assessment'].get('diagnoses'), reference)
+        if scored['status'] == 'scored':
+            result['initial_diagnosis_group_match'] = scored['group_match']
 
     conversation = first_treatment_dialogue(run)
     if isinstance(conversation, list):

@@ -5067,7 +5067,13 @@ class _Execution:
         self.result["artifacts"]["attested_note"] = {"note_id": note_id, "version": version,
             "content": deepcopy(content), "status": "locked"}
         if verify_facts:
-            persisted = document_facts.locked_note_body({'events': self.events})
+            try:
+                persisted = document_facts.locked_note_body({'events': self.events})
+            except (WorkflowFailure, KeyError, IndexError, ValueError, TypeError) as exc:
+                # Classify a malformed locked readback as close_ed_encounter would.
+                if self.medication_names_only:
+                    raise TechnicalWorkflowFailure('openhis_readback_mismatch', str(exc)) from exc
+                raise
             self.result['artifacts']['soap_fact_verification'] = {
                 'policy': document_facts.POLICY,
                 'draft': document_facts.score_soap(first_version['content'], writer_facts,

@@ -475,3 +475,72 @@ def test_shared_intake_waits_for_a_contended_filesystem_lock(tmp_path, monkeypat
     cached = intake.shared_report(tmp_path, identity, 'second', lambda: pytest.fail('Report collected twice'))
     assert len(lock_calls) == 3
     assert saved == cached and cached['source_run_id'] == 'first'
+
+
+def test_fhir_export_refuses_name_based_runs(signed_visit):
+    run, receipts, products, _ = signed_visit
+    run["medication_names_only"] = True
+    with pytest.raises(ValueError, match="Name-based ED runs"):
+        signed_document(run, receipts, products)
+
+
+def test_private_location_guard_covers_the_whole_checkout(tmp_path):
+    from handoff.run import CHECKOUT, require_private_location
+    # data/ is outside simulator/ and, apart from the frozen cohort, not ignored by Git.
+    with pytest.raises(ValueError, match='outside the checkout'):
+        require_private_location(CHECKOUT / 'data' / 'fixture_extract', 'Keep it outside the checkout.')
+    require_private_location(tmp_path / 'bundle', 'Keep it outside the checkout.')
+
+
+def test_code_fingerprint_hashes_every_engine_module_it_imports():
+    import ast
+    from sandbox.experiments.linked import run_batch
+    linked = Path(run_batch.__file__).parent
+    simulator = linked.parents[2]
+    prefix = 'sandbox.experiments.linked.'
+
+    def location(name):
+        return simulator / name if name.startswith('agents/') else linked / name
+
+    def imported(name):
+        package = Path(name).parent
+        found = set()
+        for node in ast.walk(ast.parse(location(name).read_text(encoding='utf-8'))):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            if node.level:
+                base = package
+                for _ in range(node.level - 1):
+                    base = base.parent
+                targets = ([base / node.module.replace('.', '/')] if node.module
+                           else [base / alias.name for alias in node.names])
+            elif (node.module or '').startswith(prefix):
+                targets = [Path(node.module[len(prefix):].replace('.', '/'))]
+            else:
+                continue
+            found.update(module for module in (target.with_suffix('.py').as_posix() for target in targets)
+                         if location(module).is_file())
+        return found
+
+    hashed = set(run_batch.code_fingerprint())
+    seen, pending = set(), sorted(hashed)
+    while pending:
+        name = pending.pop()
+        if name not in seen:
+            seen.add(name)
+            pending.extend(imported(name) - seen)
+    assert seen <= hashed, sorted(seen - hashed)
+
+
+@pytest.mark.parametrize(("reference", "expected"), [
+    ({"code": "E11.9", "icd_version": 10}, True),
+    ({"code": "25000", "icd_version": 9}, None),
+])
+def test_product_code_report_scores_the_initial_diagnosis_like_the_name_report(reference, expected):
+    from handoff.ed_metrics import artifact_measures, score_primary_diagnosis
+    diagnoses = [{"code": "E11.65", "system": "http://hl7.org/fhir/sid/icd-10-cm", "primary": True}]
+    run = {"artifacts": {"prescribing_attempts": [{"assessment": {"diagnoses": diagnoses}}]}, "events": [], "calls": []}
+    measures = artifact_measures(run, {}, {"ed_primary_icd": reference}, "type2_diabetes", note_checks={})
+    assert measures["initial_diagnosis_group_match"] is expected
+    scored = score_primary_diagnosis(diagnoses, {"ed_primary_icd": reference})
+    assert (scored["group_match"] if scored["status"] == "scored" else None) is expected

@@ -10,7 +10,7 @@ from sandbox.experiments.linked.case_preparation.case_contract import build_case
 from sandbox.experiments.linked.case_preparation.mimic_reader import extract_seeds, inspect_source
 
 from .inputs import write
-from .run import ROOT
+from .run import require_private_location
 
 
 def main():
@@ -30,8 +30,12 @@ def main():
         print(json.dumps(inspect_source(args.source), indent=2))
         return
     output, key = args.output.resolve(), args.identity_key.resolve()
-    if output.is_relative_to(ROOT) or key.is_relative_to(ROOT):
-        parser.error('Keep patient-derived files and the identity key outside the checkout.')
+    for path in (output, key):
+        try:
+            require_private_location(path, 'Keep patient-derived files and the identity key outside the checkout '
+                                           'or in a Git-ignored path.')
+        except ValueError as error:
+            parser.error(str(error))
     if output.exists():
         parser.error('Choose a new historical-starter output directory.')
     if not key.exists():

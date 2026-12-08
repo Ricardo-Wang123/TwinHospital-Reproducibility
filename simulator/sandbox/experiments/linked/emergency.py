@@ -874,6 +874,14 @@ def signed_medications(run, patient, encounter):
             **({'signed_order_states': states} if history else {})}
 
 
+def stored_note_body(doc):
+    """Parse the single JSON text node of a locked OpenHIS note readback."""
+    editor = json.loads(doc['content']) if isinstance(doc['content'], str) else doc['content']
+    content = editor['content']
+    require(len(content) == 1 and len(content[0]['content']) == 1, 'unexpected stored document structure')
+    return json.loads(content[0]['content'][0]['text'])
+
+
 def signed_note(run, patient, encounter, *, approved_order=None):
     artifacts = run['artifacts']
     note = artifacts['attested_note']
@@ -883,10 +891,7 @@ def signed_note(run, patient, encounter, *, approved_order=None):
             and note['version'] == lock['data']['version'] and str(doc['id']) == str(lock['data']['document_id'])
             and str(doc.get('patientId')) == patient and str(doc.get('encounterId')) == encounter,
             'locked document binding mismatch')
-    editor = json.loads(doc['content']) if isinstance(doc['content'], str) else doc['content']
-    content = editor['content']
-    require(len(content) == 1 and len(content[0]['content']) == 1, 'unexpected stored document structure')
-    body = json.loads(content[0]['content'][0]['text'])
+    body = stored_note_body(doc)
     disposition = body.get('ed_disposition') or {}
     require(body == note['content'] and bool(body.get('text', '').strip()) and
             disposition == artifacts['ed_disposition'] and disposition.get('code') in DISPOSITIONS

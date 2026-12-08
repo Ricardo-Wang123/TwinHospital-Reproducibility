@@ -41,7 +41,7 @@ Set `MIMIC_IG_PACKAGE` to the extracted `package/` folder of the [MIMIC implemen
 
 ## Export a signed encounter
 
-The FHIR gateway imports the historical collection as a resource parameter of the project-defined `$th-history-fhir-import` operation. It persists the history in the encounter's local study store. The physician's chart index and page queries run against that store. The ED route imports the source-structured chart via `$th-history-ed-chart-import`. Native OpenHIS persists the signed orders and locked ED note.
+The FHIR gateway imports the historical collection as a resource parameter of the project-defined `$th-history-fhir-import` operation. It persists the history in the encounter's local study store. The physician's chart index and page queries run against that store. The ED route imports the source-structured chart via `$th-history-ed-chart-import`. Native OpenHIS persists the signed orders and locked ED note. The export needs structured orders. It refuses name-based runs (`--medication-names-only`), which record drug names without product, dose or route.
 
 ```sh
 python -m handoff.fhir_visit --run "$RUN_JSON" --receipts "$NATIVE_JOURNAL" \

@@ -53,3 +53,15 @@ def test_only_product_specific_signed_decisions_count_as_named_omissions():
     with pytest.raises(ValueError):
         validate_omitted_products(state['considered_not_ordered'], visible_codes={'MIM-FIXTURE'},
                                   active_codes={'MIM-FIXTURE'})
+
+
+def test_source_timeline_names_are_normalized_like_the_reference_regimen():
+    directory = [{'name': 'albuterol', 'drug_code': 'MIM-FIXTURE'}]
+    reference = {'scope': PRIMARY_SCOPE, 'continued': ['albuterol sulfate'], 'added': [], 'disposition': 'home',
+                 'order_timeline': [{'offset_seconds': 1, 'active': ['albuterol sulfate'], 'not_assessable': []}]}
+    state = {'offset_seconds': 1, 'primary_drug_codes': ['MIM-FIXTURE'], 'other_drug_codes': [], 'transactions': [],
+             'physician_call': 1, 'reason': 'Continue the fixture inhaler.'}
+    evidence = {'disposition': 'home', 'ed_order_indication_policy': INDICATION_POLICY, 'signed_order_states': [state]}
+    decision = compare(evidence, reference, directory)['signed_decisions'][0]
+    assert (decision['matched'], decision['missing'], decision['unexpected_active']) == (['albuterol'], [], [])
+    assert decision['agreement'] is True

@@ -51,6 +51,9 @@ def verify_medication_lines(items, native_ids, rows, doctor_id, catalog_mapping)
 
 
 def signed_document(run, receipts, formulary, *, catalog_mapping=None):
+    if run.get("medication_names_only") or "prescription_business_state" not in run.get("artifacts", {}):
+        raise ValueError("FHIR export needs a structured signed order with product, dose and route. "
+                         "Name-based ED runs record drug names only and cannot be exported.")
     verified = {}
     for row in receipts:
         result = row["result"]
