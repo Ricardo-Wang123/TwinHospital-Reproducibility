@@ -1,6 +1,6 @@
 # Case data
 
-The two-stage study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target. The active evaluation uses the exact drug names in the linked ED order evidence. [Study design](../study/README.md) · [Run instructions](../simulator/README.md)
+The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target. The active evaluation uses the exact drug names in the linked ED order evidence. [Study design](../study/README.md) · [Run instructions](../simulator/README.md)
 
 ## Index ED encounter
 
@@ -34,7 +34,7 @@ For source-aligned ED replay, enable `--align-source-notes` during single-prescr
 | `patients/<case_id>/开诊摘要.json` | The opening complaint and triage observations, the physician's runtime IPS-based summary, and dated historical evidence. |
 | `manifest.json` · `cases/<case_id>.json` | Selected cases and their time-restricted MAS inputs. |
 | `formulary_directory.json` · `catalog.json` · `products.sql` | Shared literal names, native product IDs and private OpenHIS fixture. Fully specified presentations retain their original fields. Additional names come from eligible MIMIC-FHIR medication terms and product-coded MIMIC eMAR detail rows. |
-| `history.private.sqlite` | Optional index of other patients used by the earlier three-stage protocol. Cohort preparation excludes the study patients. The private input bundle records its checksum. |
+| `history.private.sqlite` | Optional index of other patients available to the three-stage ED protocol. Cohort preparation excludes the study patients. The private input bundle records its checksum. |
 | `reference.private.json` | Evaluator-only primary-condition ingredients, continuation/addition status, medication evidence, ED disposition and visit linkage. |
 
 Use the aligned directory as the input to the study planner. The planner resolves its case files and shared formulary and binds the historical reference by checksum. [Freeze the cases](../simulator/README.md#run-an-experiment)

@@ -1,12 +1,12 @@
 # OpenHIS runtime and deployment
 
-The ED study registers the visit, confirms the issued medication names and records the treating physician’s disposition in a dedicated one-field form for that patient and encounter. The broader interfaces below also serve the archived workflows. [Current study](../study/README.md)
+The three-stage ED study registers the visit, verifies its final pharmacy-approved medication names, and reads back the physician-signed, locked ED note and disposition. [Current study](../study/README.md)
 
 TwinHospital uses OpenHIS 2.0.5 to register outpatient visits, store signed orders and notes, and record simulated cash payments. The `outpatient-v2` run guide uses the TwinHospital FHIR R4 operation bridge. The bridge translates each request into an OpenHIS business operation and returns the recorded state.
 
-The native registration service creates an ambulatory OpenHIS registration for the simulated ED encounter. The current study binds the issued order and the locked disposition form to this registration. The earlier documentation protocol additionally bound a signed note and ED disposition to the same visit.
+The native registration service creates an ambulatory OpenHIS registration for the simulated ED encounter. This registration links the approved order, the locked note and ED disposition to the same patient and visit.
 
-## Bundled assets
+## Runtime and deployment assets
 
 | Asset | Contents |
 | --- | --- |
@@ -14,7 +14,7 @@ The native registration service creates an ambulatory OpenHIS registration for t
 | `openhis-backend-source-2.0.5.tar.gz` | Java and Maven source corresponding to the packaged backend, with upstream notices. |
 | [Deployment configuration](../simulator/deploy/openhis-experiment/compose.yaml) | Docker Compose services for the isolated backend, database and gateway. |
 
-The two archives are included in the software download under this directory.
+The ACL source ZIP contains the deployment configuration and bridge. Supply the OpenHIS runtime from your installation. Set `OPENHIS_RUNTIME_ARCHIVE` to its archive when following the simulator setup guide.
 
 ## Start OpenHIS
 
@@ -87,7 +87,7 @@ The main comparison uses FHIR R4. For an optional transport comparison, run WS/T
 | --- | --- |
 | Registration | OpenHIS returns the patient and encounter identifiers. TwinHospital records the queue entry against that encounter. |
 | Consultation | The adapter confirms the attending physician and reception state. The physician selects diagnoses from the available catalogue. |
-| Prescribing | The physician signs a nonempty, deduplicated prescription. The earlier pharmacy-review protocol additionally sends each version for review and permits physician revisions within the decision. The adapter reads back the superseded and current versions, the states of withdrawn medication lines, and the linked pharmacy reviews. |
+| Prescribing | The physician signs a nonempty, deduplicated prescription. The ED protocol sends each version for review and permits physician revisions within the decision. The adapter reads back the superseded and current versions, the states of withdrawn medication lines, and the linked pharmacy reviews. |
 | Documentation | The physician submits the final note. The adapter retrieves the locked version and checks its encounter binding. |
 | Settlement | The cashier operation retrieves the medication charges attached to the signed order, records local cash settlement, and checks the payment and amount. |
 

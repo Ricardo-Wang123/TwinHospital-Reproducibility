@@ -1,41 +1,76 @@
-# Medication selection and ED disposition agreement
+# Outcome measures and reports
 
-Each verified assignment contributes the drug names read back from its physician-signed OpenHIS order. The evaluator converts the signed and reference names to lowercase and counts each distinct name once. OpenHIS receipts retain the original spelling and product ID. Let **S** be the resulting signed set.
+## Emergency department study
 
-Protocol v3 also records a binary ED disposition for each verified assignment. The evaluator compares the locked choice with the frozen MIMIC-IV-ED `edstays.disposition` label, independently of the medication reference. `summary.json` reports planned, registered and matched counts, agreement among registered choices, and a reference-by-registered count table overall and for each workflow. All 100 reference encounters ended in admission. Earlier protocols have no disposition score.
-
-For the historical comparison, **R** is the set of recorded MIMIC names. A physician reference can allow multiple sets. Each `and` clause contributes one required drug, and adjacent alternatives joined by `or` form a single clause. For example, `a or b and c` permits exactly {a, c} and {b, c}. Signing both alternatives adds one drug. For partial agreement, **R** is the permitted set with the fewest missing plus extra names. Ties favor more matched names and then lexical order. The private report includes the original choice groups and the particular set used for each comparison.
-
-| Measure | Definition |
+| Outcome | Unit and denominator |
 | --- | --- |
-| Reference-name recall | Number of names in both sets divided by the size of R, for nonempty R |
-| Exact-set agreement | 1 if S equals R, otherwise 0 |
-| Signed-name precision | Number of names in both sets divided by the size of S |
-| Four discrepancy categories | Exact, omissions only, additions only, or both. An omission is a name in R absent from S. An addition is a name in S absent from R. |
+| Clinical closure | Assignments with a verified nonempty, pharmacy-approved final prescription and a locked note containing the physician's disposition, divided by all planned assignments. |
+| Principal-condition regimen | Compare the distinct names on the final approved prescription with the documented names for the principal condition. Recall divides matched names by reference names. Precision divides matched names by signed names. Exact agreement requires equal sets under the frozen name-scoring rule. |
+| Prescribing evidence | The private report joins the available source inventory, chart delivery, reading receipts, medication advice and the physician's signed decision. It preserves reasons at the specificity recorded by the physician. |
+| Disposition agreement | Matching physician decisions divided by closures with a paired reference. The ED-to-ward cohort provides admission positives only. |
+| Consultation | Count physician questions before the prescription is first signed. In A2 and A3, use the report receipt to count questions after reading. Match the initial assessment with the source ED diagnosis group. |
+| Pharmacy review | Count an explicit pharmacist return for each round requiring physician action. Monitoring advice on an approved prescription is retained with the review. Report technical verification blocks separately. The version chain retains the initial signature, review findings, revisions, replacement read-back and final approval. |
+| Documentation | Compare the first complete draft with the locked physician-confirmed note after whitespace normalization. Count physician text edits from the version chain. Check the authored final-order and disposition entries against the same-encounter OpenHIS read-back. |
+| Within-stage time | For A1–A3, measure registration to the physician opening the consultation. For C1–C3, measure the first saved complete draft to the verified lock of the same note. The summary reports the median, quartiles and number of observed pairs in seconds. The end-to-end interval runs directly from verified registration to verified lock of the same encounter’s note. First submission for pharmacy review marks the prescribing boundary. An absent intermediate timestamp leaves only the affected stage intervals unmeasured. All durations use the run clock. Source specimen-processing and report-turnaround intervals add no simulated workload. Physician lookups count as work. |
 
-Each workflow's agreement measures are averaged over patients with a verified signed prescription and an evaluable reference, with one observation per patient. Catalogue coverage is computed for the supplied reference. A physician's explicit decision to prescribe no drug makes any issued drug an addition. Insufficient evidence is reported as a separate case count and excluded from reference-based comparisons. All 18 paired workflow contrasts use 2,000 disease-stratified patient bootstrap draws. A partial dataset reports planned and verified assignments and the number of scored patients in each workflow. The single-round design estimates agreement at the fixed seed. Across-seed repeatability is available only for archived three-seed plans.
+The closure denominator includes incomplete assignments. Historical agreement measures concordance with the recorded visit. Workload combines all logged attempts for an assignment and includes physician work before consultation, consultation and later review. Elapsed time uses the selected attempt's clock, preserved through continuation. The stage counts include verified prescription and note read-backs from partially completed visits.
 
-The historical report and the primary physician report have independent reference digests and output directories. For an unchanged set of completed runs, both reports carry the same signed-readback digest. The scorer reads persisted encounters and verifies native receipts without calling a model or writing a new order. [Scorer](../simulator/handoff/rx_scores.py) · [Run instructions](../simulator/README.md)
+The indication is fixed when the physician signs the order. Older runs without signed indications use the legacy scoring method in a separate batch. Execution signals are counted across attempts. A recovery links an observed repair to its triggering event.
 
-## Workflow activity and elapsed time
+```sh
+python -m handoff.run --config "$RUN" audit --observe-native
+python -m handoff.run --config "$RUN" report --reference "$ED_COHORT/reference.private.json"
+```
 
-Protocol v3 reports 14 descriptive measures for verified encounters, including those without a medication reference. Each workflow reports the number of observations, mean, median and quartiles. Each physician utterance counts as one dialogue turn even if it contains several questions. A2 and A3 use the recorded report-read boundary to count subsequent turns. Timing intervals require two original, verified events on the same workflow clock. Archived v2 reports retain the 12 measures available through medication issuance.
+## Document fact verification
 
-| Measure | Observation |
+Configure `emergency-v1` with `--medication-names-only --verify-document-facts`. The private assignment report retains the source and content hashes, section counts and individual findings. The main counts distinguish **support** (supported checkable claims divided by checkable claims) from **coverage** (distinct supported source facts divided by eligible source facts). A zero denominator yields an undefined rate.
+
+| Document | Reference and unit |
 | --- | --- |
-| Physician turns before the first assessment | Physician dialogue turns through the first completed consultation assessment |
-| Physician turns after reading the intake report | Physician turns after report reading through that assessment in A2 and A3 |
-| Patient dialogue turns | Patient utterances recorded in the encounter transcript |
-| Physician actions | Accepted physician actions, including the scripted opening |
-| Targeted chart queries | Physician history lookup events carrying a search term |
-| Physician catalogue searches | Physician medication-name search requests |
-| Intake report read time | Elapsed time of the physician's A2 or A3 report-reading call |
-| Cumulative model call time | Sum of the recorded durations of all role calls in the encounter |
-| Registration to consultation | Verified registration to verified consultation start |
-| Consultation to medication choice | Consultation start to the physician's final medication-name decision |
-| Medication choice to verified issuance | Final decision to verified OpenHIS issuance |
-| Registration through stage B | Verified registration to medication issuance readback (`registration_to_issue_seconds`) |
-| Stage C | Medication issuance readback to disposition registration readback (`issue_to_disposition_seconds`) |
-| End-to-end system time | Verified registration to disposition registration readback (`registration_to_disposition_seconds`) |
+| A2/A3 intake report | Match each structured fact, including its identifier, topic, status and value, to the patient facts elicited during intake. Correctly recorded unknowns are counted separately. Check the rendered report, risk flags and unanswered questions. A2 and A3 share one frozen report per case. A1 has no separate report. |
+| First complete SOAP note | Use only facts available to its writer. C2 receives physician dictation and the common clinical fields. C3 receives the dialogue, physician addendum and common clinical fields. |
+| Signed SOAP note | Read the locked document from OpenHIS and score its Subjective, Objective and Assessment sections against the treating physician’s available sources. Preserve both version-specific denominators. |
+| Plan | Compare authored medication names and disposition to the approved order and the same encounter’s recorded destination. The stored Plan also carries a separately checked order block written by the system. |
 
-The elapsed times describe execution of the simulator and OpenHIS. A1 contributes no intake-report observations. Cumulative model time includes recorded unsuccessful model calls on the same assignment. Queue waiting contributes to elapsed encounter time once registration has occurred. On resumption the scorer can recover the original timestamp from the assignment checkpoint by matching the transaction, receipt and encounter clock. The summary reports timing coverage. An otherwise finished panel with missing required boundaries is marked `incomplete_timing`. Its affected assignments are listed in `timing_audit.private.json`; the persisted clinical choices remain available for scoring.
+For each SOAP section, the verifier indexes up to 12 unique source statements of at most 320 characters each. A checkable line cites a source identifier and its text in the appropriate section. A recorded measurement may omit its time qualifier. A stated time, value and unit must match the source. Repeating an identical citation earns no additional credit. Untagged narrative and malformed identifiers are counted as unscored lines. Assessment support measures faithful reporting of the physician’s recorded diagnosis and certainty. A low coverage score warrants inspection of the narrative before attributing a clinical omission. [Verifier](../simulator/sandbox/experiments/linked/document_fact_verification.py)
+
+## Metrics for `outpatient-v2`
+
+The comparison writes a Markdown report and a JSON summary. The JSON records the workflow version, hospital interface, and model IDs.
+
+| Measure | Calculation |
+| --- | --- |
+| Clinical artifacts | For each condition, count observed encounter traces, signed prescriptions, and locked notes. The JSON also counts runs with an original prescription candidate. The encounter files retain the intake report when present, prescription versions and pharmacist decisions, and note drafts. |
+| History collection | Count direct physician questions in the consultation record frozen at the first submitted prescription. Count patient answers during AI intake, consultation and medication reconciliation separately. |
+| Pharmacist returns | Among encounters that reached pharmacist review, report first-round returns, encounters ever returned, and total and mean returned rounds. Each blocking pharmacist decision counts once. Encoding-only revisions and verified payments after a return are reported separately. |
+| Documentation edits | Compare successive saved versions. Count physician edits and rewrites that changed the note text. An unchanged signature adds no edit. |
+| Modeled workload | Apply the configured activity weights to the physician and pharmacist separately and sum their work for each visit. Patient turns and API latency are reported separately. C3 supplementation is charged when the physician supplies an addendum. |
+| Elapsed execution | Per visit, partition registration read-back to medication payment at the first submitted candidate, signed order and locked note. Each interval requires observed endpoints on one clock. |
+| Matched workload | Within verified-paid visits, compare the assisted condition with its baseline for the same case and the same other two conditions. Average the differences within each source history, then weight each contributing history equally. When each represented diagnosis stratum has at least two contributing histories, the report adds a 95% interval from resampling histories within strata. |
+| Encounter completion | For each whole-visit configuration, divide visits that pass the workflow checks and have a verified signed order, locked note, and matching medication payment in OpenHIS by all assigned visits. The denominator includes unpaid, unfinished, and undispatched assignments. |
+
+The report derives these measures from the run traces and the OpenHIS audit. [Per-encounter measures](../simulator/sandbox/experiments/linked/scenario_design.py) · [Activity weights](../simulator/sandbox/experiments/linked/clinical.py) · [Matched workload calculation](../simulator/results/summarize_paid_runs.py)
+
+### Score clinical content for your cases
+
+Before running, identify the required facts, acceptable values, and source for each case. Store the references in `evaluation` for use with the saved artifacts. Apply the same criteria to every condition being compared. [Case and evaluation fields](../data/README.md#runtime-case-json)
+
+| Measure | Scoring procedure |
+| --- | --- |
+| History coverage and contradictions | Evaluate the physician's history at first candidate submission in all three conditions. Divide correctly captured required facts by assessable required facts. Divide contradictory assertions by assessable assertions. Score the original AI report separately in A2 and A3. |
+| Note quality | Score the first full draft and the physician-signed note separately against the accessible case facts, actual dialogue, observed findings and signed prescription. Record contradictory, unsupported and indeterminate assertions separately. |
+| Prescription content | Apply the frozen medication and case criteria to the first submitted candidate. Divide satisfied criteria by assessable criteria and report coverage. Keep the final order and all revisions available for comparison. |
+
+These content measures require an assessment of the artifacts using the reference you supply. `handoff.run report` generates the operational measures above.
+
+## Generate an outpatient comparison report
+
+From the simulator directory, run the commands below for a completed outpatient comparison batch. `RUN` points to the batch's `run.local.json`. Keep the OpenHIS instance available for the state read-back.
+
+```sh
+.venv/bin/python -m handoff.run --config "$RUN" audit --observe-native
+.venv/bin/python -m handoff.run --config "$RUN" report
+```
+
+The runner writes `reader_results/REPORT.md` and `reader_results/summary.json` in the run configuration directory. [Report implementation](../simulator/handoff/reader_report.py) · [Run configuration](../simulator/README.md#run-the-comparison)

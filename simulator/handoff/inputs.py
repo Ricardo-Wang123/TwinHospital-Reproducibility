@@ -255,6 +255,10 @@ def configure(args):
         if args.mode != 'comparison' or scenario_design != 'emergency-v1':
             raise ValueError('--medication-names-only requires an ED comparison bundle.')
         fields['medication_names_only'] = True
+    if getattr(args, 'verify_document_facts', False):
+        if scenario_design != 'emergency-v1':
+            raise ValueError('--verify-document-facts requires an ED case bundle.')
+        fields['verify_document_facts'] = True
     if HISTORY_FILENAME in receipt['files']:
         fields['historical_examples'] = str(bundle / HISTORY_FILENAME)
         fields['history_library_sha256'] = receipt['files'][HISTORY_FILENAME]
@@ -330,6 +334,8 @@ def main():
     setup.add_argument('--quick', action='store_true', help='Run three predefined whole-visit configurations.')
     setup.add_argument('--medication-names-only', action='store_true',
                        help='Sign exact catalogue names for the ED medication-list pilot.')
+    setup.add_argument('--verify-document-facts', action='store_true',
+                       help='Verify the intake handoff and the draft and locked SOAP notes against their sources.')
     setup.add_argument('--provider', type=Path, default=ROOT / 'config/provider.example.json')
     setup.add_argument('--data-policy', type=Path)
     setup.add_argument('--his-interface', choices=('native', 'fhir-r4', 'wst-846'), default='fhir-r4')

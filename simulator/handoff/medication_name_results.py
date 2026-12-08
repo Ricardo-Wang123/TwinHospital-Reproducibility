@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from sandbox.experiments.linked import assignment_repeat
+from sandbox.experiments.linked import assignment_repeat, document_fact_verification
 from sandbox.experiments.linked.contracts import WorkflowFailure
 from sandbox.experiments.linked.emergency import receipt, verified_closure
 from sandbox.experiments.linked.formulary_search import directory_for_case
@@ -217,6 +217,15 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
             row['verified_signatures_with_rationale'] = len(versions)
         if run['artifacts'].get('ed_note_approved_order') is not None:
             row['openhis_note_medication_plan_verified'] = True
+        if policy := spec.get('document_fact_verification_policy'):
+            condition = profiles[run['config_id']]['conditions']['preconsult']['workflow']
+            try:
+                audits = document_fact_verification.verified_audits(
+                    run, policy=policy, assisted=condition != 'direct_consultation')
+            except (KeyError, IndexError, TypeError, ValueError, WorkflowFailure) as error:
+                row.update(document_verification_status='unverified', document_verification_error=str(error))
+            else:
+                row.update(audits, document_verification_status='verified')
         billing = receipt(run, 'order.save', 'order_id', proof['order_id'])['data'].get('billing_quantity')
         if billing is not None:
             row['billing_quantity'] = billing
@@ -291,6 +300,8 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
               },
               **{key: sum(len(c[key]) for c in comparisons)
                  for key in ('matched', 'missing_selectable', 'additional', 'unavailable_reference_names')}}
+    if spec.get('document_fact_verification_policy'):
+        report['document_fact_verification'] = document_fact_verification.batch_audit_summary(rows, profiles)
     if ingredient_comparisons:
         report['primary_ingredients'] = {
             'scored': len(ingredient_comparisons),

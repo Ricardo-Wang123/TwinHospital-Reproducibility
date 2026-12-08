@@ -10,6 +10,13 @@ from . import ed_allergy_review as allergies
 SHARED_REPORT_POLICY = 'frozen_patient_intake_report_v1'
 
 
+def shared_report_identity(case_id, input_hash, family, verification_policy=None):
+    identity = {'case_id': case_id, 'input_hash': input_hash, 'family': family}
+    if verification_policy:
+        identity['fact_verification_policy'] = verification_policy
+    return identity
+
+
 def shared_report(directory, identity, run_id, collect, *, resume_collection=False):
     """Freeze one report and its elicitation dialogue for the assisted conditions."""
     from .contracts import digest
@@ -23,14 +30,20 @@ def shared_report(directory, identity, run_id, collect, *, resume_collection=Fal
         saved = json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
         if saved is not None and (saved['identity'] != identity
                 or saved['report_hash'] != digest(saved['report'])
-                or saved['dialogue_hash'] != digest(saved['dialogue'])):
+                or saved['dialogue_hash'] != digest(saved['dialogue'])
+                or (identity.get('fact_verification_policy') and 'fact_verification' not in saved)
+                or ('fact_verification' in saved and (saved['fact_verification']['report_hash'] != saved['report_hash']
+                    or saved.get('fact_verification_hash') != digest(saved['fact_verification'])))):
             raise ValueError('Frozen intake report differs from its case or content hash')
         if saved is None or resume_collection:
-            report, dialogue = collect()
+            report, dialogue, *verification = collect()
             if saved is None:
                 saved = {'policy': SHARED_REPORT_POLICY, 'identity': identity, 'source_run_id': run_id,
                          'report': report, 'report_hash': digest(report),
                          'dialogue': dialogue, 'dialogue_hash': digest(dialogue)}
+                if verification:
+                    saved['fact_verification'] = verification[0]
+                    saved['fact_verification_hash'] = digest(verification[0])
                 with NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder, delete=False) as temp:
                     json.dump(saved, temp, ensure_ascii=False, allow_nan=False)
                 os.replace(temp.name, path)

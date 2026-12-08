@@ -31,7 +31,8 @@ from .response_contracts import (POLICY as RESPONSE_CONTRACT_POLICY, contract_fo
                                 empty_prescription_format_error, DOCUMENTATION_ACTIONS,
                                 documentation_sequences, PRIMARY_DIAGNOSIS_ERROR)
 from .diagnosis_codes import POLICY as DIAGNOSIS_CODE_POLICY, canonicalize, all_mapped
-from .intake import patient_answer, intake_summary, shared_report
+from .intake import patient_answer, intake_summary, shared_report, shared_report_identity
+from . import document_fact_verification as document_facts
 from .json_boundary import DuplicateJSONKeyError
 from .patient_medications import HOME_MEDICATION, PRIOR_MEDICATION, with_medication_memory
 from .simulation_scope import POLICY as SIMULATION_SCOPE_POLICY
@@ -312,7 +313,8 @@ class LinkedEncounterRunner:
                  timing=None, timing_source="constructed_uncalibrated", close_prescription_loop=False,
                  workflow_policy=None, continuation=None, medication_directory=None,
                  require_first_signed_medication=False, shared_intake_directory=None, historical_examples=None,
-                 require_final_signed_medication=False, medication_names_only=False):
+                 require_final_signed_medication=False, medication_names_only=False,
+                 verify_document_facts=False):
         self.factory, self.backend = actor_factory, backend
         self.medication_directory = medication_directory
         self.output_dir = Path(output_dir) if output_dir else None
@@ -333,6 +335,7 @@ class LinkedEncounterRunner:
         self.require_first_signed_medication = require_first_signed_medication
         self.require_final_signed_medication = require_final_signed_medication
         self.medication_names_only = medication_names_only
+        self.verify_document_facts = verify_document_facts
         from .campaign import validate_window
         self.workflow_policy = validate_window(workflow_policy) if workflow_policy is not None else None
 
@@ -391,6 +394,7 @@ class LinkedEncounterRunner:
 class _Execution:
     def __init__(self, runner, case, run_id, config_id):
         self.runner, self.case = runner, runtime_case(case)
+        self.patient_statement_facts = {}
         self.medication_directory = runner.medication_directory if 'formulary_directory' in self.case else None
         if 'formulary_directory' in self.case and (
                 self.medication_directory is None or self.medication_directory.descriptor != self.case['formulary_directory']):
@@ -503,6 +507,8 @@ class _Execution:
                             "raw_pages_retained_privately": True,
                             "duplicate_policy": "identical_stable_reference_and_expanded_clinical_values"},
                        "backend": type(runner.backend).__name__}
+        if runner.verify_document_facts:
+            self.result['document_fact_verification_policy'] = document_facts.POLICY
         if self.medication_names_only:
             self.result.update(medication_names_only=True,
                                medication_name_directory=self.medication_directory.descriptor)
@@ -2180,6 +2186,8 @@ class _Execution:
         if answer.get("action") != "answer":
             raise WorkflowFailure("patient response must use action=answer")
         segment = self.say("patient", answer.get("text"), phase=phase)
+        if self.runner.verify_document_facts:
+            self.patient_statement_facts[segment['sequence']] = deepcopy(answer['source_facts'])
         if self.longitudinal_allergy and any(fact['topic'] == allergies.PATIENT_TOPIC for fact in answer['source_facts']):
             self.allergy_disclosed.add(phase)
             self.event('patient_allergy_disclosed', phase=phase, patient_call=self.calls[-1]['sequence'],
@@ -2229,7 +2237,11 @@ class _Execution:
                         elicited.update({fact['fact_id']: fact for fact in answer['source_facts']})
                         require_summary = True
                         continue
-                    return response['content']
+                    report = response['content']
+                    if self.runner.verify_document_facts:
+                        self.result['artifacts']['intake_fact_verification'] = document_facts.score_intake(
+                            self.calls[-1]['observation'], report)
+                    return report
                 self.event('intake_summary_before_patient_answer', role='preconsult_ai', phase=phase)
                 question = '请说说这次来就诊的原因。'
             elif response.get('action') == 'ask' and turn < limit:
@@ -2262,12 +2274,18 @@ class _Execution:
             dialogue = deepcopy(self.transcript)
             self.transcript.clear()
             self.activities.clear()
+            if self.runner.verify_document_facts:
+                self.patient_statement_facts.clear()
+                return report, dialogue, self.result['artifacts']['intake_fact_verification']
             return report, dialogue
 
-        identity = {'case_id': self.case['case_id'], 'input_hash': self.result['input_hash'], 'family': family}
+        identity = shared_report_identity(self.case['case_id'], self.result['input_hash'], family,
+                                          self.result.get('document_fact_verification_policy'))
         saved = shared_report(self.runner.shared_intake_directory, identity, self.context['run_id'],
                               collect, resume_collection=resumed_collection and not frozen_only)
         self.shared_intake_report = saved['report']
+        if saved.get('fact_verification') is not None:
+            self.result['artifacts']['intake_fact_verification'] = deepcopy(saved['fact_verification'])
         self.transcript.extend(deepcopy(saved['dialogue']))
         for row in self.transcript:
             if row['speaker_role'] == 'patient':
@@ -4837,6 +4855,11 @@ class _Execution:
             self.result['artifacts']['ed_note_approved_order'] = deepcopy(verified_order)
         rationale_source = ({'approved_medication_rationales': deepcopy(signed_rationales)}
                             if signed_rationales is not None else {})
+        verify_facts = self.runner.verify_document_facts and self.emergency
+        clinician_facts = document_facts.source_facts({
+            'transcript': transcript, 'handoff': self.handoff, 'hospital_history': self.history,
+            'current_encounter_measurements': self.current_measurement_panel, 'consultation': consultation,
+        }, self.patient_statement_facts) if verify_facts else []
         if condition.workflow == 'brief_to_note':
             self.activity('doctor', 'brief_documentation')
             brief = self.respond('doctor', {'action': 'write_brief', 'transcript': deepcopy(transcript),
@@ -4846,6 +4869,7 @@ class _Execution:
                 'consultation': deepcopy(consultation), 'approved_prescription': deepcopy(prescription),
                 **rationale_source,
                 **({'ed_disposition': deepcopy(self.result['artifacts'].get('ed_disposition'))} if self.emergency else {}),
+                **(document_facts.dictation_input(clinician_facts) if verify_facts else {}),
                 'observed_business_state': {'prescription': deepcopy(self.prescription_business_state)}},
                 phase='documentation_brief')['content']
             self.result['artifacts']['clinical_brief'] = deepcopy(brief)
@@ -4857,6 +4881,7 @@ class _Execution:
                 'consultation': deepcopy(consultation), 'approved_prescription': deepcopy(prescription),
                 **rationale_source,
                 **({'ed_disposition': deepcopy(self.result['artifacts'].get('ed_disposition'))} if self.emergency else {}),
+                **(document_facts.dictation_input(clinician_facts, addendum=True) if verify_facts else {}),
                 'observed_business_state': {'prescription': deepcopy(self.prescription_business_state)}},
                 phase='documentation_addendum')['content']
             if addendum['text'].strip():
@@ -4918,6 +4943,10 @@ class _Execution:
         elif addendum is not None:
             writing_source.update(input_mode='encounter_transcript_and_physician_addendum')
             writing_source['allowed_source_scope']['full_transcript_available'] = True
+        if verify_facts:
+            writer_facts = document_facts.drafting_facts(writing_source, clinician_facts, self.patient_statement_facts)
+            writing_source.update(document_facts.note_input(writer_facts, self.medication_names_only))
+            source.update(document_facts.note_input(clinician_facts, self.medication_names_only))
         draft = self.respond(role, {"action": "document", **writing_source, "previous_draft": content,
                                   "is_final_prefix": True}, phase=f"documentation_draft_{stop}",
                               family=condition.model_family)
@@ -4928,7 +4957,16 @@ class _Execution:
             self.decide_ed_disposition(transcript, consultation, prescription, draft_text=content['text'])
             source['ed_disposition'] = deepcopy(self.result['artifacts']['ed_disposition'])
 
+        if verify_facts:
+            disposition = (source.get('ed_disposition') or {}).get('code')
+            meds = self.result['artifacts'].get('approved_medication_names',
+                                                source.get('ed_note_final_state', {}).get('order_codes', []))
+
         def save(new_content, author, reason, visible_dialogue):
+            if verify_facts and disposition is not None:
+                authored_plan = emergency.note_order_disposition_check(
+                    medication_rationale.authored_note_text(new_content['text']), meds, disposition,
+                    exact_medication_names=self.medication_names_only)
             if self.emergency and self.history.get('ed_allergy_updates'):
                 opening = next((row for table in self.ed_review.get('presentation', {}).get('results', [])
                                 if table['section'] == 'allergy_record' for row in emergency.table_records(table)),
@@ -4956,7 +4994,11 @@ class _Execution:
             version += 1
             versions.append({"version": version, "content": deepcopy(new_content), "author_role": author,
                              "source_sequences": [x["sequence"] for x in visible_dialogue], "reason": reason})
+            if verify_facts and disposition is not None:
+                versions[-1]['authored_plan_check'] = authored_plan
         save(content, role, "initial_draft", writing_source['transcript'])
+        if verify_facts:
+            first_version = deepcopy(versions[-1])
         if not manual and self.post_signature_review:
             versions[-1]['origin'] = 'AI generated for treating physician review'
         accepted = False
@@ -5023,6 +5065,18 @@ class _Execution:
             raise WorkflowFailure("note attestation not confirmed")
         self.result["artifacts"]["attested_note"] = {"note_id": note_id, "version": version,
             "content": deepcopy(content), "status": "locked"}
+        if verify_facts:
+            persisted = document_facts.locked_note_body({'events': self.events})
+            self.result['artifacts']['soap_fact_verification'] = {
+                'policy': document_facts.POLICY,
+                'draft': document_facts.score_soap(first_version['content'], writer_facts,
+                    version=first_version['version'], medication_ids=meds, disposition=disposition,
+                    authored_plan=first_version.get('authored_plan_check'), exact_names=self.medication_names_only),
+                'signed': document_facts.score_soap(persisted, clinician_facts,
+                    version=version, medication_ids=meds, disposition=disposition,
+                    authored_plan=versions[-1].get('authored_plan_check'), exact_names=self.medication_names_only),
+                'signed_matches': persisted == content,
+            }
 
     def prepare_ed_closing_evidence(self):
         self.activity_stage = 'documentation'

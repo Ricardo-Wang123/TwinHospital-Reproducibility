@@ -43,6 +43,7 @@ from .linked_acceptance import (
 from .native_his import NativeOpenHISPort
 from .protocol_his import PaperProtocolPort, PROTOCOL_VERSION
 from .provider import BudgetLedger, configured_prices, check_data_policy, private_json, validate_generation_policy, STREAM_RETRY_POLICY, PROXY_AUTH_RETRY_POLICY
+from .document_fact_verification import POLICY as DOCUMENT_FACT_POLICY
 from .response_contracts import POLICY as RESPONSE_CONTRACT_POLICY
 from .diagnosis_codes import POLICY as DIAGNOSIS_CODE_POLICY
 from .campaign import admission_status, unadmitted_record, validate_window
@@ -93,7 +94,8 @@ def code_fingerprint():
     root = Path(__file__).parent
     names = ('actors.py', 'camel_provider.py', 'chart.py', 'chart_projection.py', 'clinical.py', 'contracts.py',
              'ollama.py',
-             'intake.py', 'opening_summary.py', 'patient_medications.py', 'history_examples.py',
+             'intake.py', 'document_fact_verification.py', 'opening_summary.py', 'patient_medications.py',
+             'history_examples.py',
              'native_his.py', 'protocol_his.py', 'provider.py', 'provider_profile.py', 'regimen.py', 'response_contracts.py',
              'json_boundary.py', 'diagnosis_codes.py', 'order_encoding.py', 'medication_catalogue.py', 'formulary_search.py',
              'provider_content.py', 'provider_stream.py', 'fhir_his.py', 'cases.py', 'run_batch.py',
@@ -260,6 +262,8 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
         expected = _expected_run(case, run_id, linked_conditions)
         if getattr(args, 'medication_names_only', False):
             expected['medication_names_only'] = True
+        if getattr(args, 'verify_document_facts', False):
+            expected['document_fact_verification_policy'] = DOCUMENT_FACT_POLICY
         if label in index['attempts']:
             record = index['attempts'][label]
             if not record.get('result_path'):
@@ -326,6 +330,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
                     workflow_policy=getattr(args, 'workflow_policy_data', None), continuation=continuation,
                     require_final_signed_medication=getattr(args, 'require_final_signed_medication', False),
                     medication_names_only=getattr(args, 'medication_names_only', False),
+                    verify_document_facts=getattr(args, 'verify_document_facts', False),
                     medication_directory=medication_directory,
                     historical_examples=getattr(args, 'historical_examples', None),
                     shared_intake_directory=(batch_root / 'intake_reports' if getattr(args, 'paired_intake_report', None)
@@ -814,6 +819,8 @@ def main():
         help='Retain original review endpoint, continue repair and actual disposition/note/payment')
     parser.add_argument('--medication-names-only', action='store_true',
         help='Approve exact catalogue names and attest the ED note for the medication-list pilot.')
+    parser.add_argument('--verify-document-facts', action='store_true',
+        help='Audit intake facts and the ED SOAP draft and locked note without changing clinical decisions.')
     parser.add_argument('--engineering-only', action='store_true', help='Declare engineering execution outside the formal study')
     parser.add_argument('--acceptance-patients-per-disease', type=int,
                         default=PATIENTS_PER_GROUP, help='Declared engineering target per disease and workflow')
@@ -841,6 +848,8 @@ def main():
     parser.add_argument('--observation-deploy', type=Path,
         help='Existing isolated deployment directory; never copy credentials into frozen code')
     args = parser.parse_args()
+    if args.verify_document_facts and args.scenario_design != scenarios.EMERGENCY:
+        parser.error('--verify-document-facts requires the ED documentation workflow.')
     if args.medication_names_only and not (args.scenario_design == scenarios.EMERGENCY
             and args.close_prescription_loop and args.reader_comparison):
         parser.error('--medication-names-only requires a closed-loop ED comparison.')
@@ -978,6 +987,7 @@ def main():
         'pricing_cny_per_million_tokens': {k: list(v) for k, v in configured_prices(config).items()},
         'memory_policy': MEMORY_POLICY,
         'generation_policy': generation_policy,
+        **({'document_fact_verification_policy': DOCUMENT_FACT_POLICY} if args.verify_document_facts else {}),
         'response_contract_policy': RESPONSE_CONTRACT_POLICY,
         'diagnosis_code_policy': DIAGNOSIS_CODE_POLICY,
         'native_observation': args.observation_metadata,

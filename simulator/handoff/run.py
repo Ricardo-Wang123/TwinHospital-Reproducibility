@@ -86,6 +86,8 @@ class RunConfig:
         command += ['--scenario-design', self.scenario_design, '--his-interface', self.his_interface]
         if self.fields.get('medication_names_only'):
             command += ['--medication-names-only']
+        if self.fields.get('verify_document_facts'):
+            command += ['--verify-document-facts']
         if self.fields.get('historical_examples'):
             command += ['--historical-examples', self.path('historical_examples'),
                         '--history-library-sha256', self.fields['history_library_sha256']]

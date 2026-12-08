@@ -12,6 +12,8 @@ from sandbox.experiments.linked.chart import HistoryChart
 from sandbox.experiments.linked.clinical import LinkedEncounterRunner
 from sandbox.experiments.linked.contracts import WorkflowFailure, digest, runtime_case
 from sandbox.experiments.linked.emergency import note_order_disposition_check, verified_closure
+from sandbox.experiments.linked.document_fact_verification import POLICY as DOCUMENT_POLICY, dictated_facts, score_intake, score_soap, verified_audits
+from sandbox.experiments.linked.intake import intake_summary
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
 from sandbox.experiments.linked.medication_names import response_errors
@@ -312,6 +314,110 @@ def name_case(directory):
                 'ed_order_checkpoints': [{'decision_seconds': 1, 'release_before_seconds': 1}]}}}
 
 
+def test_intake_scoring_flags_changed_and_omitted_facts():
+    observation = {'elicited_facts': [
+        {'fact_id': 'duration', 'topic': 'duration', 'status': 'reported', 'value': 'two days'},
+        {'fact_id': 'negated', 'topic': 'fever', 'status': 'reported', 'value': 'denies fever'},
+    ], 'unanswered_questions': []}
+    report = deepcopy(intake_summary(observation, {'fact_ids': ['duration']})['content'])
+    report['facts'][0]['value'] = 'two weeks'
+    report['text'] = 'Patient reports two weeks.'
+    report['facts'].append({'fact_id': 'new', 'topic': 'pain', 'status': 'reported', 'value': 'chest pain'})
+    score = score_intake(observation, report)
+    assert score['contradictory'] == score['unsupported'] == 1
+    assert score['fact_accuracy'] == score['fact_coverage'] == 0
+    assert score['missing_fact_ids'] == ['duration', 'negated']
+    assert score['rendered_text_matches'] is False
+
+
+def test_soap_scoring_distinguishes_citation_mismatch_and_unsupported():
+    facts = [{'id': 'O-0123456789ab', 'section': 'Objective', 'text': 'Glucose: 110 mg/dL'}]
+    note = {'text': ('Subjective: Clinical narrative.\nObjective:\nO-0123456789ab | Glucose: 101 mg/dL\n'
+                     'O-0123456789ac | Temperature 37 C\nAssessment: Working assessment.\n'
+                     'Plan: Observe.\nFinal ED orders: ExampleMed\nED disposition: admit')}
+    score = score_soap(note, facts, version=1, medication_ids=['ExampleMed'], disposition='admit')
+    assert score['sections']['Objective']['citation_mismatches'] == 1
+    assert score['sections']['Objective']['unsupported'] == 1
+    assert score['sections']['Subjective']['unscored_lines'] == 1
+    assert score['fact_accuracy'] == score['fact_coverage'] == 0
+    assert score['plan'] == {'medication': 'match', 'disposition': 'match'}
+
+
+def test_diagnostic_value_can_be_dictated_without_its_timestamp():
+    reading = 'Glucose: 110 mg/dL'
+    fact = {'id': 'O-0123456789ab', 'section': 'Objective',
+            'text': reading + ' (recorded 2.3 h from episode start)'}
+    line = f"{fact['id']} | {reading}"
+    forwarded = dictated_facts({'clinical_addendum': {'text': line}}, [fact])
+    assert forwarded == [{**fact, 'text': reading, 'source': 'clinical_addendum'}]
+    wrong_time = line + ' (recorded 3.2 h from episode start)'
+    assert dictated_facts({'clinical_addendum': {'text': wrong_time}}, [fact]) == []
+    note_text = 'Subjective: Recorded.\nObjective:\n{}\nAssessment: Reviewed.\nPlan: Observe.'
+    for claim, expected in ((line, 1), (wrong_time, 0), (line.replace('110', '111'), 0)):
+        score = score_soap({'text': note_text.format(claim)}, [fact],
+                           version=1, medication_ids=[], disposition=None)
+        assert score['supported'] == expected
+
+
+@pytest.mark.parametrize('workflow', ['manual_documentation', 'brief_to_note', 'postvisit'])
+def test_document_fact_verification_keeps_author_scope_through_native_lock(tmp_path, workflow):
+    class DocumentingRole(RecordedRole):
+        def respond(self, observation):
+            action = observation['action']
+            response = super().respond(observation)
+            if action not in {'write_brief', 'dictate_addendum', 'document'}:
+                return response
+            facts = observation['documentation_facts']
+            if action != 'document':
+                # Pass only the assessment. The other information must obey the writing condition.
+                response['content']['text'] = '\n'.join(f"{row['id']} | {row['text']}" for row in facts
+                                                        if row['section'] == 'Assessment')
+                return response
+            text = []
+            for section in ('Subjective', 'Objective', 'Assessment'):
+                text.append(section + ':')
+                lines = [f"{row['id']} | {row['text']}" for row in facts if row['section'] == section]
+                text.extend(lines or ['Undocumented.'])
+            authored_name = 'DifferentMed' if workflow == 'brief_to_note' else 'EXAMPLEMED'
+            text.extend(['Plan:', f'Final ED orders: {authored_name}', 'ED disposition: admit'])
+            response['content']['text'] = '\n'.join(text)
+            return response
+
+    class DocumentingActors:
+        def session(self, scope, role, family):
+            return DocumentingRole(role, family)
+
+    directory = FormularyDirectory(catalogue())
+    case = name_case(directory)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
+    conditions = next(p for p in profiles.values() if p['preconsult'].workflow == 'report_before_consultation'
+                      and p['prescription'].workflow == 'ai_first_prescribing'
+                      and p['documentation'].workflow == workflow)
+    runner = LinkedEncounterRunner(DocumentingActors(), RecordedHIS(), medication_directory=directory,
+                                   close_prescription_loop=True, medication_names_only=True, output_dir=tmp_path,
+                                   verify_document_facts=True, shared_intake_directory=tmp_path / 'reports')
+    run = runner.run_case(case, run_id='document-facts', **conditions)
+    assert run['status'] == 'completed', run.get('failure_reason')
+    assert verified_closure(run)['document_id'] == 'fixture-note'
+    artifacts = run['artifacts']
+    intake = artifacts['intake_fact_verification']
+    assert intake['report_hash'] == digest(artifacts['physician_read_handoff'])
+    assert intake['fact_accuracy'] == 1
+    soap = artifacts['soap_fact_verification']
+    assert soap['signed_matches'] and soap['signed']['plan'] == {'medication': 'match', 'disposition': 'match'}
+    authored_medication = 'conflict' if workflow == 'brief_to_note' else 'match'
+    for version in ('draft', 'signed'):
+        assert soap[version]['authored_plan'] == {'medication': authored_medication, 'disposition': 'match'}
+    assert soap['signed']['fact_accuracy'] == 1
+    assert soap['signed']['sections']['Assessment']['covered'] == 1
+    assert soap['draft']['sections']['Subjective']['expected'] == (0 if workflow == 'brief_to_note' else 1)
+    assert verified_audits(run, policy=DOCUMENT_POLICY, assisted=True)['soap_fact_verification'] == soap
+    soap['signed']['content_hash'] = 'stale'
+    with pytest.raises(ValueError, match='locked note'):
+        verified_audits(run, policy=DOCUMENT_POLICY, assisted=True)
+
+
+
 @pytest.mark.parametrize('request_order', [('ask', 'read_history'), ('read_history', 'ask')])
 def test_doctor_receives_prescribing_clarifications_before_signature(tmp_path, request_order):
     question = 'What additional detail can you confirm?'
@@ -547,6 +653,7 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
         backend = RecordedHIS()
         runner = LinkedEncounterRunner(RecordedActors(), backend, medication_directory=directory,
                                        close_prescription_loop=True, medication_names_only=True,
+                                       verify_document_facts=True, shared_intake_directory=tmp_path / 'intake',
                                        output_dir=batch / 'example' / label / 'runs',
                                        limits={'max_note_revisions': 2})
         run = runner.run_case(case, run_id=f'pilot:example:{label}', **conditions)
@@ -570,6 +677,7 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
     (batch / 'batch_summary.json').write_text(json.dumps({'session_started_at': 'fixture',
         'cases': [{'case_id': 'example', 'attempts': attempts}]}))
     (batch / 'specification.json').write_text(json.dumps({'medication_names_only': True, 'models': MODELS,
+        'document_fact_verification_policy': DOCUMENT_POLICY,
         'execution_policy': {'app_iii_halt_logging': 'first_classified_terminal_anomaly_per_session'},
         'cases': [{'case_id': 'example', 'group': 'copd', 'runtime_input_hash': digest(runtime_case(case))}],
         'linked_acceptance': {'profiles': profile_rows, 'planned_unique_encounters': 27}}))
@@ -585,6 +693,13 @@ def test_complete_name_workflows_and_rescoring(tmp_path):
     second = write_medication_name_report(batch, rows, clinician, tmp_path / 'results')
     assert first['medication_name_list_and_note_completed'] == second['medication_name_list_and_note_completed'] == 27
     assert first['exact_name_list_matches'] == second['exact_name_list_matches'] == 27
+    audits = first['document_fact_verification']
+    assert audits == second['document_fact_verification']
+    assert audits['status_counts'] == {'verified': 27}
+    assert audits['intake']['distinct_reports'] == 1
+    assert len(audits['soap_by_documentation']) == 3
+    assert all(group['encounters'] == 9 for group in audits['soap_by_documentation'].values())
+
     assert first['medication_name_discrepancies']['categories']['exact'] == 27
     assert second['medication_name_discrepancies']['additional_prescription_rate'] == 0.0
     assert len(first['medication_name_discrepancies_by_prescribing']) == 3

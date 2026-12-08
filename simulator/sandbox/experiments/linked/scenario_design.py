@@ -348,15 +348,16 @@ def execution_checks(run, profile, models):
     shared = artifacts.get('shared_intake')
     if shared:
         from .contracts import digest
-        from .intake import SHARED_REPORT_POLICY
+        from .intake import SHARED_REPORT_POLICY, shared_report_identity
+        identity = shared_report_identity(run['case_id'], run['input_hash'], pre['model_family'],
+                                          run.get('document_fact_verification_policy'))
         dialogue = [row for row in artifacts.get('transcript', []) if row.get('phase') == 'preconsult_collection']
         prepared = [e for e in events if e['event'] == 'shared_intake_prepared']
         collected = ((collected if shared['source_run_id'] == run['run_id'] else bool(dialogue))
                      and shared['policy'] == SHARED_REPORT_POLICY
                      and shared['report_hash'] == digest(artifacts['final_handoff'])
                      and shared['dialogue_hash'] == digest(dialogue)
-                     and shared['identity'] == {'case_id': run['case_id'], 'input_hash': run['input_hash'],
-                                                'family': pre['model_family']}
+                     and shared['identity'] == identity
                      and len(prepared) == 1 and bool(starts) and prepared[0]['sequence'] < starts[0]
                      and bool(reads) and shared['report_hash'] == reads[0]['report_hash'])
     pre_ok = (not reads and not actions('preconsult_ai', 'collect')
