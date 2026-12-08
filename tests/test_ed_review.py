@@ -153,7 +153,7 @@ def test_repeated_citation_return_can_use_a_fresh_read_source():
         "source_limits_review": {
             "fresh_citation_sources": ["ips", "patient"],
             "retained_check_results": {"medicines": {"status": "verified", "source": "ips", "finding": "Reviewed."}},
-            "patient_reply_passages": ["这部分我不清楚。", "I used my inhaler yesterday."],
+            "patient_reply_passages": ["I don't know.", "I used my inhaler yesterday."],
         },
     }
     checks = signed_order_format(retained)["properties"]["check_results"]
@@ -161,7 +161,7 @@ def test_repeated_citation_return_can_use_a_fresh_read_source():
     patient = [branch for branch in checks["properties"]["q2"]["oneOf"]
                if branch["properties"].get("source") == {"enum": ["patient"]}]
     assert [b["properties"]["quote"]["enum"] for b in patient] == [
-        ["I used my inhaler yesterday."], ["这部分我不清楚。", "I used my inhaler yesterday."]]
+        ["I used my inhaler yesterday."], ["I don't know.", "I used my inhaler yesterday."]]
 
 
 @pytest.mark.parametrize(("status", "verified_allowed"), [

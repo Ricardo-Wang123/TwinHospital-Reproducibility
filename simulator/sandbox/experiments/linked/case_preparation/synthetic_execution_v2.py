@@ -57,7 +57,7 @@ def build_execution_case(group,index,formulary,*,split='engineering',prior_plans
     for name,(value,unit) in defaults.items():measurements.setdefault(name,{'name':name,'value':value,'unit':unit})
     if group=='pneumonia':
         measurements['chest_radiograph']={'name':'chest_radiograph','value':
-            '新出现右下肺局灶性浸润影；未见胸腔积液。需结合本次症状和体征判断。','unit':None}
+            'New focal opacity in the right lower lobe; no pleural effusion. Interpret with the current symptoms and signs.','unit':None}
     if group=='uti':
         measurements.update({
             'urine_nitrite':{'name':'urine_nitrite','value':'positive','unit':None},
@@ -71,12 +71,15 @@ def build_execution_case(group,index,formulary,*,split='engineering',prior_plans
         facts.append({'fact_id':'exec2-'+str(len(facts)+1),'topic':topic,'field':topic,
             'value':text,'status':'reported','source_kind':'constructed','source_refs':[],
             'construction_version':VERSION})
-    add('communication','能描述自己的日常症状和用药，不熟悉医学术语时会请对方解释。')
-    add('recent_medication_changes','近三个月没有自行加药，也没有服用抗生素、保健品或中草药；实际用药以我带来的药袋和问诊核对为准。')
+    add('communication','I can describe my usual symptoms and medicines, and I ask for unfamiliar medical terms to be explained.')
+    add('recent_medication_changes',"In the past three months I haven't added any medicine on my own or taken antibiotics, "
+        "supplements or herbal remedies. What I actually take can be checked against the bag of medicines I brought.")
     if group in {'pneumonia','uti'}:
-        add('current_treatment','这次出现症状后还没有使用抗感染药物，希望医生检查后决定怎么治疗。')
-        add('relevant_background','没有被诊断过肾病或免疫系统疾病，近期没有住院或插过导尿管。')
-    if h['demographics']['sex']=='F':add('pregnancy_status','目前没有怀孕，也没有哺乳。')
+        add('current_treatment',"I haven't taken anything for an infection since these symptoms started. "
+            "I'd like the doctor to examine me and decide on treatment.")
+        add('relevant_background',"I've never been diagnosed with kidney disease or an immune system disorder, "
+            "and I haven't recently been in hospital or had a urinary catheter.")
+    if h['demographics']['sex']=='F':add('pregnancy_status',"I'm not pregnant and not breastfeeding.")
     if group in prior_plans:
         med=deepcopy(prior_plans[group])
         product=next((p for p in formulary if p['drug_code']==med['drug_code']),None)
@@ -86,12 +89,13 @@ def build_execution_case(group,index,formulary,*,split='engineering',prior_plans
             'current_use_inferred':False}]
         for fact in facts:
             if fact['topic']=='medications':
-                fact['value']=f"自述目前使用{product['display_name_zh']}，每次{med['dose']} {med['dose_unit']}，频次{med['frequency']}；药名和用法记在药袋上。"
+                fact['value']=(f"I currently use {product['name']}, {med['dose']} {med['dose_unit']} per dose, "
+                               f"frequency {med['frequency']}. The name and directions are on the medicine bag.")
         daily={'BID':2,'QD':1,'QID':4}[med['frequency']]
         h['current_use_record']={'status':'patient_report_with_prior_plan','source_kind':'constructed',
             'reconciliation_status':'not_yet_verified_by_current_visit_team',
             'prior_visit':{'source_kind':'constructed','event_offset_hours':-144,
-                'reason':'已知慢性病的日常治疗和用药复核','current_prescribing_decision':'not_preassigned'},
+                'reason':'Routine treatment and medication review for a known chronic condition','current_prescribing_decision':'not_preassigned'},
             'as_of_offset_hours':0,'current_plan_item_count':1,
             'items':[{'record_id':'rx_'+digest({'case':case['case_id'],'current_item':1})[:24],
                 'source_kind':'constructed','name':product['name'],
@@ -109,10 +113,12 @@ def build_execution_case(group,index,formulary,*,split='engineering',prior_plans
                     'meaning':'One dose equivalent is one administration of the stated dose; supply is not intended treatment duration.'},
                 'indication_status':'requires_current_review'}],
             'coverage_caveat':'Patient-reported current use; current clinician reconciliation is not already completed.'}
-        add('current_product_label','药袋上写的是'+product['display_name_zh']+'，目前按原来的用法使用，余量约够一天。今天想请医生看看后面是否需要续方或调整。')
+        add('current_product_label',f"The medicine bag says {product['name']}. I'm still taking it as directed and have "
+            "about one day's supply left. I'd like the doctor to decide whether it needs renewing or changing.")
     else:
         h['current_use_record']={'status':'patient_reported_none_current','source_kind':'constructed','items':[],
-            'patient_report':{'status':'reported','value':'这次出现症状后尚未使用药物，近三个月未用抗生素。',
+            'patient_report':{'status':'reported','value':"I haven't taken any medicine since these symptoms started, "
+                "and no antibiotics in the past three months.",
                 'source_kind':'constructed','as_of_offset_hours':0},
             'reconciliation_status':'not_yet_verified_by_current_visit_team'}
     h['allergy_record']['patient_report']={'status':'unknown' if index%4==0 else 'reported_none_known',

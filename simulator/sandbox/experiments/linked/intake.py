@@ -8,6 +8,7 @@ from .file_lock import acquire_exclusive
 from . import ed_allergy_review as allergies
 
 SHARED_REPORT_POLICY = 'frozen_patient_intake_report_v1'
+UNKNOWN_REPLY = "I don't know."
 
 
 def shared_report_identity(case_id, input_hash, family, verification_policy=None):
@@ -96,9 +97,9 @@ def patient_answer(observation, response):
                   or any(fact['status'] == 'unknown' for fact in facts))
     sentences = [_fact_text(fact) for fact in facts if fact['status'] != 'unknown']
     if unanswered:
-        sentences.append(observation.get('source_unavailable_reply') or '这部分我不清楚。')
+        sentences.append(observation.get('source_unavailable_reply') or UNKNOWN_REPLY)
     text = ' '.join(sentence if sentence.endswith(('.', '。', '!', '！', '?', '？'))
-                    else sentence + '。' for sentence in sentences)
+                    else sentence + '.' for sentence in sentences)
     return {'action': 'answer', 'text': text, 'expressed_fact_ids': [fact['fact_id'] for fact in facts],
             'source_facts': facts, 'unanswered': unanswered}
 
@@ -117,16 +118,16 @@ def intake_summary(observation, response):
 
     demographics = observation.get('demographics', {})
     age, sex = demographics.get('age'), demographics.get('sex')
-    lines = [f'{label} {value}' for label, value in [('年龄', age), ('性别', sex)]
+    lines = [f'{label}: {value}' for label, value in [('Age', age), ('Sex', sex)]
              if value not in (None, '')]
     reasons = observation.get('triage_record', {}).get('recorded_reasons', [])
     if reasons:
-        lines.append('分诊记录为' + '、'.join(reasons) + '。')
+        lines.append('Triage record: ' + ', '.join(reasons) + '.')
     statements = [_fact_text(fact) for fact in facts if fact['status'] != 'unknown']
     if statements:
-        lines.extend(['患者口述', *statements])
+        lines.extend(['Patient report:', *statements])
     if unresolved or any(fact['status'] == 'unknown' for fact in facts) or not statements:
-        lines.append('未从患者口述确认的情况留待核实。')
+        lines.append('Anything the patient did not confirm remains to be verified.')
     content = {'text': '\n'.join(lines), 'facts': facts, 'risk_flags': risk_flags, 'unanswered_questions': unresolved}
     if observation.get('artifact_origin'):
         content['origin'] = observation['artifact_origin']

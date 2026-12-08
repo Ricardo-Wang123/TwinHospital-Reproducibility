@@ -21,7 +21,7 @@ INDEX_ED_SECTIONS = frozenset({'ed_workup', 'ed_reassessment_workup', 'ed_closin
 ED_SCOPE_ERROR = ('This section is bound to the current ED visit. To read its results, omit encounter_key. '
                   'To read a prior visit, choose a historical section with that visit\'s encounter_key.')
 POLICY = "clinical_chart_v11_ips_opening_summary"
-NO_MEDICATION_RECORD = "无用药记录"
+NO_MEDICATION_RECORD = "No medication record"
 DOSE_TIMING_BYTE_LIMIT = 3600
 DIAGNOSIS_OVERVIEW_BYTE_LIMIT = 10000
 

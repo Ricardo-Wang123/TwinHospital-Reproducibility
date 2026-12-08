@@ -40,27 +40,28 @@ FORMULARY = [
 ]
 
 PROFILES = {
-    "type2_diabetes": {"history": "既往被医生诊断为2型糖尿病，曾因血糖控制不佳住院。",
-        "complaint": "最近比平时口渴，想复查血糖和目前的用药。",
-        "symptoms": ["口渴较平时明显", "没有呕吐或意识不清"], "med": 0,
+    "type2_diabetes": {"history": "Previously diagnosed with type 2 diabetes; once admitted for poor glucose control.",
+        "complaint": "I've been thirstier than usual lately and want my blood sugar and current medicines checked.",
+        "symptoms": ["More thirsty than usual", "No vomiting or confusion"], "med": 0,
         "observations": [{"name": "capillary_glucose", "value": 10.5, "unit": "mmol/L"}]},
-    "heart_failure": {"history": "既往被医生诊断为心力衰竭，曾因气促住院。",
-        "complaint": "最近走路比平时容易喘，脚踝有一点肿，来复诊。",
-        "symptoms": ["步行后气促", "双侧脚踝轻度水肿", "没有静息时胸痛"], "med": 1,
+    "heart_failure": {"history": "Previously diagnosed with heart failure; once admitted for shortness of breath.",
+        "complaint": "Lately I get short of breath walking more easily than usual, and my ankles are a little swollen.",
+        "symptoms": ["Short of breath after walking", "Mild swelling of both ankles", "No chest pain at rest"], "med": 1,
         "observations": [{"name": "potassium", "value": 4.1, "unit": "mmol/L"},
                          {"name": "creatinine", "value": 0.9, "unit": "mg/dL"}]},
-    "copd": {"history": "既往被医生诊断为慢阻肺，曾因呼吸症状加重住院。",
-        "complaint": "这几天咳嗽比平时多，活动后喘，想检查吸入药用得对不对。",
-        "symptoms": ["咳嗽比平时增加", "活动后气促", "没有咯血"], "med": 2,
+    "copd": {"history": "Previously diagnosed with COPD; once admitted for worsening breathing symptoms.",
+        "complaint": "These past few days I've coughed more than usual and get short of breath with activity. "
+                     "I want to check that I'm using my inhaler correctly.",
+        "symptoms": ["Coughing more than usual", "Short of breath with activity", "No coughing up blood"], "med": 2,
         "observations": [{"name": "SpO2", "value": 95, "unit": "%"}]},
-    "pneumonia": {"history": "过去曾因肺炎住院，出院后已恢复。",
-        "complaint": "最近咳嗽有痰，感觉发热，来检查。",
-        "symptoms": ["咳嗽有痰", "自觉发热", "没有呼吸困难或意识改变"], "med": None,
+    "pneumonia": {"history": "Once admitted for pneumonia; recovered after discharge.",
+        "complaint": "Lately I've had a cough with phlegm and I feel feverish, so I came to get checked.",
+        "symptoms": ["Cough with phlegm", "Feels feverish", "No trouble breathing or change in alertness"], "med": None,
         "observations": [{"name": "temperature", "value": 37.8, "unit": "degC"},
                          {"name": "SpO2", "value": 97, "unit": "%"}]},
-    "uti": {"history": "过去有过尿路感染，曾接受住院治疗。",
-        "complaint": "最近尿频、排尿时不舒服，来检查。",
-        "symptoms": ["尿频", "排尿灼热", "没有发热、腰痛或呕吐"], "med": None,
+    "uti": {"history": "Has had a urinary tract infection before and was treated in hospital.",
+        "complaint": "Lately I've been urinating often and it hurts when I urinate, so I came to get checked.",
+        "symptoms": ["Urinating often", "Burning when urinating", "No fever, back pain or vomiting"], "med": None,
         "observations": [{"name": "temperature", "value": 36.8, "unit": "degC"},
                          {"name": "creatinine", "value": 0.8, "unit": "mg/dL"}]},
 }
@@ -91,20 +92,23 @@ def build_synthetic_case(group: str, index: int, *, split="development") -> dict
     sex = "F" if group == "uti" or index % 2 else "M"
     duration = [2, 3, 5, 7, 10][index % 5]
     demographics = {"age": age, "sex": sex, "source_kind": "constructed"}
-    allergy = "未发现明确药物过敏史，但愿意配合核对" if index % 4 else "不确定自己有没有药物过敏，过去没有明确记录"
+    allergy = ("No known drug allergies, but I'm happy to have that checked." if index % 4
+               else "Not sure whether I have any drug allergies; nothing was clearly recorded before.")
     allergy_status = "reported" if index % 4 else "unknown"
     med = FORMULARY[profile["med"]] if profile["med"] is not None else None
-    medication = (f"自述目前服用{med['display_name_zh']}，每次{med['dose']} {med['dose_unit']}，"
-                  f"频次{med['frequency']}；药名和用法记在药盒上。") if med else "自述目前没有规律使用处方药，愿意核对近期自行用药情况"
+    medication = (f"I currently take {med['name']}, {med['dose']} {med['dose_unit']} per dose, "
+                  f"frequency {med['frequency']}. The name and directions are on the box.") if med else (
+                  "I don't take any prescription medicine regularly. I'm happy to go over anything I've taken "
+                  "recently on my own.")
     facts = [_fact(1, "chief_complaint", profile["complaint"]),
-             _fact(2, "onset", f"大约{duration}天前开始，与平时相比有变化"),
+             _fact(2, "onset", f"It started about {duration} days ago and is different from usual."),
              _fact(3, "past_medical_history", profile["history"]),
              _fact(4, "medications", medication),
              _fact(5, "allergy_history", allergy, status=allergy_status)]
     facts.extend(_fact(6 + n, "symptom_progression", s) for n, s in enumerate(profile["symptoms"]))
     # No age threshold creates cognitive impairment or deliberate omissions.
-    communication = {"style": ["简洁", "自然口语", "稍详细"][index % 3],
-                     "understanding": "能描述基本情况，不熟悉的医学术语会要求解释",
+    communication = {"style": ["concise", "conversational", "somewhat detailed"][index % 3],
+                     "understanding": "Can describe the basic situation; asks for unfamiliar medical terms to be explained.",
                      "intentional_misreport": False, "automatic_age_memory_penalty": False}
     historic = {"encounter_ref": "synhist_" + key, "setting": "inpatient",
                 "status": "completed", "relative_discharge_days": -(90 + index % 180),

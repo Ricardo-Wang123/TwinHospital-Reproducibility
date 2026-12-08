@@ -28,7 +28,8 @@ def _home_medications(case_id, chart, released_workup):
         name = ' '.join((row.get('name') or row.get('display') or '').split())
         if name:
             names.setdefault(name.casefold(), (name, row.get('source_ref')))
-    return [_fact(case_id, HOME_MEDICATION, f'我来急诊前的用药清单里有 {name}。', MEDRECON, [ref] if ref else [])
+    return [_fact(case_id, HOME_MEDICATION, f'My medication list from before this ED visit includes {name}.', MEDRECON,
+                  [ref] if ref else [])
             for name, ref in names.values()]
 
 
@@ -55,7 +56,8 @@ def _prior_medications(case_id, chart):
     parts = re.split(r'(?m)^[ \t]*\d+[.)][ \t]+', text)
     items = parts[1:] if len(parts) > 1 else parts
     refs = [row['source_ref'] for row in sections if row.get('source_ref')]
-    return [_fact(case_id, PRIOR_MEDICATION, '我上次出院药单上写的是 ' + ' '.join(item.split()), PRIOR_DISCHARGE, refs)
+    return [_fact(case_id, PRIOR_MEDICATION, 'My last discharge medication list says: ' + ' '.join(item.split()),
+                  PRIOR_DISCHARGE, refs)
             for item in dict.fromkeys(items) if any(char.isalpha() for char in item)]
 
 

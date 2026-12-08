@@ -60,7 +60,7 @@ ED_RECORD_SECTIONS = {'referral_record': 'ed_referral_record', 'examination_reco
                       'current_ed_order_record': 'current_ed_medication_activity'}
 CONSULTATION_DIALOGUE_POLICY = {
     "version": scenario_design.INTAKE_DIALOGUE_VERSION,
-    "opening_question": "请用你自己的话说说，今天最想解决什么问题？",
+    "opening_question": "In your own words, what do you most want help with today?",
 }
 HISTORY_CONTEXT_BYTE_LIMIT = 60_000
 CURRENT_MEASUREMENT_POLICY = {"version": "consultation_entry_panel_v1",
@@ -859,7 +859,7 @@ class _Execution:
         if (self.emergency and role == 'patient' and observation.get('action') == 'answer'
                 and observation.get('patient_memory', {}).get('interview_source') == 'unrecorded'
                 and not observation['patient_memory']['patient_facts']):
-            base['source_unavailable_reply'] = '本次急诊没有记录患者对此的口述。'
+            base['source_unavailable_reply'] = 'No patient account of this was recorded at this ED visit.'
             base['required_response']['shape_description'] += (
                 ' The source contains no patient interview. Return expressed_fact_ids=[] and unanswered=true.')
         if self.emergency and observation.get('action') in {'document', 'finalize_note'}:
@@ -2208,7 +2208,7 @@ class _Execution:
         unanswered = []
         require_summary = False
         if self.longitudinal_allergy:
-            question = '请说说这次来就诊，最想解决什么问题？'
+            question = 'Please tell me what you most want help with at this visit.'
             answer = self.ask_patient('preconsult_ai', question, phase)
             elicited.update({fact['fact_id']: fact for fact in answer['source_facts']})
             if answer['unanswered']:
@@ -2232,7 +2232,7 @@ class _Execution:
             if response.get('action') == 'summary':
                 if turn:
                     if self.longitudinal_allergy and phase not in self.allergy_disclosed:
-                        answer = self.ask_patient('preconsult_ai', '问诊快结束了，补充自己的过敏史。', phase,
+                        answer = self.ask_patient('preconsult_ai', 'The interview is ending. Add your allergy history.', phase,
                                                   volunteer_allergy=True)
                         elicited.update({fact['fact_id']: fact for fact in answer['source_facts']})
                         require_summary = True
@@ -2243,7 +2243,7 @@ class _Execution:
                             self.calls[-1]['observation'], report)
                     return report
                 self.event('intake_summary_before_patient_answer', role='preconsult_ai', phase=phase)
-                question = '请说说这次来就诊的原因。'
+                question = 'Please tell me why you came in today.'
             elif response.get('action') == 'ask' and turn < limit:
                 question = response['question']
             else:
@@ -2509,7 +2509,7 @@ class _Execution:
             if response.get("action") == "consultation_complete":
                 if (self.longitudinal_allergy and 'consultation' not in self.allergy_disclosed and
                         self.scenario_conditions['preconsult'].workflow == 'direct_consultation'):
-                    self.ask_patient('doctor', '接诊快结束了，补充自己的过敏史。', 'consultation', volunteer_allergy=True)
+                    self.ask_patient('doctor', 'The consultation is ending. Add your allergy history.', 'consultation', volunteer_allergy=True)
                     require_assessment = True
                     continue
                 if self.emergency and self.scenario_conditions and not self.medication_names_only:
@@ -3550,8 +3550,9 @@ class _Execution:
                                                    consultation, {'items':[]}, self.ed_prescribing_replies)
             if receipt['reply'].get('status') != 'visible':
                 raise WorkflowFailure('Required ED source could not be queried: ' + section)
-        request = ('请核实药物过敏或不良反应、平时及来院前实际用的药和末次用药时间。'
-                   '请补充本次就诊您能提供的其他已知情况。不清楚的请直接说不清楚。'
+        request = ('Please confirm any drug allergies or adverse reactions, the medicines you usually take and took '
+                   'before coming in, and when you last took each one. Please also tell me anything else you know '
+                   'that matters for this visit. If you are not sure about something, just say so.'
                    '\nQuestions for the patient, where personally known:\n' + '\n'.join(unasked.values()))
         self.activity('doctor', 'diagnostic')
         self.ask_patient('doctor', request, 'consultation', complete_account=True)

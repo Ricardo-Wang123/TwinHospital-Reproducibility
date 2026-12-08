@@ -177,11 +177,11 @@ def attach_index_note(case, note):
     original = note['text']
     provenance = []
     labels = {
-        'prior_history': '既往资料',
-        'admission_exam': '入院查体',
-        'oxygen_context': '血氧测量条件',
-        'peak_flow': '峰流量',
-        'ecg': '心电图',
+        'prior_history': 'Prior history:',
+        'admission_exam': 'Admission exam:',
+        'oxygen_context': 'SpO2 measurement conditions:',
+        'peak_flow': 'Peak flow:',
+        'ecg': 'ECG:',
     }
     for section, start, stop, kind in original_note_findings(original):
         quote = original[start:stop]

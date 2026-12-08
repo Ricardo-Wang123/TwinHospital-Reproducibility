@@ -5,24 +5,31 @@ import re
 LONGITUDINAL_POLICY = 'longitudinal_allergy_history_v1'
 PATIENT_TOPIC = 'allergy_history'
 DOCUMENTED_TERMS = re.compile(r'allerg|hypersensitiv|anaphyla|adverse (?:drug )?reaction|过敏|不良反应', re.I)
-MEDICATION_HISTORY_QUESTION = re.compile(r'(?:home|prior|previous|current|what) (?:drugs|medications|medicines)|'
+MEDICATION_HISTORY_QUESTION = re.compile(r'(?:home|prior|previous|past|current|usual|regular|daily|what) '
+                                         r'(?:drugs|medications|medicines|meds)|'
                                          r'平时.{0,6}(?:用药|吃药)|既往用药|以前.{0,6}(?:用药|吃药)', re.I)
-REACTION_QUESTION = re.compile(r'what (?:happens|happened)|which reaction|what kind of reaction|'
+REACTION_QUESTION = re.compile(r'what (?:happens|happened)|which reaction|what (?:kind of )?reactions?|'
+                               r'how (?:do|did) you react|'
                                r'具体.{0,6}反应|什么反应|怎么反应|什么症状|哪里不舒服', re.I)
 
 
+def series(words):
+    """Join words as English prose: a, b and c."""
+    words = list(words)
+    return ' and '.join(words) if len(words) < 3 else ', '.join(words[:-1]) + ' and ' + words[-1]
+
+
 def patient_statement(fact, mode):
-    text = fact['value'].strip('。')
+    text = fact['value'].strip().rstrip('。.')
     if mode == 'reaction' and fact.get('allergens'):
-        known = [f"{row['name']}会让我{row['reaction']}" for row in fact['allergens'] if row.get('reaction')]
+        sentences = [f"I get {row['reaction']} from {row['name']}" for row in fact['allergens'] if row.get('reaction')]
         unknown = [row['name'] for row in fact['allergens'] if not row.get('reaction')]
-        sentences = ['；'.join(known)] if known else []
         if unknown:
-            sentences.append('、'.join(unknown) + '的具体反应我说不清')
-        text = '。'.join(sentences)
+            sentences.append("I can't say exactly how I react to " + series(unknown))
+        text = '. '.join(sentences)
     if mode == 'volunteer':
-        text = '对了，' + text
-    return text + '。'
+        text = 'By the way, ' + (text if text.startswith(('I ', "I'")) else text[:1].lower() + text[1:])
+    return text + '.'
 
 
 def documentation_only(question):

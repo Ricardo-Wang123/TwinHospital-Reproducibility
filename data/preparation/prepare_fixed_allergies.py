@@ -29,7 +29,7 @@ NEGATIVE = re.compile(r'^(?:nkda|nka|no known (?:drug |medication )?allergies(?:
                       r'patient recorded as having no known allergies to drugs|none known|none|'
                       r'no known allergies or adverse drug reactions)[ .]*$', re.I)
 MISSING = {'', '___', 'no allergies/adrs on file', 'unknown', 'not recorded', 'not documented'}
-DISPLAY_ZH = {'azithromycin': '阿奇霉素', 'latex': '乳胶', 'metronidazole': '甲硝唑（Flagyl）'}
+DISPLAY_NAMES = {'azithromycin': 'azithromycin', 'latex': 'latex', 'metronidazole': 'metronidazole (Flagyl)'}
 SOURCE_FIELDS = ('note_id', 'hadm_id', 'charttime', 'storetime')
 
 
@@ -161,19 +161,19 @@ def reconcile(case_id, records, catalogue, defaults):
 
 def spoken_parts(summary):
     names = []
-    known_reactions = {'cough': '咳嗽', 'constipation': '便秘', 'rash': '起疹子', 'hives': '起荨麻疹',
-                       'nausea': '恶心', 'vomiting': '呕吐', 'anaphylaxis': '严重过敏反应'}
+    known_reactions = {'cough': 'a cough', 'constipation': 'constipation', 'rash': 'a rash', 'hives': 'hives',
+                       'nausea': 'nausea', 'vomiting': 'vomiting', 'anaphylaxis': 'a severe allergic reaction'}
     for row in summary['items']:
-        name = DISPLAY_ZH.get(row['identity'], row['name'])
+        name = DISPLAY_NAMES.get(row['identity'], row['name'])
         reactions = list(dict.fromkeys(v['reaction'] for v in row['sources'] if v.get('reaction')))
-        names.append({'name': name, 'reaction': '、'.join(known_reactions.get(value.casefold(), value)
-                                                         for value in reactions) or None})
+        names.append({'name': name, 'reaction': allergies.series(known_reactions.get(value.casefold(), value)
+                                                                 for value in reactions) or None})
     if names:
-        words = '我对' + '、'.join(item['name'] for item in names) + '过敏。'
+        words = "I'm allergic to " + allergies.series(item['name'] for item in names) + '.'
     elif summary['status'] == 'none_known':
-        words = '就我知道的，没有。'
+        words = 'As far as I know, I have no allergies.'
     else:
-        words = '我的过敏史我说不清。'
+        words = "I'm not sure about my allergy history."
     return words, names
 
 
