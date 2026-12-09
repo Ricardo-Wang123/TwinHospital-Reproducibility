@@ -47,8 +47,7 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from sandbox.experiments.linked import ed_allergy_review as allergies
-from sandbox.experiments.linked import soap_visit
+from sandbox.experiments.linked import clinical_text as ctext, ed_allergy_review as allergies, soap_visit
 from sandbox.experiments.linked.chart import HistoryChart
 from sandbox.experiments.linked.contracts import digest
 
@@ -86,48 +85,10 @@ LABELS = {
     'ecg': ('ECG:', '心电图'),
 }
 
-WORD = re.compile(r'[a-z0-9]+')
-STOPWORDS = frozenset('''a an and are as at be been by class disease disorder for from grade h had has have he her
-    his history hx in into is it its known o of on or p per post pt patient s she stage status the their there
-    this to type unspecified was were which who with without'''.split())
-# Spellings of one condition become one word, so that an abbreviation matches the written-out name.
-CANONICAL = tuple((re.compile(pattern), f' {word} ') for pattern, word in (
-    (r'chronic obstructive pulmonary disease|\bcopd\b', 'copd'),
-    (r'congestive heart failure|heart failure|\bchf\b|\bhfref\b|\bhfpef\b', 'hf'),
-    (r'atrial fibrillation|\ba-?fib\b', 'afib'),
-    (r'coronary artery disease|\bcad\b', 'cad'),
-    (r'chronic kidney disease|\bckd\b', 'ckd'),
-    (r'end[- ]stage renal disease|\besrd\b', 'esrd'),
-    (r'(?:type (?:1|2|i|ii|one|two) )?diabetes(?: mellitus)?(?: type (?:1|2|i|ii))?|\bt[12]dm\b|\bdm ?(?:1|2|i|ii)?\b'
-     r'|\biddm\b|\bniddm\b', 'diabetes'),
-    (r'high blood pressure|hypertension|\bhtn\b', 'htn'),
-    (r'hyperlipidemia|high cholesterol|dyslipidemia|\bhld\b', 'hld'),
-    (r'shortness of breath|short of breath|\bsob\b|dyspnea|\bdoe\b|breathlessness', 'dyspnea'),
-    (r'myocardial infarction|heart attack|\bn?stemi\b', 'mi'),
-    (r'urinary tract infection|\buti\b', 'uti'),
-    (r'pneumonia|\bpna\b', 'pneumonia'),
-    (r'obstructive sleep apnea|\bosa\b', 'osa'),
-    (r'gastro-?esophageal reflux(?: disease)?|\bgerd\b', 'gerd'),
-    (r'deep vein thrombosis|\bdvt\b', 'dvt'),
-    (r'cerebrovascular accident|\bcva\b|\bstroke\b', 'stroke'),
-    (r'benign prostatic hyperplasia|\bbph\b', 'bph'),
-))
-NO_KNOWN = re.compile(r'(?i)no known|\bnkda\b|\bnka\b|no (?:drug )?allergies|denies (?:any )?allergies')
-NONE_KNOWN_STATUSES = frozenset({'none_known', 'no_known_allergies', 'no_known_drug_allergies'})
-FAMILY = re.compile(r'(?i)famil|mother|father|\bmom\b|\bdad\b|sister|brother|sibling|parent|\bsons?\b|daughter|'
-                    r'aunt|uncle|cousin|\bfh\b')
-# First words that name a class rather than a drug; the second word then belongs to the ingredient.
-GENERIC_FIRST_WORDS = frozenset({'vitamin', 'insulin', 'calcium', 'potassium', 'sodium', 'magnesium', 'iron',
-                                 'ferrous', 'fish', 'omega'})
-
-VITALS = {  # vital type: (sheet label, pattern for a released measurement name)
-    'temperature': ('Temperature', re.compile(r'(?i)\btemp')),
-    'heart_rate': ('Heart rate', re.compile(r'(?i)heart rate|\bpulse\b(?! ?ox)|\bhr\b')),
-    'blood_pressure': ('Blood pressure', re.compile(r'(?i)blood pressure|\bbp\b|systolic|diastolic|\b[sd]bp\b')),
-    'respiratory_rate': ('Respiratory rate', re.compile(r'(?i)resp\w* rate|\brr\b')),
-    'oxygen_saturation': ('Oxygen saturation', re.compile(r'(?i)o2 ?sat|oxygen saturation|\bspo2\b|pulse ?ox')),
-    'weight': ('Weight', re.compile(r'(?i)\bweight\b')),
-}
+NO_KNOWN = ctext.NO_KNOWN_ALLERGY
+NONE_KNOWN_STATUSES = ctext.NONE_KNOWN_STATUSES
+FAMILY = ctext.FAMILY
+VITALS = ctext.VITALS
 SYSTEMS = {'GENERAL': 'General', 'HEENT': 'HEENT', 'RESP': 'Respiratory', 'CV': 'Cardiovascular', 'GI': 'Abdomen',
            'GU': 'Genitourinary', 'EXTREM': 'Extremities', 'NEURO': 'Neurologic', 'SKIN': 'Skin',
            'PSYCH': 'Psychiatric', 'ACCESS': 'Lines and access'}
@@ -228,40 +189,13 @@ def clean(text):
 
 
 def words(text):
-    """Content words of a statement: canonical condition names, no stopwords or numbers, simple suffixes removed."""
-    text = ' ' + str(text).casefold() + ' '
-    for pattern, replacement in CANONICAL:
-        text = pattern.sub(replacement, text)
-    return {stem(word) for word in WORD.findall(text) if word not in STOPWORDS and not word.isdigit()}
+    return ctext.content_words(text)
 
 
-def stem(word):
-    for suffix in ('ing', 'ed', 'es', 's', 'e'):
-        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
-            return word[:-len(suffix)]
-    return word
-
-
-def same_word(a, b):
-    return a == b or (min(len(a), len(b)) >= 5 and (a.startswith(b) or b.startswith(a)))
-
-
-def coverage(fact_words, item_words):
-    if not fact_words:
-        return 0.0
-    return sum(any(same_word(word, other) for other in item_words) for word in fact_words) / len(fact_words)
-
-
-def ingredient(name):
-    """The drug a medication name starts with: its first word, or two when the first names a class."""
-    tokens = [word for word in WORD.findall(str(name).casefold()) if not word.isdigit()]
-    if tokens and tokens[0] in GENERIC_FIRST_WORDS and len(tokens) > 1:
-        return ' '.join(tokens[:2])
-    return tokens[0] if tokens and len(tokens[0]) > 1 else None
-
-
-def names_drug(text, drug):
-    return f' {drug} ' in ' ' + ' '.join(WORD.findall(str(text).casefold())) + ' '
+coverage = ctext.word_coverage
+ingredient = ctext.ingredient
+names_drug = ctext.names_drug
+vital_type = ctext.vital_kind
 
 
 def label_of(display):
@@ -272,13 +206,6 @@ def label_of(display):
             if display.startswith(label):
                 return kind, display[len(label):].lstrip(' :：')
     return None, display
-
-
-def vital_type(name):
-    for kind in ('oxygen_saturation', 'temperature', 'heart_rate', 'blood_pressure', 'respiratory_rate', 'weight'):
-        if VITALS[kind][1].search(str(name or '')):
-            return kind
-    return None
 
 
 def codes(value):

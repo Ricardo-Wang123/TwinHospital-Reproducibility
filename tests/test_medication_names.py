@@ -659,6 +659,8 @@ def test_handoff_receipt_requires_an_actual_delivered_fact():
     assert source(evidence_quote='A translation') is None
 
 
+@pytest.mark.slow
+@pytest.mark.legacy
 @pytest.mark.parametrize('verify', [True, False], ids=['with_document_audit', 'without_document_audit'])
 def test_complete_name_workflows_and_rescoring(tmp_path, verify):
     from sandbox.experiments.linked.run_batch import record_batch_event

@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
+pytestmark = pytest.mark.legacy
+
 from sandbox.experiments.linked.emergency import (NOTE_HEADINGS, chart_excerpt_present, check_findings,
                                                  render_soap_sections, soap_sections)
 from sandbox.experiments.linked.clinical import _Execution, _response_shape_errors

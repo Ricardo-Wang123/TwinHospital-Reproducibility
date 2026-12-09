@@ -3,6 +3,8 @@ import json
 from jsonschema import Draft202012Validator
 import pytest
 
+pytestmark = pytest.mark.legacy
+
 from handoff import rx_retry_format as retry
 from sandbox.experiments.linked import ollama
 

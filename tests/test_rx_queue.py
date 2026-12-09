@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.legacy
+
 from handoff import rx_batch, rx_queue_recovery as recovery
 from sandbox.experiments.linked.continuation import EncounterContinuation
 from sandbox.experiments.linked.run_batch import _atomic

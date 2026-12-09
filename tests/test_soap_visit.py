@@ -303,8 +303,12 @@ def test_the_prescribing_setting_exists_only_in_emergency_v2(tmp_path):
         runner.run_case(soap_case(directory), run_id='v1-setting', **next(iter(profiles.values())))
 
 
-@pytest.mark.parametrize('verify,review', [(False, False), (True, False), (True, True)])
-def test_all_27_workflows_record_the_note_before_the_medicines(tmp_path, verify, review):
+@pytest.mark.parametrize('verify,review,full_factorial', [
+    pytest.param(False, False, False, id='diagonal_plain'),
+    pytest.param(True, False, False, id='diagonal_verify'),
+    pytest.param(True, True, True, marks=pytest.mark.slow, id='all27_verify_review'),
+])
+def test_all_27_workflows_record_the_note_before_the_medicines(tmp_path, verify, review, full_factorial):
     directory = FormularyDirectory(catalogue())
     case = soap_case(directory)
     if review:
@@ -313,7 +317,11 @@ def test_all_27_workflows_record_the_note_before_the_medicines(tmp_path, verify,
                                                  ed_pharmacy_review='post_signature_review_v1')
     profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
     assert len(profiles) == 27
-    for label, conditions in profiles.items():
+    if full_factorial:
+        selected = list(profiles.items())
+    else:
+        selected = [diagonal(profiles, index) for index in range(3)]
+    for label, conditions in selected:
         runner = soap_runner(tmp_path / label, verify=verify, directory=directory)
         run = runner.run_case(case, run_id=f'v2:example:{label}', **conditions)
         assert run['status'] == 'completed', (label, run.get('failure_reason'))

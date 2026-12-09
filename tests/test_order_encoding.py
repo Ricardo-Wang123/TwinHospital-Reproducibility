@@ -1,6 +1,10 @@
 from copy import deepcopy
 import unittest
 
+import pytest
+
+pytestmark = pytest.mark.legacy
+
 from handoff.mimic_formulary import VERSION, products
 from handoff.mimic_formulary import add_name_entries, fixture, recorded_labels
 from sandbox.experiments.linked.contracts import digest

@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.legacy
+
 from handoff import rx_scores, rx_study
 from sandbox.experiments.linked import prescribing_trial as trial
 from sandbox.experiments.linked.clinical import LinkedEncounterRunner, _Execution

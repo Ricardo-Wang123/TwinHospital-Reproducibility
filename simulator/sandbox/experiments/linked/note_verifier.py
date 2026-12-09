@@ -30,7 +30,7 @@ from pathlib import Path
 import re
 import sys
 
-from . import chart_projection, ed_allergy_review as allergies, emergency, soap_visit
+from . import chart_projection, clinical_text as ctext, ed_allergy_review as allergies, emergency, soap_visit
 from .contracts import digest
 from .intake import _fact_text
 
@@ -78,210 +78,31 @@ GENERIC_STATEMENT = re.compile(
     re.IGNORECASE,
 )
 
-WORD = re.compile(r'[a-z0-9]+')
-STOPWORDS = frozenset('''a an and are as at be been by class current disease disorder for from grade h had has have
-    he her his history hx in into is it its known mild moderate note noted o of on or p patient per post pt reports
-    reported s severe she stage states status the their there this to type unspecified was were which who with'''.split())
-CANONICAL = tuple((re.compile(pattern, re.IGNORECASE), f' {word} ') for pattern, word in (
-    (r'chronic obstructive pulmonary disease|\bcopd\b', 'copd'),
-    (r'congestive heart failure|heart failure|\bchf\b|\bhfref\b|\bhfpef\b', 'hf'),
-    (r'atrial fibrillation|\ba-?fib\b', 'afib'),
-    (r'coronary artery disease|\bcad\b', 'cad'),
-    (r'chronic kidney disease|\bckd\b', 'ckd'),
-    (r'end[- ]stage renal disease|\besrd\b', 'esrd'),
-    (r'(?:type (?:1|2|i|ii|one|two) )?diabetes(?: mellitus)?(?: type (?:1|2|i|ii))?|\bt[12]dm\b|\bdm ?(?:1|2|i|ii)?\b'
-     r'|\biddm\b|\bniddm\b', 'diabetes'),
-    (r'high blood pressure|hypertension|\bhtn\b', 'htn'),
-    (r'hyperlipidemia|high cholesterol|dyslipidemia|\bhld\b', 'hld'),
-    (r'shortness of breath|short of breath|\bsob\b|dyspnea|\bdoe\b|breathlessness', 'dyspnea'),
-    (r'myocardial infarction|heart attack|\bn?stemi\b', 'mi'),
-    (r'urinary tract infection|\buti\b', 'uti'),
-    (r'pneumonia|\bpna\b', 'pneumonia'),
-    (r'obstructive sleep apnea|\bosa\b', 'osa'),
-    (r'gastro-?esophageal reflux(?: disease)?|\bgerd\b', 'gerd'),
-    (r'deep vein thrombosis|\bdvt\b', 'dvt'),
-    (r'cerebrovascular accident|\bcva\b|\bstroke\b', 'stroke'),
-    (r'benign prostatic hyperplasia|\bbph\b', 'bph'),
-    (r'\brales\b|\bcrackles\b', 'crackles'),
-    (r'\bwheez(?:es|ing)?\b', 'wheeze'),
-    (r'\bfebrile\b|\bfevers?\b', 'fever'),
-    (r'\bafebrile\b', 'no fever'),
-    (r'\bedema\b|\bswelling\b', 'edema'),
-    (r'\bchest pain\b|\bcp\b', 'chestpain'),
-    (r'\bwhite blood cell(?:s| count)?\b|\bwbc\b', 'wbc'),
-    (r'\bhemoglobin\b|\bhgb\b|\bhb\b', 'hemoglobin'),
-    (r'\bcreatinine\b|\bcr\b', 'creatinine'),
-    (r'\bsodium\b|\bna\b', 'sodium'),
-    (r'\bpotassium\b|\bk\b', 'potassium'),
-    (r'\bplatelets?\b|\bplt\b', 'platelets'),
-    (r'\bchest x-?ray\b|\bchest radiograph\b|\bcxr\b', 'cxr'),
-    (r'\belectrocardiogra\w*\b|\becg\b|\bekg\b', 'ecg'),
-))
-NEGATION_CUES = re.compile(
-    r'(?i)\b(?:denies|denied|deny|no|without|negative for|absent|none|never|ruled out|free of|lack of|not having)\b'
-)
-CLAUSE_SPLIT = re.compile(r'[;,.\n]+|\bbut\b|\bhowever\b|\bwhile\b', re.IGNORECASE)
-NO_KNOWN_ALLERGY = re.compile(
-    r'(?i)no known|\bnkda\b|\bnka\b|no (?:drug |medication )?allergies|denies (?:any )?allergies'
-)
-NONE_KNOWN_STATUSES = frozenset({'none_known', 'no_known_allergies', 'no_known_drug_allergies'})
-FAMILY = re.compile(
-    r'(?i)\b(?:famil\w*|mother|father|mom|dad|sister|brother|sibling|parent|sons?|daughter|aunt|uncle|cousin|fh)\b'
-)
-GENERIC_FIRST_WORDS = frozenset({'vitamin', 'insulin', 'calcium', 'potassium', 'sodium', 'magnesium', 'iron',
-                                 'ferrous', 'fish', 'omega'})
-
-VITAL_PATTERNS = {
-    'temperature': re.compile(r'(?i)\b(?:temp(?:erature)?|t)\b'),
-    'heart_rate': re.compile(r'(?i)\b(?:heart rate|pulse|hr)\b(?!\s*ox)'),
-    'blood_pressure': re.compile(r'(?i)\b(?:blood pressure|bp|sbp|dbp)\b'),
-    'respiratory_rate': re.compile(r'(?i)\b(?:resp\w*\s*rate|rr)\b'),
-    'oxygen_saturation': re.compile(r'(?i)\b(?:o2\s*sat\w*|oxygen\s*sat\w*|spo2|pulse\s*ox\w*|sat(?:uration)?)\b'),
-    'weight': re.compile(r'(?i)\b(?:weight|wt)\b'),
-}
-BP_VALUE = re.compile(r'(\d{2,3})\s*/\s*(\d{2,3})')
-NUMBER = re.compile(r'-?\d+(?:\.\d+)?')
-TEMP_UNIT = re.compile(r'(?i)°?\s*([fc])\b')
-WEIGHT_UNIT = re.compile(r'(?i)\b(kg|kilograms?|lb|lbs|pounds?)\b')
-
-
-# Text & clinical normalization helpers -------------------------------------------------------------
-
-def _norm(text):
-    return ' '.join(str(text or '').split())
-
-
-def _canonical_text(text):
-    value = ' ' + _norm(text).casefold() + ' '
-    for pattern, replacement in CANONICAL:
-        value = pattern.sub(replacement, value)
-    return value
-
-
-def _stem(word):
-    for suffix in ('ing', 'ed', 'es', 's', 'e'):
-        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
-            return word[:-len(suffix)]
-    return word
+NEGATION_CUES = ctext.NEGATION_CUES
+NO_KNOWN_ALLERGY = ctext.NO_KNOWN_ALLERGY
+NONE_KNOWN_STATUSES = ctext.NONE_KNOWN_STATUSES
+FAMILY = ctext.FAMILY
+NUMBER = ctext.NUMBER
+_norm = ctext.norm
+word_coverage = ctext.word_coverage
+ingredient = ctext.ingredient
+vital_kind = ctext.vital_kind
+_parse_vital_measurement = ctext.parse_vital
+_vitals_match = ctext.vitals_match
+_numeric_equal = ctext.numeric_equal
+_extract_float = ctext.extract_float
 
 
 def content_words(text):
-    return {_stem(word) for word in WORD.findall(_canonical_text(text))
-            if word not in STOPWORDS and not word.isdigit() and len(word) > 1}
-
-
-def _same_word(a, b):
-    return a == b or (min(len(a), len(b)) >= 5 and (a.startswith(b) or b.startswith(a)))
-
-
-def word_coverage(target_words, candidate_words):
-    if not target_words:
-        return 0.0
-    return sum(any(_same_word(w, c) for c in candidate_words) for w in target_words) / len(target_words)
-
-
-def ingredient(name):
-    tokens = [w for w in WORD.findall(str(name or '').casefold()) if not w.isdigit()]
-    if tokens and tokens[0] in GENERIC_FIRST_WORDS and len(tokens) > 1:
-        return ' '.join(tokens[:2])
-    return tokens[0] if tokens and len(tokens[0]) > 1 else None
+    return ctext.content_words(text, extra_stopwords=ctext.VERIFIER_EXTRA_STOPWORDS, min_length=2)
 
 
 def _names_drug(text, drug):
-    if not drug:
-        return False
-    haystack = ' ' + ' '.join(WORD.findall(str(text or '').casefold())) + ' '
-    if f' {drug} ' in haystack:
-        return True
-    # Also allow pluralized/singular allergen form such as penicillin / penicillins.
-    if drug.endswith('s') and len(drug) > 4 and f' {drug[:-1]} ' in haystack:
-        return True
-    if not drug.endswith('s') and f' {drug}s ' in haystack:
-        return True
-    return False
+    return ctext.names_drug(text, drug, allow_plural=True)
 
 
 def clause_polarity_for(text, target_words):
-    """Return 'negative' or 'positive' for the clause in text that best matches target_words."""
-    best_clause, best_score = _canonical_text(text), -1.0
-    for clause in CLAUSE_SPLIT.split(_canonical_text(text)):
-        clause = clause.strip()
-        if not clause:
-            continue
-        score = word_coverage(target_words, content_words(clause))
-        if score > best_score:
-            best_clause, best_score = clause, score
-    return 'negative' if NEGATION_CUES.search(best_clause) else 'positive'
-
-
-def vital_kind(text):
-    for kind in ('oxygen_saturation', 'temperature', 'heart_rate', 'blood_pressure', 'respiratory_rate', 'weight'):
-        if VITAL_PATTERNS[kind].search(str(text or '')):
-            return kind
-    return None
-
-
-def _parse_vital_measurement(kind, text):
-    """Extract comparable numeric value(s) from a vital sign string."""
-    raw = str(text or '')
-    if kind == 'blood_pressure':
-        m = BP_VALUE.search(raw)
-        return ('bp', (float(m.group(1)), float(m.group(2)))) if m else None
-    nums = [float(n) for n in NUMBER.findall(raw)]
-    if not nums:
-        return None
-    if kind == 'temperature':
-        # Pick the first plausible body temperature (30..45 C or 85..115 F).
-        val = next((n for n in nums if 30.0 <= n <= 45.0 or 85.0 <= n <= 115.0), nums[0])
-        unit_match = TEMP_UNIT.search(raw)
-        unit = unit_match.group(1).lower() if unit_match else ('f' if val > 50.0 else 'c')
-        celsius = (val - 32.0) * 5.0 / 9.0 if unit == 'f' else val
-        return ('temp_c', celsius)
-    if kind == 'weight':
-        val = nums[0]
-        unit_match = WEIGHT_UNIT.search(raw)
-        unit = unit_match.group(1).lower() if unit_match else 'kg'
-        kg = val * 0.45359237 if unit.startswith('lb') or unit.startswith('pound') else val
-        return ('weight_kg', kg)
-    if kind == 'oxygen_saturation':
-        # Avoid grabbing '2' from 'O2' or 'SpO2'.
-        cleaned = re.sub(r'(?i)\b(?:sp)?o2\b', ' ', raw)
-        sat_nums = [float(n) for n in NUMBER.findall(cleaned)]
-        val = next((n for n in sat_nums if 40.0 <= n <= 100.0), sat_nums[0] if sat_nums else None)
-        return ('spo2', val) if val is not None else None
-    return (kind, nums[0])
-
-
-def _vitals_match(expected_parsed, observed_parsed):
-    if expected_parsed is None or observed_parsed is None:
-        return None
-    if expected_parsed[0] != observed_parsed[0]:
-        return None
-    tag = expected_parsed[0]
-    if tag == 'bp':
-        (es, ed), (os_, od) = expected_parsed[1], observed_parsed[1]
-        return abs(es - os_) <= 2.0 and abs(ed - od) <= 2.0
-    tolerances = {'temp_c': 0.15, 'heart_rate': 2.0, 'respiratory_rate': 1.0, 'spo2': 1.0}
-    if tag == 'weight_kg':
-        return abs(expected_parsed[1] - observed_parsed[1]) <= max(1.0, 0.02 * abs(expected_parsed[1]))
-    return abs(expected_parsed[1] - observed_parsed[1]) <= tolerances.get(tag, 0.5)
-
-
-def _numeric_equal(expected, observed):
-    if expected is None or observed is None:
-        return None
-    tol = max(0.1, 0.02 * abs(expected))
-    return abs(expected - observed) <= tol
-
-
-def _extract_float(value):
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    if isinstance(value, str):
-        m = NUMBER.search(value)
-        if m:
-            return float(m.group(0))
-    return None
+    return ctext.clause_polarity_for(text, target_words, extra_stopwords=ctext.VERIFIER_EXTRA_STOPWORDS)
 
 
 # Note statement extraction -------------------------------------------------------------------------

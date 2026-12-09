@@ -1,6 +1,10 @@
 from copy import deepcopy
 import unittest
 
+import pytest
+
+pytestmark = pytest.mark.legacy
+
 from sandbox.experiments.linked.regimen import normalize_frequency
 
 

@@ -66,7 +66,7 @@ In `emergency-v2`, `run_visit` hands everything after intake to `soap_visit.run_
 ## Run and test
 
 - Supported runtime: Python 3.12 on macOS or Linux and Docker Compose v2. `simulator/requirements.txt` pins `camel-ai==0.2.90`. Full commands are in `simulator/README.md#run-an-experiment`.
-- Tests: from the repository root, run `PYTHONPATH=simulator python -m pytest -q tests`. The tests use fixtures, fake clients and mock HTTP. They need the packages in `requirements.txt`, but no OpenHIS, model endpoint or MIMIC data.
+- Tests: from the repository root, run `PYTHONPATH=simulator python -m pytest -q tests` for the full suite, or `PYTHONPATH=simulator python -m pytest -q -m "not slow and not legacy" tests` for a fast `emergency-v2` development loop. The tests use fixtures, fake clients and mock HTTP. They need the packages in `requirements.txt`, but no OpenHIS, model endpoint or MIMIC data.
 - Native Windows cannot run the suite, because `file_lock.py` imports POSIX `fcntl`. On Windows, run it in WSL (Ubuntu) with a Python 3.12 virtual environment.
 - Installation check without model calls or credentialed data: the fictional example (`handoff.prepare_synthetic` for the outpatient fixture or `handoff.prepare_synthetic_ed` for an ED case, then `handoff.inputs pack`; see `simulator/README.md#fictional-example`).
 - Experiment CLI, run from `simulator/`:
