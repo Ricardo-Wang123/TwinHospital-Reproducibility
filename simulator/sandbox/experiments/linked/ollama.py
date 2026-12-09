@@ -580,6 +580,21 @@ class OllamaChat(requests.Session):
         return response
 
 
+def vllm_schema(schema):
+    """Return the decoding schema without uniqueItems, which vLLM's grammar backends reject.
+
+    xgrammar marks uniqueItems unsupported, and llguidance, the backend vLLM falls back to, refuses it
+    as an unimplemented key, so the whole request fails with HTTP 400. Repeated identifiers count once
+    where they are read (intake._select and the fact sets built from expressed_fact_ids).
+    """
+    if isinstance(schema, list):
+        return [vllm_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    array = schema.get('type') == 'array' or 'items' in schema
+    return {key: vllm_schema(value) for key, value in schema.items() if not (array and key == 'uniqueItems')}
+
+
 class VLLMChat(requests.Session):
     """Attach the per-action JSON schema to a loopback vLLM OpenAI-compatible Chat Completions endpoint."""
 
@@ -607,6 +622,7 @@ class VLLMChat(requests.Session):
         if isinstance(user, str) and user.startswith('{'):
             output_format = response_format(json['messages'])
             if isinstance(output_format, dict):
+                output_format = vllm_schema(output_format)
                 action = (json_loads(user) or {}).get('action')
                 schema_name = 'th_' + ''.join(c if c.isalnum() or c == '_' else '_' for c in str(action or 'response'))
                 body['response_format'] = {

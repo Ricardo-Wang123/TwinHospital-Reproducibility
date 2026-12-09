@@ -208,5 +208,41 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             BudgetedTransport(bad, ledger, self.root / 'bad', key='k')
 
+    def test_vllm_chat_drops_unique_items_that_vllm_grammars_reject(self):
+        import requests
+        from unittest.mock import patch
+        from sandbox.experiments.linked import ollama
+        from sandbox.experiments.linked.contracts import digest
+
+        chat = ollama.VLLMChat('http://127.0.0.1:8000/v1', {'local-model': {'context_window_tokens': 4096}})
+        observation = {'action': 'answer',
+                       'patient_memory': {'patient_facts': [{'fact_id': 'F1'}, {'fact_id': 'F2'}]}}
+        messages = [{'role': 'user', 'content': json.dumps(observation)}]
+        sent = []
+
+        def fake_post(session, url, *, json=None, headers=None, **kwargs):
+            sent.append(deepcopy(json))
+            reply = requests.Response()
+            reply.status_code = 200
+            reply._content = __import__('json').dumps({
+                'usage': {'prompt_tokens': 30, 'completion_tokens': 10, 'total_tokens': 40},
+                'choices': [{'index': 0, 'finish_reason': 'stop', 'message': {
+                    'role': 'assistant',
+                    'content': '{"action":"answer","expressed_fact_ids":["F1"],"unanswered":false}'}}],
+            }).encode('utf-8')
+            return reply
+
+        with patch.object(requests.Session, 'post', fake_post):
+            reply = chat.post('http://127.0.0.1:8000/v1/chat/completions',
+                              json={'model': 'local-model', 'messages': messages, 'max_tokens': 64})
+        intended = ollama.response_format(messages)
+        decoded = sent[-1]['response_format']['json_schema']['schema']
+        self.assertTrue(intended['properties']['expressed_fact_ids']['uniqueItems'])
+        self.assertEqual(decoded['properties']['expressed_fact_ids'],
+                         {'type': 'array', 'items': {'enum': ['F1', 'F2']}, 'maxItems': 2})
+        self.assertNotIn('uniqueItems', json.dumps(decoded))
+        # The recorded hash identifies the schema the decoder actually received.
+        self.assertEqual(reply.json()['vllm']['response_schema_hash'], digest(decoded))
+
 
 if __name__=='__main__': unittest.main()
