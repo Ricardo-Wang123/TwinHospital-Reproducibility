@@ -1,6 +1,6 @@
 # Proposal: structured note verification (`document_fact_verification_v3`)
 
-**Status:** proposal, not implemented (2026-12-08). Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both.
+**Status:** proposal, not implemented (2026-12-08). The key-fact lists are drafted from MIMIC-Note-Extract ([Gold key facts](#gold-key-facts)). Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
 
 Companion proposal: [SOAP-ordered ED workflow](SOAP_WORKFLOW.md).
 
@@ -28,6 +28,21 @@ So v2 measures whether cited lines were copied correctly. It has three gaps:
 - **Separation:** keep note fidelity apart from decision correctness. A note can faithfully record a wrong drug. Decision correctness is evaluated in [SOAP_WORKFLOW.md](SOAP_WORKFLOW.md#evaluation).
 - **Provenance:** find the step where each error entered, and the step where it was corrected.
 - **Scale:** cover all notes, using deterministic checks where possible and a bounded, stratified human audit.
+
+## Note format
+
+The note has fixed sections with free text inside. It keeps the four SOAP headings (`emergency.NOTE_HEADINGS`) and adds fixed headings inside S and O, one for each key-fact type.
+
+| Section | Headings |
+| --- | --- |
+| S | Chief Complaint · History of Present Illness · Past Medical History · Medications · Allergies · Family and Social History |
+| O | Vital Signs · Physical Examination · Results |
+| A | One line per recorded problem, primary first, then the reasoning |
+| P | Written by the system from the approved order and the disposition |
+
+- Each heading holds free text. A writer may write "none recorded" under a heading.
+- A heading tells where a claim belongs, not whether it is true. The verifier still extracts and checks every claim.
+- An omission shows up under its heading, and claims are routed by heading first ([Routing by statement type](#routing-by-statement-type)).
 
 ## Data model
 
@@ -62,7 +77,7 @@ Evidence covers everything a role could see or cite in one encounter.
 
 ### Commits
 
-Commits are the diagnosis and plan records defined in [SOAP_WORKFLOW.md](SOAP_WORKFLOW.md#commit-records); the plan holds the order and the disposition. In `emergency-v1`, the consultation diagnoses, the approved order and the disposition stand in for them.
+Commits are the diagnosis and plan records defined in [SOAP_WORKFLOW.md](SOAP_WORKFLOW.md#commit-records); the plan holds the order and the disposition.
 
 ### Claims
 
@@ -96,10 +111,25 @@ Claims are atomic statements extracted from one note version. One claim is one c
 
 ### Gold key facts
 
-- **One list per case:** 100 lists, not one per note.
-- **Contents:** the S and O facts a complete ED note should contain: the complaint, key history, allergies, home medications, and abnormal vital signs and results.
-- **Construction:** draft each list from structured data. A clinician then reviews it and marks each fact `must` or `should`.
-- **Release time:** include only facts released before documentation starts.
+- **One list per case,** not one per note.
+- **Contents:** the S and O facts a complete ED note should contain: the complaint, key history, allergies, home medications, and abnormal vital signs and examination findings.
+- **Draft source:** MIMIC-Note-Extract 1.0, a PhysioNet credentialed dataset in which a language model structured each MIMIC-IV discharge summary into tables keyed by admission. `data/preparation/trim_note_extract.py` keeps the tables and rows that describe the patient on arrival ([data/README.md](../data/README.md#evaluation-references-for-emergency-v2)).
+
+  | Note-Extract table | Key-fact type | Section | Rows kept |
+  | --- | --- | --- | --- |
+  | `chief_complaint` | Complaint | S | All |
+  | `past_medical_history` | Past and family history | S | All, with subject (patient or family) and temporal status |
+  | `allergies` | Allergy | S | All |
+  | `medications_on_admission` | Home medication | S | All |
+  | `major_procedures` | Earlier procedure | S | Earlier admissions only |
+  | `physical_exam_vitals` | Vital sign | O | Timepoint `ADMISSION` |
+  | `physical_exam_systems` | Examination finding by body system | O | Timepoint `ADMISSION` |
+  | `pertinent_results` | Result type | O | Types only; the passages have no time |
+
+  The trim drops the discharge tables (diagnosis, medications, condition, disposition), the verbatim sections, which include the hospital course, this admission's procedures, and examinations at other timepoints. The extract has no structured history of present illness; the present illness is checked against the patient facts instead.
+- **Visibility:** a key fact counts only if the encounter released it before documentation starts (step 4 of the [visit sequence](SOAP_WORKFLOW.md#visit-sequence)). The list is the Note-Extract facts that match a released fact. Facts without a released counterpart are dropped and counted, because they show what the case does not release.
+- **Review:** a model produced the extract, so the draft is a silver standard. A clinician reviews each list, removes wrong extractions and marks each fact `must` or `should`.
+- **Coverage:** the extract covers 95 of the 100 ED-100 index admissions. The other five get no list. Omission is reported over the cases with a list, and its denominator says so.
 - **Assessment and Plan:** their content is not in the gold list; it is checked against the commits.
 
 ## Routing by statement type
@@ -178,7 +208,7 @@ Report each measure per note version and pooled by workflow, with its denominato
 | Support | supported claims / checkable claims |
 | Contradiction | contradicted claims / checkable claims |
 | Invention | claims absent from the full record / checkable claims |
-| Omission | omitted `must` key facts / `must` key facts |
+| Omission | omitted `must` key facts / `must` key facts, over cases with a key-fact list |
 | Drift | Assessment and Plan claims inconsistent with the commits, per note |
 | High-severity errors | count per note |
 | Provenance | errors by the step where they entered; corrections by the step that made them |
@@ -195,18 +225,19 @@ As in v2, a draft is scored against the writer's visible sources, and a signed n
   - checks against the full record;
   - provenance.
 - **Reused:** the `intake.py` fact IDs, the drug-to-evidence binding in `medication_rationale.py`, name comparison in `simulator/handoff/prescription_reference.py`, option classes in `ed_treatment_review.py`, `formulary_search.py` and `diagnosis_codes.py`.
-- **Version:** release this as `document_fact_verification_v3` and keep v2 results for comparison.
+- **Version:** release this as `document_fact_verification_v3`. v2 stays available for `emergency-v1` runs.
 
 ## Data policy
 
-Notes, sources and claims are derived from MIMIC.
+Notes, sources, claims and key facts are derived from MIMIC.
 - Run extraction and judging only on local models, or on endpoints covered by the run's data policy (`check_data_policy`).
-- Keep claims, verdicts and audit sheets in the authorized environment.
+- MIMIC-Note-Extract is PhysioNet credentialed data under the same agreement. Its trimmed file and the key-fact lists are evaluator-only: no role or tool input may contain them.
+- Keep claims, verdicts, key-fact lists and audit sheets in the authorized environment.
 
 ## Considerations
 
-- **Free-text notes rather than structured generation.** Generating notes as structured records would make checking trivial. It would also stop testing how a writer handles free text, which is where ambient scribes fail.
-- **No gold note.** MIMIC has no ED physician note. The gold list is built from structured data and clinician review, and covers only S and O.
+- **Fixed sections, free text inside.** Generating notes as structured records would make checking trivial. It would also stop testing how a writer handles free text, which is where ambient scribes fail. Fixed headings keep the free text and give each claim a place ([Note format](#note-format)).
+- **No gold note.** MIMIC has no ED physician note. The key-fact lists come from MIMIC-Note-Extract, limited to released facts and reviewed by a clinician. They cover only S and O.
 - **Separate denominators.** Draft and signed versions have different writers and sources, so keep their denominators separate.
 - **Independent verifier model.** The extractor and the judge must not be the role or tool model under study. Otherwise the verifier shares that model's failure modes.
 

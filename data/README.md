@@ -1,6 +1,6 @@
 # Case data
 
-The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target. The active evaluation uses the exact drug names in the linked ED order evidence. [Study design](../study/README.md) · [Run instructions](../simulator/README.md)
+The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target. The active evaluation uses the exact drug names in the linked ED order evidence. `emergency-v2` scores names against a clinician medication form instead ([Evaluation references](#evaluation-references-for-emergency-v2)). [Study design](../study/README.md) · [Run instructions](../simulator/README.md)
 
 ## Index ED encounter
 
@@ -53,6 +53,32 @@ The private v3 cohort has 11,945 distinct selectable names and 18,779 product ro
 ```sh
 PYTHONPATH=simulator python -m handoff.physician_sheet \
   --directory "$NEW_COHORT/formulary_directory.json" --workbook "$CLINICIAN_CATALOGUE"
+```
+
+## Evaluation references for `emergency-v2`
+
+`emergency-v2` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
+
+| Input | Contents | Use |
+| --- | --- | --- |
+| Clinician medication form | A workbook with sheet `最终用药` and columns `序号`, `病例编号`, `疾病分组`, `最终用药（填写）` and `最终用药（中文对照）`. Each answer gives the drugs a clinician would give for the named principal disease at the prescribing time, as a list or an `and`/`or` expression of catalogue names. | Medication reference. `physician_sheet.read_answers` reads it. The report refuses a name outside the frozen catalogue. |
+| MIMIC-IV-Ext MIMIC-Note-Extract 1.0 | A language model's structuring of each MIMIC-IV discharge summary into tables keyed by admission, under the PhysioNet credentialed health data license. [Dataset](https://physionet.org/content/mimic-iv-ext-note-extract/1.0/) | Draft key facts for the note verifier, after trimming. |
+
+- **Form corrections.** Keep the received workbook unchanged. Correct a working copy, and record each change with the checksums of both files.
+- **Archive check.** Verify the Note-Extract archive against its `SHA256SUMS.txt` before use.
+
+[Note-Extract trimming](preparation/trim_note_extract.py) keeps the fields that describe each cohort patient on arrival. It matches a case on `source_hadm_id` and `source_note_id` from `reference.private.json`.
+
+| | Tables and rows |
+| --- | --- |
+| Kept | Chief complaint; past medical and family history; allergies; medications on admission; vital signs and examination with timepoint `ADMISSION`; procedures from earlier admissions; the types of pertinent results. |
+| Dropped | The discharge tables; the verbatim sections, which include the hospital course; vital signs and examination at other timepoints; this admission's procedures; the result passages, which have no time. |
+
+The output is one evaluator-only JSON file. It records the archive and reference checksums and the kept and dropped tables, and lists the cases the extract does not cover. The script refuses a table that lacks a kept column and prints counts only. In the ED-100 cohort the extract covers 95 of the 100 index admissions.
+
+```sh
+python data/preparation/trim_note_extract.py --archive "$NOTE_EXTRACT_ZIP" \
+  --cohort "$ED_COHORT" --output "$PRIVATE/note_extract.private.json"
 ```
 
 ## Runtime case JSON
