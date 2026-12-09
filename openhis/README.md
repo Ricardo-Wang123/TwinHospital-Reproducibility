@@ -34,6 +34,8 @@ export TH_OPENHIS_PROJECT=twinhospital-exp-smoke-reader
 export TH_OPENHIS_PORT=28082
 ~~~
 
+One instance holds one batch's observation session at a time; a second batch stops with `An observation session already owns the instance`. Each instance has its own observation write lock, so batches on separate instances do not wait for one another's OpenHIS writes.
+
 ## Database and clinical dictionaries
 
 The startup database uses the matching OpenHIS schema, software terminology, frequencies, access roles, and settings. The virtual institution, registration service, self-pay contract, document type, and pharmacy routing are defined in [reader-bootstrap.sql](../simulator/deploy/openhis-experiment/reader-bootstrap.sql). Provisioning adds local role accounts, a rolling schedule, and the simulated formulary. It also registers the ED disposition form type (`TH_ED_DISPOSITION`) when the seed lacks it. OpenHIS creates documents of an unregistered type but shows them without a type name. Patients, encounters, prescriptions, notes, and transactions start empty. [Schedule](../simulator/deploy/openhis-experiment/reader-schedule.sql) · [Formulary fixture](../simulator/deploy/openhis-experiment/experiment-fixtures.sql)

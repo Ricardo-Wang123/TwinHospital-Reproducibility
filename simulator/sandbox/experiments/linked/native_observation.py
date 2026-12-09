@@ -185,7 +185,11 @@ class CaptureSession:
         self.journal=self.root/'observation_intents.jsonl';self.events_path=self.root/'native_committed_mutations.json'
         self.meta_path=self.root/'observation_session.json'
         self.dispatch_blocked = threading.Event()
-        self.lock_path=getattr(self.db,'deployment_dir',DEPLOY)/'runtime/observation-global-write.lock'
+        # One exclusive write window per OpenHIS instance: each Compose project has its own database, so
+        # batches on separate instances must not wait for one another's writes.
+        project=getattr(getattr(self.db,'manage',None),'PROJECT','twinhospital-exp')
+        name='observation-global-write.lock' if project=='twinhospital-exp' else f'observation-global-write.{project}.lock'
+        self.lock_path=getattr(self.db,'deployment_dir',DEPLOY)/'runtime'/name
         self.clock_id='observation-monotonic-'+secrets.token_hex(8);self.origin=time.monotonic();self._thread_lock=threading.RLock()
     @contextmanager
     def lock(self):
