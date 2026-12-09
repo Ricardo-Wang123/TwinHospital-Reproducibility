@@ -38,6 +38,7 @@ from .patient_medications import HOME_MEDICATION, PRIOR_MEDICATION, with_medicat
 from .simulation_scope import POLICY as SIMULATION_SCOPE_POLICY
 from .technical_attempts import TechnicalWorkflowFailure
 from . import ed_allergy_review as allergies, emergency, medication_names, medication_rationale, scenario_design
+from . import soap_visit
 
 
 DEFAULT_LIMITS = {"preconsult_turns": 10,
@@ -261,6 +262,8 @@ def _response_shape_errors(role, observation, response, earlier_calls=()):
         content = response.get('content')
         if not isinstance(content, dict) or not emergency.soap_sections(content.get('text')):
             errors.append(emergency.NOTE_HEADING_ERROR)
+    if observation.get('soa_note_template') and (observation['action'] == 'document' or response.get('decision') == 'revise'):
+        errors.extend(soap_visit.note_errors(response.get('content'), observation['recorded_problems']))
     note_state = observation.get('ed_note_final_state')
     if note_state and observation['action'] == 'finalize_note' and (
             response.get('decision') == 'accept' or response.get('finalized') is True):
@@ -314,8 +317,12 @@ class LinkedEncounterRunner:
                  workflow_policy=None, continuation=None, medication_directory=None,
                  require_first_signed_medication=False, shared_intake_directory=None, historical_examples=None,
                  require_final_signed_medication=False, medication_names_only=False,
-                 verify_document_facts=False, scenario_design=None):
+                 verify_document_facts=False, scenario_design=None, prescribing_diagnosis=None):
         self.factory, self.backend = actor_factory, backend
+        if prescribing_diagnosis is not None and prescribing_diagnosis not in soap_visit.PRESCRIBING_DIAGNOSES:
+            raise ValueError('prescribing_diagnosis must be one of ' + ', '.join(soap_visit.PRESCRIBING_DIAGNOSES))
+        # None means own_assessment under emergency-v2; the setting does not exist in other designs.
+        self.prescribing_diagnosis = prescribing_diagnosis
         # None keeps the design implied by the case: emergency-v1 for ED cases.
         self.scenario_design = scenario_design
         self.medication_directory = medication_directory
@@ -353,6 +360,9 @@ class LinkedEncounterRunner:
         execution = _Execution(self, case, run_id, linked_config_id(conditions))
         execution.scenario_conditions = conditions
         execution.result['scenario_design'] = execution.design
+        if execution.soap_order:
+            execution.result.update(prescribing_diagnosis=execution.prescribing_diagnosis,
+                                    soap_visit_policy=soap_visit.POLICY)
         execution.result['note_review_policy'] = {
             'version': NOTE_FINALIZATION_POLICY['version'],
             'context_policy': deepcopy(NOTE_FINALIZATION_POLICY),
@@ -431,6 +441,14 @@ class _Execution:
                 not self.emergency or not self.single_prescription or self.medication_directory is None
                 or not runner.close_prescription_loop or not self.case.get('ed_prescribing_target')):
             raise ValueError('Medication-name runs require an aligned ED case, a primary diagnosis and a shared catalogue')
+        self.soap_order = self.design == scenario_design.EMERGENCY_V2
+        requested_setting = getattr(runner, 'prescribing_diagnosis', None)
+        if requested_setting is not None and not self.soap_order:
+            raise ValueError('The prescribing-diagnosis setting applies only to emergency-v2')
+        self.prescribing_diagnosis = ((requested_setting or soap_visit.DEFAULT_PRESCRIBING_DIAGNOSIS)
+                                      if self.soap_order else None)
+        if self.soap_order and not (self.medication_names_only and self.prescribing_required):
+            raise ValueError('emergency-v2 runs sign medication names in a single-prescription ED case')
         order_protocol = time_basis.get('ed_order_action_protocol')
         self.primary_treatment_only = order_protocol == therapy.PROTOCOL
         self.post_signature_review = self.primary_treatment_only and time_basis.get('ed_pharmacy_review') == 'post_signature_review_v1'
@@ -711,7 +729,8 @@ class _Execution:
                     "Read the verified IPS and return only {action:'report_read'}.")
             elif base['action'] in {'consult', 'assess', 'reassess_ed_prescription', 'revise_prescription',
                                     'locate_ed_prescribing_source', 'decide_ed_disposition', 'document',
-                                    'finalize_note', 'propose_medication_names', 'sign_medication_names'}:
+                                    'finalize_note', 'propose_medication_names', 'sign_medication_names',
+                                    'interview', 'record_diagnosis'}:
                 base['evidence_use'] = (
                     'Use the opening IPS as trusted evidence. Search the current chart with a specific term '
                     'only when a missing fact could affect your decision. Use a patient question for things '
@@ -720,7 +739,7 @@ class _Execution:
                     'no match, record the searched term and that the fact remains unknown. Use the other '
                     'available evidence for your current decision.')
                 base['chart_search_receipts'] = self.chart_search_receipts()
-        if self.longitudinal_allergy and role == 'doctor' and base['action'] in {'assess', 'consult'}:
+        if self.longitudinal_allergy and role == 'doctor' and base['action'] in {'assess', 'consult', 'record_diagnosis'}:
             base['fixed_allergy_history'] = True
             base['required_response']['shape_description'] = base['required_response']['shape_description'].replace(
                 ",allergy_assessment:{status:'none_known'|'allergy_reported'|'unable_to_ascertain',basis:string}", '')
@@ -743,7 +762,8 @@ class _Execution:
         library = getattr(self.runner, 'historical_examples', None)
         if family is not None and self.post_signature_review:
             base['artifact_origin'] = 'AI generated for treating physician review'
-            if library is not None:
+            # emergency-v2 information parity: no role receives other patients' histories.
+            if library is not None and not self.soap_order:
                 context = observation.get('clinical_context') or {}
                 search_sources = {'triage': emergency.triage_reasons(self.case)} if role != 'scribe' else {}
                 search_sources.update({key: observation[key] for key in
@@ -752,9 +772,9 @@ class _Execution:
                 examples = library.retrieve(search_sources)
                 if examples:
                     base['historical_examples'] = examples
-        if self.post_signature_review and role in {'doctor', 'pharmacist', 'rx_ai'} and observation['action'] in {
-                'assess', 'reassess_ed_prescription', 'revise_prescription', 'draft_prescription',
-                'advise_prescription', 'review_prescription'}:
+        if (self.post_signature_review and not self.soap_order and role in {'doctor', 'pharmacist', 'rx_ai'}
+                and observation['action'] in {'assess', 'reassess_ed_prescription', 'revise_prescription',
+                                              'draft_prescription', 'advise_prescription', 'review_prescription'}):
             base['clinical_guidance'] = {'version': therapy.PROTOCOL, 'documents': therapy.REFERENCES,
                                          'options': therapy.OPTION_GUIDE}
         if observation['action'] in DOCUMENTATION_ACTIONS:
@@ -868,7 +888,9 @@ class _Execution:
             base['source_unavailable_reply'] = 'No patient account of this was recorded at this ED visit.'
             base['required_response']['shape_description'] += (
                 ' The source contains no patient interview. Return expressed_fact_ids=[] and unanswered=true.')
-        if self.emergency and observation.get('action') in {'document', 'finalize_note'}:
+        if self.soap_order and observation.get('action') in {'document', 'finalize_note'}:
+            base['soa_note_template'] = soap_visit.NOTE_TEMPLATE
+        elif self.emergency and observation.get('action') in {'document', 'finalize_note'}:
             base['ed_note_template'] = ('Start four separate lines with Subjective:, Objective:, Assessment:, Plan:, '
                 'in that order. Use the encounter language in the body. Record unavailable evidence as undocumented.')
             if self.medication_names_only:
@@ -1286,6 +1308,8 @@ class _Execution:
                     'search the formulary. Use the known evidence and keep unknown facts unknown. '
                     + contract['required_response'])
             base['required_response']['shape_description'] += medication_rationale.RESPONSE_INSTRUCTION
+        if self.soap_order:
+            soap_visit.finish_role_input(base, role, contract)
         original_hash = digest(base)
         current = base
         corrections = []
@@ -1511,7 +1535,7 @@ class _Execution:
                     'Write all four sections using the supplied sources and the ED note template. '
                     'Use undocumented for unavailable facts. Preserve your authored findings and order decisions. '
                     'Use only supplied dialogue sequence IDs, or [] for chart-only content.')
-            if base['action'] == 'assess' and errors == [PRIMARY_DIAGNOSIS_ERROR]:
+            if base['action'] in {'assess', 'record_diagnosis'} and errors == [PRIMARY_DIAGNOSIS_ERROR]:
                 diagnoses = response.get('diagnoses', [])
                 if diagnoses and all(row.get('certainty') in {'working', 'confirmed'} for row in diagnoses):
                     candidates = [i for i, row in enumerate(diagnoses) if row.get('primary') is True]
@@ -1659,6 +1683,10 @@ class _Execution:
                             response = therapy.materialize_treatment_orders(response, observation)
                     response = physician_order(response, observation['signed_order_lines'],
                         reassessment=observation['action'] == 'reassess_ed_prescription')
+                if (observation.get('soa_note_template') and isinstance(response.get('content'), dict)
+                        and (observation['action'] == 'document' or response.get('decision') == 'revise')):
+                    response = {**response, 'content': soap_visit.normalized_note_content(
+                        response['content'], observation['recorded_problems'])}
                 if observation.get('ed_note_template') and isinstance(response.get('content'), dict):
                     content = response['content']
                     if (correction_request.get('ed_note_sections_required')
@@ -1791,6 +1819,14 @@ class _Execution:
         chart = self.case["his_initial"]
         if 'ed_order_checkpoints' in chart.get('time_basis', {}):
             chart = {**chart, 'time_basis': {k:v for k,v in chart['time_basis'].items() if k != 'ed_order_checkpoints'}}
+        if self.soap_order:
+            chart, projection = soap_visit.physician_chart(self.case, chart)
+            projection['imported_chart_hash'] = digest({"history": chart})
+            self.result['artifacts']['physician_chart_projection'] = deepcopy(projection)
+            self.event('physician_chart_projected', policy=projection['policy'],
+                       withheld_patient_story=len(projection['withheld_patient_story']),
+                       withheld_closing_rows={k: len(v) for k, v in projection['withheld_closing_rows'].items()},
+                       imported_chart_hash=projection['imported_chart_hash'])
         self.perform("history.import", {"history": chart}, "administrator")
         initial = self.perform("history.index", {}, "doctor", write=False).get("history")
         if not isinstance(initial, dict) or initial.get("view_type") != "bounded_history_directory":
@@ -1854,7 +1890,9 @@ class _Execution:
         reconciliation_phase = (phase.startswith('in_hospital_reconciliation_') and
             phase[len('in_hospital_reconciliation_'):].isdigit() and actor_role == 'pharmacist')
         disposition_lookup = phase == 'final_ed_disposition' and actor_role == 'doctor'
-        if phase not in PHYSICIAN_DIALOGUE_PHASES and not reconciliation_phase and not disposition_lookup:
+        diagnosis_lookup = self.soap_order and phase == soap_visit.DIAGNOSIS_PHASE and actor_role == 'doctor'
+        if (phase not in PHYSICIAN_DIALOGUE_PHASES and not reconciliation_phase and not disposition_lookup
+                and not diagnosis_lookup):
             raise WorkflowFailure("history lookup is unavailable in this role phase")
         if self.history_queries_remaining(phase) <= 0:
             raise WorkflowFailure("physician history lookup limit exhausted")
@@ -2518,93 +2556,7 @@ class _Execution:
                     self.ask_patient('doctor', 'The consultation is ending. Add your allergy history.', 'consultation', volunteer_allergy=True)
                     require_assessment = True
                     continue
-                if self.emergency and self.scenario_conditions and not self.medication_names_only:
-                    response = self.reassess_ed_prescription(response, initial_signing=self.prescribing_required)
-                response = self.resolve_diagnosis_coding(response)
-                normalized, code_changes = canonicalize(response.get('diagnoses'), self.diagnosis_catalogue)
-                if code_changes:
-                    original = deepcopy(response)
-                    response = {**deepcopy(response), 'diagnoses': normalized}
-                    mapping = {'policy': deepcopy(DIAGNOSIS_CODE_POLICY),
-                        'original_response': original, 'original_response_hash': digest(original),
-                        'canonical_response_hash': digest(response), 'changes': code_changes,
-                        'catalogue_hash': digest(self.diagnosis_catalogue)}
-                    self.result['artifacts'].setdefault('diagnosis_code_normalizations', []).append(mapping)
-                    self.event('diagnosis_code_display_normalized',
-                        original_response_hash=digest(original), canonical_response_hash=digest(response),
-                        policy_version=DIAGNOSIS_CODE_POLICY['version'], changes=code_changes,
-                        clinical_decision_changed=False)
-                candidate = response.get("prescription")
-                if not isinstance(candidate, dict) or not isinstance(candidate.get("items"), list):
-                    raise WorkflowFailure("physician prescription must contain an explicit items list")
-                if candidate["items"]:
-                    validate_prescription(candidate)
-                prior_services = deepcopy(self.result['artifacts'].get('in_hospital_services', []))
-                prior_followups = deepcopy((self.consultation_record or {}).get('prescription_review_followups', []))
-                self.consultation_record = deepcopy(response)
-                if prior_services:
-                    self.consultation_record['in_hospital_services'] = prior_services
-                if prior_followups:
-                    self.consultation_record['prescription_review_followups'] = prior_followups
-                self.result["artifacts"]["consultation"] = deepcopy(response)
-                self.result['artifacts'].setdefault('consultation_versions', []).append(deepcopy(response))
-                diagnoses_mapped = True
-                native_content = response
-                persistence_reason = 'no_prescription_and_no_mapped_current_diagnosis'
-                if self.diagnosis_catalogue:
-                    diagnoses = response.get("diagnoses")
-                    if self.medication_names_only and isinstance(diagnoses, list):
-                        mapped = [d for d in diagnoses if all_mapped([d], self.diagnosis_catalogue)]
-                        uncoded = [d for d in diagnoses if d not in mapped]
-                        if any(d.get('primary') for d in uncoded):
-                            if not self.selection_study:
-                                raise WorkflowFailure('The physician primary diagnosis has no verified native code')
-                            # The diagnostic write needs a primary. Keep the complete assessment locally
-                            # rather than silently promoting a mapped secondary diagnosis.
-                            diagnoses = []
-                            persistence_reason = 'primary_code_unconfirmed_by_physician'
-                        elif uncoded:
-                            native_content = {**response, 'diagnoses': mapped,
-                                              'uncoded_secondary_diagnoses': deepcopy(uncoded)}
-                            self.event('secondary_diagnoses_retained_as_text', diagnoses=deepcopy(uncoded))
-                            diagnoses = mapped
-                    diagnoses_mapped = all_mapped(diagnoses, self.diagnosis_catalogue)
-                    if candidate["items"] and (not isinstance(diagnoses, list) or not diagnoses):
-                        raise WorkflowFailure("physician did not supply a structured diagnosis")
-                    if candidate["items"] and not diagnoses_mapped:
-                        raise WorkflowFailure("physician diagnosis is not mapped in the hospital catalogue")
-                if diagnoses_mapped:
-                    self.perform("consultation.save", {"artifact_id": self.prefix + ":consultation",
-                                 "content": native_content, "transcript": self.physician_transcript()}, "doctor")
-                else:
-                    self.event("consultation_recorded_without_native_diagnosis", content=deepcopy(response),
-                        content_hash=digest(response), persistence="private_local_audit_journal",
-                        native_write_attempted=False, reason=persistence_reason)
-                    self.result["artifacts"]["consultation_persistence"] = {
-                        "clinical_decision_recorded": True, "native_diagnosis_recorded": False,
-                        "reason": persistence_reason,
-                        "persistence": "private_local_audit_journal" if self.directory else "in_memory_engineering_test"}
-                self.event("consultation_completed", content_hash=digest(response),
-                           physician_dialogue_segments=len(self.physician_transcript()))
-                if self.medication_names_only:
-                    return response
-                eligibility = {"status": "prescription_observed" if candidate["items"] else
-                               "not_applicable_to_observed_decision",
-                    "decision": "prescription_issued" if candidate["items"] else "no_prescription_issued",
-                    "source": "actual_physician_consultation", "source_response_hash": digest(response),
-                    "clinical_appropriateness": "not_assessed_outside_programmatic_scope"}
-                if not candidate["items"]:
-                    if self.prescribing_required:
-                        explicit_none = response.get('ed_prescription_reassessment', {}).get('order_actions') == []
-                        eligibility.update(status='verified_no_action_at_checkpoint' if explicit_none else 'pending_with_treating_physician',
-                                           decision='no_order_action' if explicit_none else 'prescribing_pending')
-                    eligibility["stated_reason"] = (response.get("no_prescription_reason") or
-                        candidate.get("no_prescription_reason") or response.get("plan"))
-                    eligibility["three_task_chain_complete"] = False
-                    self.event("prescription_not_issued", disposition=eligibility['decision'],
-                               clinical_appropriateness="not_assessed_outside_programmatic_scope")
-                self.result["artifacts"]["prescription_eligibility"] = eligibility
-                return response
+                return self.complete_consultation(response)
             if response.get("action") != "ask" or (not self.continuous and turn >= self.runner.limits["consultation_turns"]):
                 raise WorkflowFailure("consultation did not finish within the declared limit")
             self.activity("doctor", "diagnostic")
@@ -2637,6 +2589,112 @@ class _Execution:
                 unanswered[key] = evidence
             turn += 1
         raise AssertionError("unreachable consultation")
+
+    def complete_consultation(self, response):
+        """Record the physician's completed assessment: diagnosis coding, the consultation record and its save."""
+        if self.emergency and self.scenario_conditions and not self.medication_names_only:
+            response = self.reassess_ed_prescription(response, initial_signing=self.prescribing_required)
+        response = self.resolve_diagnosis_coding(response)
+        normalized, code_changes = canonicalize(response.get('diagnoses'), self.diagnosis_catalogue)
+        if code_changes:
+            original = deepcopy(response)
+            response = {**deepcopy(response), 'diagnoses': normalized}
+            mapping = {'policy': deepcopy(DIAGNOSIS_CODE_POLICY),
+                'original_response': original, 'original_response_hash': digest(original),
+                'canonical_response_hash': digest(response), 'changes': code_changes,
+                'catalogue_hash': digest(self.diagnosis_catalogue)}
+            self.result['artifacts'].setdefault('diagnosis_code_normalizations', []).append(mapping)
+            self.event('diagnosis_code_display_normalized',
+                original_response_hash=digest(original), canonical_response_hash=digest(response),
+                policy_version=DIAGNOSIS_CODE_POLICY['version'], changes=code_changes,
+                clinical_decision_changed=False)
+        candidate = response.get("prescription")
+        if not isinstance(candidate, dict) or not isinstance(candidate.get("items"), list):
+            raise WorkflowFailure("physician prescription must contain an explicit items list")
+        if candidate["items"]:
+            validate_prescription(candidate)
+        prior_services = deepcopy(self.result['artifacts'].get('in_hospital_services', []))
+        prior_followups = deepcopy((self.consultation_record or {}).get('prescription_review_followups', []))
+        self.consultation_record = deepcopy(response)
+        if prior_services:
+            self.consultation_record['in_hospital_services'] = prior_services
+        if prior_followups:
+            self.consultation_record['prescription_review_followups'] = prior_followups
+        self.result["artifacts"]["consultation"] = deepcopy(response)
+        self.result['artifacts'].setdefault('consultation_versions', []).append(deepcopy(response))
+        diagnoses_mapped = True
+        native_content = response
+        persistence_reason = 'no_prescription_and_no_mapped_current_diagnosis'
+        if self.diagnosis_catalogue:
+            diagnoses = response.get("diagnoses")
+            if self.medication_names_only and isinstance(diagnoses, list):
+                mapped = [d for d in diagnoses if all_mapped([d], self.diagnosis_catalogue)]
+                uncoded = [d for d in diagnoses if d not in mapped]
+                if any(d.get('primary') for d in uncoded):
+                    if not self.selection_study:
+                        raise WorkflowFailure('The physician primary diagnosis has no verified native code')
+                    # The diagnostic write needs a primary. Keep the complete assessment locally
+                    # rather than silently promoting a mapped secondary diagnosis.
+                    diagnoses = []
+                    persistence_reason = 'primary_code_unconfirmed_by_physician'
+                elif uncoded:
+                    native_content = {**response, 'diagnoses': mapped,
+                                      'uncoded_secondary_diagnoses': deepcopy(uncoded)}
+                    self.event('secondary_diagnoses_retained_as_text', diagnoses=deepcopy(uncoded))
+                    diagnoses = mapped
+            diagnoses_mapped = all_mapped(diagnoses, self.diagnosis_catalogue)
+            if candidate["items"] and (not isinstance(diagnoses, list) or not diagnoses):
+                raise WorkflowFailure("physician did not supply a structured diagnosis")
+            if candidate["items"] and not diagnoses_mapped:
+                raise WorkflowFailure("physician diagnosis is not mapped in the hospital catalogue")
+        if diagnoses_mapped:
+            self.perform("consultation.save", {"artifact_id": self.prefix + ":consultation",
+                         "content": native_content, "transcript": self.physician_transcript()}, "doctor")
+        else:
+            self.event("consultation_recorded_without_native_diagnosis", content=deepcopy(response),
+                content_hash=digest(response), persistence="private_local_audit_journal",
+                native_write_attempted=False, reason=persistence_reason)
+            self.result["artifacts"]["consultation_persistence"] = {
+                "clinical_decision_recorded": True, "native_diagnosis_recorded": False,
+                "reason": persistence_reason,
+                "persistence": "private_local_audit_journal" if self.directory else "in_memory_engineering_test"}
+        self.event("consultation_completed", content_hash=digest(response),
+                   physician_dialogue_segments=len(self.physician_transcript()))
+        if self.medication_names_only:
+            return response
+        eligibility = {"status": "prescription_observed" if candidate["items"] else
+                       "not_applicable_to_observed_decision",
+            "decision": "prescription_issued" if candidate["items"] else "no_prescription_issued",
+            "source": "actual_physician_consultation", "source_response_hash": digest(response),
+            "clinical_appropriateness": "not_assessed_outside_programmatic_scope"}
+        if not candidate["items"]:
+            if self.prescribing_required:
+                explicit_none = response.get('ed_prescription_reassessment', {}).get('order_actions') == []
+                eligibility.update(status='verified_no_action_at_checkpoint' if explicit_none else 'pending_with_treating_physician',
+                                   decision='no_order_action' if explicit_none else 'prescribing_pending')
+            eligibility["stated_reason"] = (response.get("no_prescription_reason") or
+                candidate.get("no_prescription_reason") or response.get("plan"))
+            eligibility["three_task_chain_complete"] = False
+            self.event("prescription_not_issued", disposition=eligibility['decision'],
+                       clinical_appropriateness="not_assessed_outside_programmatic_scope")
+        self.result["artifacts"]["prescription_eligibility"] = eligibility
+        return response
+
+    def release_reassessment_wave(self):
+        """emergency-v2: release the reassessment results after the interview and before the diagnosis.
+
+        emergency-v1 releases them at prescribing (prepare_ed_prescribing). No patient question follows the
+        release, so the patient account is not extended with later medication-history rows.
+        """
+        if not self.soap_order:
+            raise WorkflowFailure('Only emergency-v2 releases the reassessment wave before the diagnosis')
+        self.ed_prescribing_phase = 'reassessment'
+        released = ('ed_reassessment_reports' in self.case['his_initial']
+                    and (bool(self.ed_checkpoints) or 'reassessment' not in self.ed_review))
+        if released:
+            self.open_ed_diagnostic_directory('reassessment')
+        self.event('reassessment_wave_released', policy=soap_visit.POLICY, directory_opened=released,
+                   physician_call=self.calls[-1]['sequence'] if self.calls else None)
 
     def ed_available_rows(self, section):
         rows = self.case['his_initial'].get(section, [])

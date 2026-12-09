@@ -4,7 +4,7 @@ from ..visibility import assert_visible
 
 PRIMARY_DIAGNOSIS_ERROR = 'Return exactly one primary diagnosis and mark each diagnosis as working or confirmed.'
 
-POLICY = {"version": "role_action_contracts_v38_intake_followup", "max_schema_corrections": 1,
+POLICY = {"version": "role_action_contracts_v39_soap_ed_visit", "max_schema_corrections": 1,
     "max_syntax_corrections": 1,
     "note_finalization": "same_physician_reviews_current_note_and_authorizes_signed_text",
     "lossless_structure_normalization": "reversible_role_fields_v3",
@@ -47,6 +47,8 @@ ROLE_ACTIONS = {
 ROLE_ACTIONS['doctor'] += ('propose_medication_names', 'sign_medication_names', 'choose_ed_destination')
 ROLE_ACTIONS['rx_ai'] += ('propose_medication_names',)
 ROLE_ACTIONS['pharmacist'] += ('review_medication_names',)
+# emergency-v2 splits the ED consultation into the interview and the diagnosis (soap_visit.py).
+ROLE_ACTIONS['doctor'] += ('interview', 'record_diagnosis')
 CONTRACTS = {
     'choose_ed_destination': {'response_actions': ['ed_disposition', 'read_history'],
         'required_response': 'Choose the ED destination now: {action:"ed_disposition",code:"admit"|"discharge"}. '
@@ -148,6 +150,26 @@ CONTRACTS.update({
         'facts when relevant. Your signed reason travels with this version. You may ask the patient with '
         '{action:"ask",question:string}, or read a specific chart record with '
         '{action:"read_history",section:string,term:string,offset:integer,limit:integer}.',
+    },
+    'interview': {
+        'response_actions': ['ask', 'read_history', 'end_interview'],
+        'required_response': "{action:'ask',question:string,question_purpose:'diagnostic'} OR "
+        "{action:'read_history',section:string,offset:integer,limit:integer,term?:string,encounter_key?:string} OR "
+        "{action:'end_interview',reason:string}. Interview the patient and review the released chart. End the "
+        'interview when a further question would not change your assessment. The later ED results are released '
+        'after the interview, and you then record the diagnosis without patient questions. Do not record a '
+        'diagnosis or choose medication here.',
+    },
+    'record_diagnosis': {
+        'response_actions': ['read_history', 'assessment_complete'],
+        'required_response': "{action:'read_history',section:string,offset:integer,limit:integer,term?:string,"
+        "encounter_key?:string} OR {action:'assessment_complete',assessment:string,plan:string,diagnoses:[{code,"
+        "display,system,primary:boolean,certainty:'working'|'confirmed'}],medication_reconciliation:{status:"
+        "'complete_declared_episode'|'partial'|'not_assessed',basis:string,unresolved:[string]},allergy_assessment:"
+        "{status:'none_known'|'allergy_reported'|'unable_to_ascertain',basis:string}}. The interview has ended and "
+        'the later ED results are released. Search them when they could change your assessment, then record your '
+        'diagnoses from the hospital catalogue with exactly one primary. plan records care goals and unresolved '
+        'checks, not a drug selection; medications are chosen after the note is confirmed.',
     },
     'review_medication_names': {
         'response_actions': ['review_medication_names'],
@@ -258,6 +280,11 @@ def shape_errors(role, action, response, *, fixed_allergy_history=False):
             errors.append('Coding resolution requires exactly one primary diagnosis')
         if not text_field(response,'reason'):
             errors.append('Coding resolution requires a reason')
+    if response_action == 'end_interview' and not text_field(response, 'reason'):
+        errors.append('end_interview requires the reason the interview can end')
+    if (action == 'record_diagnosis' and response_action == 'assessment_complete'
+            and (not isinstance(response.get('diagnoses'), list) or not response['diagnoses'])):
+        errors.append('Record at least one diagnosis from the catalogue, with exactly one primary.')
     if action == "answer" and not text_field(response, "text"):
         errors.append("answer requires nonempty text")
     if response_action == "ask" and not text_field(response, "question"):

@@ -17,6 +17,14 @@ The closure denominator includes incomplete assignments. Historical agreement me
 
 With `--medication-names-only`, the configuration of the current ED study, `handoff.run report` writes the name-based report (`handoff/medication_name_results.py`). It covers closure, name agreement, the initial diagnosis group, disposition agreement, pharmacy returns, process counts, action counts, elapsed intervals from registration through consultation, first signature and approval to note lock, and document verification. It does not yet compute physician question counts, the unchanged-draft rate, draft-to-lock time, the prescribing evidence join (`ed_metrics.prescribing_evidence`) or paired stage contrasts. Those rows of the table above describe the product-code report (`handoff/emergency_results.py`).
 
+**`emergency-v2` runs.** The name-based report reads them with the same measures, with four differences.
+- The execution checks add the nine checks of `soap_visit.CHECKS` ([execution checks](../study/SOAP_WORKFLOW.md#execution-checks)). A run that fails one is `verification_failed`.
+- The initial diagnosis comes from the `record_diagnosis` call. That call follows the reassessment release and precedes every prescribing call.
+- The comparison of authored Plan fields is skipped (`note_comparisons` returns no checks). The draft leaves the Plan pending, and the system writes the Plan from the approved order and the disposition. Execution check 5 verifies it.
+- With `--verify-document-facts`, the audit scores the S/O/A draft, the S/O/A note that the physician confirmed and the locked note. The Plan comparison of the locked note is a consistency check, not a writer measure.
+
+The measures by prescribing setting, the two references and the split by correct diagnosis are not built yet ([implementation order](../study/SOAP_WORKFLOW.md#implementation-order), step 3).
+
 The indication is fixed when the physician signs the order. Older runs without signed indications use the legacy scoring method in a separate batch. Execution signals are counted across attempts. A recovery links an observed repair to its triggering event.
 
 ```sh

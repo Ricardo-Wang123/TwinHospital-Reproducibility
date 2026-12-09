@@ -256,6 +256,11 @@ def configure(args):
         if args.mode != 'comparison' or scenario_design not in EMERGENCY_DESIGNS:
             raise ValueError('--medication-names-only requires an ED comparison bundle.')
         fields['medication_names_only'] = True
+    setting = getattr(args, 'prescribing_diagnosis', None)
+    if setting is not None and scenario_design != EMERGENCY_V2:
+        raise ValueError('--prescribing-diagnosis applies only to emergency-v2.')
+    if scenario_design == EMERGENCY_V2:
+        fields['prescribing_diagnosis'] = setting or 'own_assessment'
     if getattr(args, 'verify_document_facts', False):
         if not fields.get('medication_names_only'):
             # Only the medication-name report reads the document audits.
@@ -338,6 +343,9 @@ def main():
     setup.add_argument('--quick', action='store_true', help='Run three predefined whole-visit configurations.')
     setup.add_argument('--medication-names-only', action='store_true',
                        help='Sign exact catalogue names for the ED medication-list pilot.')
+    setup.add_argument('--prescribing-diagnosis', choices=('own_assessment', 'assigned'),
+                       help='emergency-v2 only: prescribe for the physician\'s recorded diagnoses '
+                            '(own_assessment, the default) or for the assigned ED diagnosis (assigned).')
     setup.add_argument('--verify-document-facts', action='store_true',
                        help='Verify the intake handoff and the draft and locked SOAP notes against their sources. '
                             'Requires --medication-names-only.')

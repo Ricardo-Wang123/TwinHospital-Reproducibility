@@ -88,9 +88,10 @@ def visible_sources(observation):
 
 
 def resolve_rationales(response, sources):
+    # emergency-v2 rows also bind the drug to a recorded problem (soap_visit.py).
     return [
-        {'name': row['name'], 'reason': row['reason'], 'evidence_id': row['evidence_id'],
-         'evidence': sources[row['evidence_id']]}
+        {'name': row['name'], **({'problem_id': row['problem_id']} if 'problem_id' in row else {}),
+         'reason': row['reason'], 'evidence_id': row['evidence_id'], 'evidence': sources[row['evidence_id']]}
         for row in response['medications']
     ]
 

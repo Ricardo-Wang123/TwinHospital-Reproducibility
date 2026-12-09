@@ -1,0 +1,557 @@
+"""emergency-v2 runs: the record and the S, O and A note before the medicines. Fictional fixtures only."""
+
+from copy import deepcopy
+import json
+
+import pytest
+
+from sandbox.experiments.linked import soap_visit
+from sandbox.experiments.linked.chart import HistoryChart
+from sandbox.experiments.linked.clinical import LinkedEncounterRunner
+from sandbox.experiments.linked.contracts import WorkflowFailure, digest
+from sandbox.experiments.linked.document_fact_verification import POLICY as DOCUMENT_POLICY, verified_audits
+from sandbox.experiments.linked.emergency import soap_sections, verified_closure
+from sandbox.experiments.linked.formulary_search import FormularyDirectory
+from sandbox.experiments.linked.linked_acceptance import linked_profiles
+from sandbox.experiments.linked.medication_names import response_errors
+from sandbox.experiments.linked.scenario_design import EMERGENCY, EMERGENCY_V2, execution_checks
+
+from test_medication_names import DIAGNOSIS, MODELS, RecordedHIS, RecordedRole, catalogue, name_case
+
+
+SECOND = {'code': 'R68.89', 'system': DIAGNOSIS['system'], 'display': 'Fixture second condition'}
+STORY_REF, PRIOR_REF, FINDING_REF, CLOSING_REF, CLOSING_WORKUP_REF = ('src_' + c * 24 for c in 'abcde')
+EARLY_REPORT, LATE_REPORT, CLOSING_REPORT = ('obs_' + c * 24 for c in '123')
+UNKNOWN_TIME = {'basis': 'History predating arrival; exact time is not recorded.', 'event_time_known': False}
+
+
+def note_row(kind, display, ref, time):
+    return {'kind': kind, 'display': display, 'status': 'documented', 'source_kind': 'Fixture note',
+            'source_ref': ref, 'time': time}
+
+
+def report_row(record_id, name, value, available_at, time, source_ref=None):
+    row = {'record_id': record_id, 'name': name, 'value_raw': value, 'unit_raw': 'mmol/L', 'flag_raw': None,
+           'status': 'final', 'available_at': available_at, 'source_kind': 'Fixture laboratory', 'time': time}
+    if source_ref:
+        row['source_ref'] = source_ref
+    return row
+
+
+def soap_case(directory):
+    """The name-based fixture with a patient story that the chart repeats, and three report waves."""
+    case = name_case(directory)
+    case['patient_initial']['patient_facts'][0]['source_refs'] = [STORY_REF]
+    chart = case['his_initial']
+    chart['ed_workup'] = [note_row(soap_visit.STORY_KIND, 'Fixture complaint', STORY_REF, UNKNOWN_TIME),
+                          note_row(soap_visit.STORY_KIND, 'Prior history: fixture earlier illness', PRIOR_REF,
+                                   UNKNOWN_TIME)]
+    chart['ed_reassessment_workup'] = [note_row('ed_diagnostic_finding', 'ECG: fixture rhythm', FINDING_REF,
+                                                {'replay_release_at_seconds': 1})]
+    chart['ed_closing_workup'] = [note_row('ed_diagnostic_finding', 'Fixture closing finding', CLOSING_WORKUP_REF,
+                                           {'replay_release_at_seconds': 7200})]
+    chart['ed_diagnostic_reports'] = [report_row(EARLY_REPORT, 'Fixture lactate', '1.0', 'presentation',
+                                                 {'recorded_offset_hours': 0.1})]
+    chart['ed_reassessment_reports'] = [report_row(LATE_REPORT, 'Fixture repeat lactate', '0.8', 'reassessment',
+                                                   {'replay_release_at_seconds': 1})]
+    chart['ed_closing_reports'] = [report_row(CLOSING_REPORT, 'Fixture closing lactate', '0.7', 'closing',
+                                              {'recorded_offset_hours': 2.0}, CLOSING_REF)]
+    return case
+
+
+def note_sections(observation):
+    facts = observation.get('documentation_facts') or []
+
+    def cited(section, fallback):
+        return '\n'.join(f"{row['id']} | {row['text']}" for row in facts if row['section'] == section) or fallback
+
+    return {'Subjective': {**dict.fromkeys(soap_visit.SUBJECTIVE, 'none recorded'),
+                           'Chief Complaint': 'Fixture complaint',
+                           'History of Present Illness': cited('Subjective', 'Fixture history')},
+            'Objective': {**dict.fromkeys(soap_visit.OBJECTIVE, 'none recorded'),
+                          'Results': cited('Objective', 'Fixture result')},
+            'Assessment': cited('Assessment', 'Fixture reasoning about the recorded problems.')}
+
+
+ASSESSMENT = {'action': 'assessment_complete', 'assessment': 'Fixture assessment', 'plan': 'Fixture care goals',
+              'diagnoses': [{**DIAGNOSIS, 'primary': True, 'certainty': 'working'},
+                            {**SECOND, 'primary': False, 'certainty': 'working'}],
+              'medication_reconciliation': {'status': 'partial', 'basis': 'Fixture chart', 'unresolved': []},
+              'allergy_assessment': {'status': 'none_known', 'basis': 'Fixture chart'}}
+
+
+class SoapRole(RecordedRole):
+    """Answers the emergency-v2 actions; intake and patient replies come from the emergency-v1 fixture."""
+
+    def __init__(self, role, family, revise_note=False):
+        super().__init__(role, family)
+        self.interview_turns = self.diagnosis_turns = 0
+        self.revise_note = revise_note
+
+    def respond(self, observation):
+        action = observation['action']
+        if action == 'interview':
+            self.interview_turns += 1
+            return [{'action': 'read_history', 'section': 'ed_workup', 'term': 'fixture', 'offset': 0, 'limit': 5},
+                    {'action': 'ask', 'question': 'Has anything else changed today?',
+                     'question_purpose': 'diagnostic', 'recipient': 'patient'},
+                    {'action': 'end_interview', 'reason': 'Further questions would not change the assessment.'},
+                    ][min(self.interview_turns, 3) - 1]
+        if action == 'record_diagnosis':
+            self.diagnosis_turns += 1
+            if self.diagnosis_turns == 1:
+                return {'action': 'read_history', 'section': 'ed_reassessment_workup', 'term': 'ECG',
+                        'offset': 0, 'limit': 5}
+            return deepcopy(ASSESSMENT)
+        if action in {'propose_medication_names', 'sign_medication_names'}:
+            name = 'EXAMPLEMED' if observation.get('pharmacist_return') else 'ExampleMed'
+            if name not in observation['available_medication_names']:
+                return {'action': 'search_formulary', 'queries': [name], 'offset': 0}
+            problem = observation['allowed_problem_ids'][0]
+            if action == 'propose_medication_names':
+                return {'action': action, 'reason': 'Fixture proposal',
+                        'medications': [{'name': name, 'problem_id': problem}]}
+            return {'action': action, 'reason': 'Fixture decision',
+                    'medications': [{'name': name, 'problem_id': problem, 'reason': 'Treat the recorded problem',
+                                     'evidence_id': next(iter(observation['medication_rationale_sources']))}],
+                    'disposition': {'code': 'admit', 'reason': 'Fixture admission for observation'}}
+        if action in {'write_brief', 'dictate_addendum'}:
+            return {'action': {'write_brief': 'clinical_brief', 'dictate_addendum': 'clinical_addendum'}[action],
+                    'content': {'text': 'Fixture dictation about the recorded problems.', 'source_sequences': []}}
+        if action == 'document':
+            return {'action': 'draft', 'content': {'sections': note_sections(observation), 'source_sequences': []}}
+        if action == 'finalize_note':
+            if self.revise_note:
+                sections = deepcopy(observation['content']['sections'])
+                sections['Assessment'] += '\nFixture correction by the physician.'
+                return {'decision': 'revise', 'reason': 'Fixture correction', 'finalized': True,
+                        'content': {'sections': sections, 'source_sequences': []}}
+            return {'decision': 'accept', 'reason': 'Fixture confirmed'}
+        return super().respond(observation)
+
+
+class SoapActors:
+    def __init__(self, revise_note=False):
+        self.revise_note = revise_note
+
+    def session(self, scope, role, family):
+        return SoapRole(role, family, self.revise_note)
+
+
+class SoapHIS(RecordedHIS):
+    def execute(self, operation, payload, context):
+        if operation == 'diagnosis.catalogue':
+            return {'status': 'executed', 'data': {'items': [DIAGNOSIS, SECOND]}, 'readback': {},
+                    'readback_verified': True, 'native_effect': True}
+        return super().execute(operation, payload, context)
+
+
+def soap_runner(tmp_path, *, setting=None, verify=False, revise_note=False, directory=None):
+    return LinkedEncounterRunner(SoapActors(revise_note), SoapHIS(), medication_directory=directory,
+                                 close_prescription_loop=True, medication_names_only=True,
+                                 verify_document_facts=verify, scenario_design=EMERGENCY_V2,
+                                 prescribing_diagnosis=setting, shared_intake_directory=tmp_path / 'intake',
+                                 output_dir=tmp_path / 'runs', limits={'max_note_revisions': 2})
+
+
+def profile_for(label, conditions, run):
+    return {'label': label, 'conditions': {task: c.to_dict() for task, c in conditions.items()},
+            'config_id': run['config_id']}
+
+
+def positions(run):
+    return {e['call_sequence']: e['sequence'] for e in run['events'] if e.get('event') == 'role_call'}
+
+
+def observations_with(run, needle, roles=soap_visit.VIEWER_ROLES):
+    return [c for c in run['calls'] if c.get('role') in roles
+            and needle in json.dumps(c.get('observation'), ensure_ascii=False)]
+
+
+def visit_order_holds(run):
+    calls, events, at = run['calls'], run['events'], positions(run)
+
+    def first(action, role='doctor'):
+        return min(at[c['sequence']] for c in calls if c['role'] == role and c['observation']['action'] == action)
+
+    def event(name):
+        (found,) = [e['sequence'] for e in events if e.get('event') == name]
+        return found
+
+    prescribing = min(at[c['sequence']] for c in calls
+                      if c['observation']['action'] in {'propose_medication_names', 'sign_medication_names'})
+    writer = min(at[c['sequence']] for c in calls if c['observation']['action'] == 'document')
+    lock = next(e['sequence'] for e in events if e.get('operation') == 'note.attest')
+    return (first('interview') < event('interview_ended') < event('reassessment_wave_released')
+            < first('record_diagnosis') < event('diagnosis_recorded') < writer < event('soa_note_confirmed')
+            < prescribing < event('soap_plan_written') < lock)
+
+
+def chart_refs(chart, section, display):
+    """The record references a chart query returns for rows with this display or name."""
+    rows = HistoryChart(chart).query(section, limit=20)['records']
+    return [row['record_ref'] for row in rows if display in (row['record'].get('display'), row['record'].get('name'))]
+
+
+def test_physician_chart_withholds_the_patient_story_and_the_closing_reports():
+    directory = FormularyDirectory(catalogue())
+    case = soap_case(directory)
+    original = deepcopy(case)
+    projected, record = soap_visit.physician_chart(case, case['his_initial'])
+    assert case == original
+    assert [row['source_ref'] for row in projected['ed_workup']] == [PRIOR_REF]
+    assert projected['ed_reassessment_workup'] == case['his_initial']['ed_reassessment_workup']
+    assert 'ed_closing_reports' not in projected and 'ed_closing_workup' not in projected
+    assert {key: record[key] for key in ('policy', 'patient_fact_refs', 'withheld_patient_story',
+                                         'withheld_closing_rows')} == {
+        'policy': soap_visit.POLICY, 'patient_fact_refs': [STORY_REF],
+        'withheld_patient_story': [{'section': 'ed_workup', 'source_refs': [STORY_REF]}],
+        'withheld_closing_rows': {'ed_closing_reports': sorted([CLOSING_REF, CLOSING_REPORT]),
+                                  'ed_closing_workup': [CLOSING_WORKUP_REF]}}
+    # The withheld rows keep the record references a chart page would show if OpenHIS held them.
+    full = case['his_initial']
+    assert record['withheld_record_refs'] == {
+        'patient_story': chart_refs(full, 'ed_workup', 'Fixture complaint'),
+        'closing': chart_refs(full, 'ed_closing_reports', 'Fixture closing lactate')
+        + chart_refs(full, 'ed_closing_workup', 'Fixture closing finding')}
+    assert len(record['withheld_record_refs']['patient_story']) == 1
+    assert chart_refs(projected, 'ed_workup', 'Prior history: fixture earlier illness') == chart_refs(
+        full, 'ed_workup', 'Prior history: fixture earlier illness')
+
+
+def test_note_sections_render_with_the_recorded_problems_and_a_pending_plan():
+    problems = soap_visit.problem_list(ASSESSMENT['diagnoses'][::-1])
+    assert [(p['problem_id'], p['code'], p['primary']) for p in problems] == [('p1', 'R69', True),
+                                                                             ('p2', 'R68.89', False)]
+    sections = note_sections({})
+    content = soap_visit.normalized_note_content({'sections': sections, 'source_sequences': [3]}, problems)
+    parsed = soap_sections(content['text'], preserve_text=True)
+    assert parsed['Plan'] == soap_visit.PLAN_PENDING
+    assert parsed['Assessment'].startswith('p1 | R69 | Fixture condition | working | primary\n'
+                                           'p2 | R68.89 | Fixture second condition | working\n')
+    assert soap_visit.note_errors(content, problems) == []
+    for heading in ('Plan', 'Assessment'):
+        broken = deepcopy(sections)
+        broken['Objective']['Results'] = heading + ': written inside a section'
+        bad = soap_visit.normalized_note_content({'sections': broken}, problems)
+        assert soap_visit.note_errors(bad, problems) == [soap_visit.NOTE_TEXT_ERROR]
+    missing = deepcopy(sections)
+    del missing['Subjective']['Allergies']
+    with pytest.raises(ValueError, match='Subjective'):
+        soap_visit.normalized_note_content({'sections': missing}, problems)
+    with pytest.raises(ValueError, match='renders the text'):
+        soap_visit.normalized_note_content({'sections': sections, 'text': 'Subjective: copied'}, problems)
+    rationales = [{'name': 'EXAMPLEMED', 'problem_id': 'p1'}]
+    plan = soap_visit.plan_text(problems, rationales, {'code': 'admit', 'reason': 'Needs\nobservation'})
+    assert plan.splitlines() == ['ED disposition: admit', 'Disposition reason: Needs observation',
+                                 'p1 | R69 | Fixture condition | working | primary: EXAMPLEMED',
+                                 'p2 | R68.89 | Fixture second condition | working: '
+                                 + soap_visit.NO_MEDICATION]
+
+
+def test_bound_names_cite_a_problem_and_the_signature_carries_the_disposition():
+    sign = {'action': 'sign_medication_names', 'allowed_problem_ids': ['p1', 'p2'],
+            'available_medication_names': ['EXAMPLEMED'], 'medication_rationale_sources': {'chart-1': {}}}
+    row = {'name': 'EXAMPLEMED', 'problem_id': 'p1', 'reason': 'Treat the first problem', 'evidence_id': 'chart-1'}
+    signed = {'action': 'sign_medication_names', 'reason': 'Fixture plan', 'medications': [row],
+              'disposition': {'code': 'admit', 'reason': 'Fixture admission'}}
+    assert response_errors(sign, signed) == []
+    assert 'problem_id' in response_errors(sign, {**signed, 'medications': [{**row, 'problem_id': 'p9'}]})[0]
+    assert 'disposition' in response_errors(sign, {**signed, 'disposition': {'code': 'transfer', 'reason': 'x'}})[0]
+    assert response_errors(sign, {key: value for key, value in signed.items() if key != 'disposition'})
+    assert 'evidence ID' in response_errors(sign, {**signed, 'medications': [{**row, 'evidence_id': 'other'}]})[0]
+    assert 'interview has ended' in response_errors(sign, {'action': 'ask', 'question': 'Any allergy?'})[0]
+    propose = {**sign, 'action': 'propose_medication_names'}
+    proposal = {'action': 'propose_medication_names', 'reason': 'Fixture proposal',
+                'medications': [{'name': 'EXAMPLEMED', 'problem_id': 'p2'}]}
+    assert response_errors(propose, proposal) == []
+    assert response_errors(propose, {**proposal, 'medications': [{'name': 'EXAMPLEMED'}]})
+
+
+def test_the_prescribing_setting_exists_only_in_emergency_v2(tmp_path):
+    directory = FormularyDirectory(catalogue())
+    with pytest.raises(ValueError, match='prescribing_diagnosis'):
+        LinkedEncounterRunner(SoapActors(), SoapHIS(), medication_directory=directory, close_prescription_loop=True,
+                              medication_names_only=True, scenario_design=EMERGENCY_V2,
+                              prescribing_diagnosis='physician')
+    runner = LinkedEncounterRunner(SoapActors(), SoapHIS(), medication_directory=directory,
+                                   close_prescription_loop=True, medication_names_only=True, output_dir=tmp_path,
+                                   scenario_design=EMERGENCY, prescribing_diagnosis='assigned')
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
+    with pytest.raises(ValueError, match='only to emergency-v2'):
+        runner.run_case(soap_case(directory), run_id='v1-setting', **next(iter(profiles.values())))
+
+
+@pytest.mark.parametrize('verify', [False, True])
+def test_all_27_workflows_record_the_note_before_the_medicines(tmp_path, verify):
+    directory = FormularyDirectory(catalogue())
+    case = soap_case(directory)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    assert len(profiles) == 27
+    for label, conditions in profiles.items():
+        runner = soap_runner(tmp_path / label, verify=verify, directory=directory)
+        run = runner.run_case(case, run_id=f'v2:example:{label}', **conditions)
+        assert run['status'] == 'completed', (label, run.get('failure_reason'))
+        assert run['scenario_design'] == EMERGENCY_V2 and run['prescribing_diagnosis'] == 'own_assessment'
+        checks = execution_checks(run, profile_for(label, conditions, run), MODELS)
+        assert set(soap_visit.CHECKS) <= set(checks) and all(checks.values()), (label, checks)
+        closure = verified_closure(run)
+        assert closure['medication_names'] == ['EXAMPLEMED']
+        assert closure['disposition_record']['code'] == 'admit' and set(closure['record_check'].values()) == {'match'}
+        assert visit_order_holds(run), label
+
+        # The physician reads the prior history but never the chart copy of the patient's own story,
+        # learns the reassessment finding only after the interview, and never sees a closing report.
+        withheld = run['artifacts']['physician_chart_projection']['withheld_record_refs']
+        assert observations_with(run, 'Prior history: fixture earlier illness', {'doctor'})
+        assert len(withheld['patient_story']) == 1 and len(withheld['closing']) == 2
+        for ref in [STORY_REF, *withheld['patient_story']]:
+            assert not observations_with(run, ref)
+        diagnosis = [c for c in run['calls'] if c['observation']['action'] == 'record_diagnosis']
+        assert 'ECG: fixture rhythm' in json.dumps(diagnosis[-1]['observation'])
+        assert not [c for c in observations_with(run, 'ECG: fixture rhythm', {'doctor'})
+                    if c['observation']['action'] == 'interview']
+        for needle in (CLOSING_REF, CLOSING_REPORT, CLOSING_WORKUP_REF, 'Fixture closing', *withheld['closing']):
+            assert not observations_with(run, needle, soap_visit.VIEWER_ROLES | {'patient'})
+
+        prescribing = [c for c in run['calls'] if c['observation']['action'] in
+                       {'propose_medication_names', 'sign_medication_names', 'review_medication_names'}]
+        assert all(c['observation']['allowed_problem_ids'] == ['p1', 'p2']
+                   and 'ed_prescribing_target' not in c['observation']
+                   and 'clinical_guidance' not in c['observation'] for c in prescribing)
+        locked = run['artifacts']['attested_note']['content']
+        plan = soap_sections(locked['text'], preserve_text=True)['Plan']
+        assert plan.startswith('ED disposition: admit\nDisposition reason: Fixture admission for observation\n'
+                               'p1 | R69 | Fixture condition | working | primary: EXAMPLEMED\n'
+                               'p2 | R68.89 | Fixture second condition | working: ' + soap_visit.NO_MEDICATION)
+        assert locked['approved_medication_names'] == ['EXAMPLEMED']
+        assert [v['review']['decision'] for v in run['artifacts']['medication_name_versions']] == ['return', 'approve']
+        if verify:
+            audit = verified_audits(run, policy=DOCUMENT_POLICY,
+                                    assisted=conditions['preconsult'].workflow != 'direct_consultation')
+            soap = audit['soap_fact_verification']
+            assert soap['signed_matches'] is True and soap['confirmed']['version'] == soap['draft']['version']
+            assert soap['signed']['plan'] == {'medication': 'match', 'disposition': 'match'}
+
+
+LEVELS = (('direct_consultation', 'report_before_consultation', 'report_during_consultation'),
+          ('physician_prescribing', 'ai_first_prescribing', 'physician_first_prescribing'),
+          ('manual_documentation', 'brief_to_note', 'postvisit'))
+
+
+def diagonal(profiles, level):
+    """The profile at the same level of all three factors, e.g. A2-B2-C2 for level 1."""
+    return next((label, conditions) for label, conditions in profiles.items()
+                if tuple(conditions[task].workflow for task in ('preconsult', 'prescription', 'documentation'))
+                == tuple(levels[level] for levels in LEVELS))
+
+
+@pytest.mark.parametrize('level', [0, 1, 2])
+def test_assigned_setting_prescribes_for_the_assigned_diagnosis(tmp_path, level):
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    label, conditions = diagonal(profiles, level)
+    run = soap_runner(tmp_path, setting='assigned', directory=directory).run_case(
+        soap_case(directory), run_id=f'v2:assigned:{level}', **conditions)
+    assert run['status'] == 'completed', run.get('failure_reason')
+    assert run['prescribing_diagnosis'] == 'assigned'
+    checks = execution_checks(run, profile_for(label, conditions, run), MODELS)
+    assert all(checks.values()), checks
+    prescribing = [c for c in run['calls'] if c['observation']['action'] in
+                   {'propose_medication_names', 'sign_medication_names', 'review_medication_names'}]
+    assert all(c['observation']['allowed_problem_ids'] == ['t1']
+               and c['observation']['ed_prescribing_target'] == DIAGNOSIS for c in prescribing)
+    assert run['artifacts']['prescribing_problems'] == [soap_visit.assigned_problem(DIAGNOSIS)]
+    locked = run['artifacts']['attested_note']['content']['text']
+    sections = soap_sections(locked, preserve_text=True)
+    assert sections['Assessment'].startswith('p1 | R69 | Fixture condition | working | primary\np2 |')
+    assert sections['Plan'].splitlines()[2] == 't1 | R69 | Fixture condition: EXAMPLEMED'
+
+
+def test_a_physician_revision_confirms_the_structured_note(tmp_path):
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    label, conditions = next(iter(profiles.items()))
+    run = soap_runner(tmp_path, revise_note=True, directory=directory).run_case(
+        soap_case(directory), run_id='v2:revise', **conditions)
+    assert run['status'] == 'completed', run.get('failure_reason')
+    confirmed = run['artifacts']['confirmed_soa_note']
+    assert confirmed['version'] == 2
+    assert 'Fixture correction by the physician.' in soap_sections(confirmed['content']['text'])['Assessment']
+    assert all(execution_checks(run, profile_for(label, conditions, run), MODELS).values())
+
+
+@pytest.fixture(scope='module')
+def completed_run(tmp_path_factory):
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    label, conditions = diagonal(profiles, 1)
+    run = soap_runner(tmp_path_factory.mktemp('v2'), directory=directory).run_case(
+        soap_case(directory), run_id='v2:checks', **conditions)
+    assert run['status'] == 'completed', run.get('failure_reason')
+    return run, profile_for(label, conditions, run)
+
+
+def _first(run, action):
+    return next(c for c in run['calls'] if c['observation']['action'] == action)
+
+
+def _event(run, name):
+    return next(e for e in run['events'] if e.get('event') == name)
+
+
+def _locked_readback(run):
+    event = next(e for e in run['events'] if e.get('event') == 'business_operation'
+                 and e.get('operation') == 'note.attest')
+    return event['response']['readback']['content']['content'][0]['content'][0]
+
+
+def _shift(event, run, call):
+    event['sequence'] = positions(run)[call['sequence']] + 0.5
+
+
+def _withheld(run, kind):
+    return run['artifacts']['physician_chart_projection']['withheld_record_refs'][kind]
+
+
+BREAKS = {
+    'record_before_prescribing': lambda run: _shift(_event(run, 'soa_note_confirmed'), run,
+                                                    _first(run, 'sign_medication_names')),
+    'prescribing_inputs_follow_setting': lambda run: _first(run, 'sign_medication_names')['observation'][
+        'prescribing_record']['record_hashes'].update(note='stale'),
+    'signed_lines_cite_problems': lambda run: run['artifacts']['medication_name_versions'][-1][
+        'medication_rationales'][0].update(problem_id='p9'),
+    'disposition_signed_with_names': lambda run: run['artifacts']['ed_disposition'].update(code='discharge'),
+    'locked_note_matches_record': lambda run: _locked_readback(run).update(
+        text=_locked_readback(run)['text'].replace('primary: EXAMPLEMED', 'primary: OTHERMED')),
+    'closing_reports_withheld': lambda run: _first(run, 'record_diagnosis')['observation'].update(
+        chart_page={'records': [{'record_ref': _withheld(run, 'closing')[0]}]}),
+    'reassessment_released_before_diagnosis': lambda run: _shift(_event(run, 'reassessment_wave_released'), run,
+                                                                 _first(run, 'record_diagnosis')),
+    'information_parity': lambda run: _first(run, 'record_diagnosis')['observation'].update(
+        clinical_guidance={'options': []}),
+    'patient_story_withheld': lambda run: _first(run, 'sign_medication_names')['observation'].update(
+        chart_page={'records': [{'record_ref': _withheld(run, 'patient_story')[0]}]}),
+}
+
+
+@pytest.mark.parametrize('check', soap_visit.CHECKS)
+def test_each_visit_check_fails_on_a_broken_trace(completed_run, check):
+    run, profile = completed_run
+    assert all(execution_checks(run, profile, MODELS).values())
+    broken = deepcopy(run)
+    BREAKS[check](broken)
+    results = soap_visit.execution_checks(broken)
+    assert results[check] is False, results
+    if check in {'disposition_signed_with_names', 'locked_note_matches_record'}:
+        with pytest.raises(WorkflowFailure):
+            verified_closure(broken)
+
+
+def test_documentation_check_follows_the_brief_given_to_the_scribe(completed_run):
+    run, profile = completed_run
+    broken = deepcopy(run)
+    writer = next(c for c in broken['calls'] if c['observation']['action'] == 'document')
+    writer['observation']['clinical_brief'] = {'text': 'Another dictation', 'source_sequences': []}
+    assert execution_checks(broken, profile, MODELS)['documentation_condition_observed'] is False
+    hidden = deepcopy(run)
+    _first(hidden, 'document')['observation']['consultation'] = deepcopy(hidden['artifacts']['consultation'])
+    assert execution_checks(hidden, profile, MODELS)['documentation_condition_observed'] is False
+
+
+def test_story_check_fails_when_openhis_holds_the_chart_copy(tmp_path, monkeypatch):
+    """An import that keeps the story rows lets the interview query return them; the check must see it."""
+    keep = soap_visit.physician_chart
+
+    def leaky(case, chart):
+        projected, record = keep(case, chart)
+        return {**projected, 'ed_workup': deepcopy(chart['ed_workup'])}, record
+
+    monkeypatch.setattr(soap_visit, 'physician_chart', leaky)
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    run = soap_runner(tmp_path, directory=directory).run_case(
+        soap_case(directory), run_id='v2:leak', **next(iter(profiles.values())))
+    assert run['status'] == 'completed', run.get('failure_reason')
+    assert observations_with(run, _withheld(run, 'patient_story')[0], {'doctor'})
+    results = soap_visit.execution_checks(run)
+    assert results['patient_story_withheld'] is False
+    assert all(value for name, value in results.items() if name != 'patient_story_withheld'), results
+
+
+def test_closing_directory_event_fails_the_closing_check(completed_run):
+    run, _ = completed_run
+    broken = deepcopy(run)
+    broken['events'].append({'event': 'ed_diagnostic_directory_opened', 'stage': 'closing',
+                             'sequence': broken['events'][-1]['sequence'] + 1})
+    assert soap_visit.execution_checks(broken)['closing_reports_withheld'] is False
+
+
+def test_structured_output_schemas_accept_the_v2_responses(completed_run):
+    """The local-model schemas, built from the actual role inputs, admit each response the run accepted."""
+    from jsonschema import Draft202012Validator
+    from sandbox.experiments.linked import ollama
+
+    run, _ = completed_run
+    seen = set()
+    for call in run['calls']:
+        action = call['observation']['action']
+        if action not in {'interview', 'record_diagnosis', 'propose_medication_names', 'sign_medication_names',
+                          'review_medication_names', 'document', 'finalize_note'}:
+            continue
+        raw = call.get('submitted_response', call['response'])
+        schema = ollama.response_format([{'role': 'user', 'content': json.dumps(call['observation'])}])
+        errors = sorted(Draft202012Validator(schema).iter_errors(raw), key=lambda error: error.path)
+        assert not errors, (action, raw, errors[0].message)
+        seen.add((call['role'], action, raw.get('action') or raw.get('decision')))
+    assert {('doctor', 'interview', 'read_history'), ('doctor', 'interview', 'ask'),
+            ('doctor', 'interview', 'end_interview'), ('doctor', 'record_diagnosis', 'read_history'),
+            ('doctor', 'record_diagnosis', 'assessment_complete'),
+            ('rx_ai', 'propose_medication_names', 'propose_medication_names'),
+            ('doctor', 'sign_medication_names', 'sign_medication_names'),
+            ('pharmacist', 'review_medication_names', 'review_medication_names'),
+            ('scribe', 'document', 'draft'), ('doctor', 'finalize_note', 'accept')} <= seen, seen
+
+
+def test_record_hashes_bind_the_prescribing_inputs_to_the_confirmed_note(completed_run):
+    run, _ = completed_run
+    artifacts = run['artifacts']
+    record = _first(run, 'sign_medication_names')['observation']['prescribing_record']
+    assert record['record_hashes'] == {'diagnoses': digest(artifacts['recorded_problems']),
+                                       'note': digest(artifacts['confirmed_soa_note']['content'])}
+    assert record['confirmed_note']['text'].endswith('Plan:\n' + soap_visit.PLAN_PENDING)
+
+
+def test_name_report_measures_read_the_v2_diagnosis_advice_and_plan(completed_run):
+    """The report finds the diagnosis in record_diagnosis and the advice in bound rows, and skips the
+    authored-Plan comparison, because the system writes the v2 Plan."""
+    from handoff.ed_metrics import (compare_initial_ed_diagnosis, medication_name_process_measures,
+                                    note_comparisons, paper_work_measures)
+
+    run, _ = completed_run
+    closure = verified_closure(run)
+    reference = {'ed_primary_icd': {'code': 'J18.9', 'icd_version': 10}}
+    assert compare_initial_ed_diagnosis(run, reference) == {
+        'status': 'scored', 'reference': {'code': 'J18.9', 'system': 'ICD-10-CM'},
+        'initial_primary': {'code': 'R69', 'system': 'ICD-10-CM'}, 'group_match': False, 'exact_code_match': False}
+    measures = medication_name_process_measures(run, closure)
+    # A2-B2-C2: the prescribing tool proposes ExampleMed, the physician signs it, and the pharmacist returns it.
+    assert measures['new_ai_names'] == measures['new_ai_names_in_first_signature'] == 1
+    assert measures['returned_prescription_names_changed'] is True
+    assert note_comparisons(run, closure=closure) == {}
+    work, _ = paper_work_measures(run, closure)
+    assert work['physician_actions'] > 0 and work['registration_to_note_lock_seconds'] is not None
+
+
+def test_a_malformed_locked_readback_is_a_technical_failure(tmp_path, monkeypatch):
+    def malformed(run):
+        raise KeyError('content')
+
+    monkeypatch.setattr(soap_visit.document_facts, 'locked_note_body', malformed)
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    _, conditions = diagonal(profiles, 0)
+    run = soap_runner(tmp_path, verify=True, directory=directory).run_case(
+        soap_case(directory), run_id='v2:readback', **conditions)
+    assert run['status'] == 'failed' and run['error_type'] == 'TechnicalWorkflowFailure'
+    assert run['technical_failure_code'] == 'openhis_readback_mismatch'

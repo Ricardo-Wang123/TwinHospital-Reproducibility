@@ -47,6 +47,7 @@ from .document_fact_verification import POLICY as DOCUMENT_FACT_POLICY
 from .response_contracts import POLICY as RESPONSE_CONTRACT_POLICY
 from .diagnosis_codes import POLICY as DIAGNOSIS_CODE_POLICY
 from .campaign import admission_status, unadmitted_record, validate_window
+from .soap_visit import DEFAULT_PRESCRIBING_DIAGNOSIS, PRESCRIBING_DIAGNOSES
 
 
 def _read(path):
@@ -105,7 +106,7 @@ def code_fingerprint():
              'standard_his.py', 'wst846.py', 'wst846_order.py', 'wst846_server.py', 'wst_workflow.py',
              'case_preparation/anthropometry.py', 'emergency.py', 'ed_order_actions.py', 'ed_order_history.py',
              'scenario_design.py', 'continuation.py', 'workflow_events.py', 'ed_treatment_review.py',
-             'ed_allergy_review.py', 'medication_names.py', 'technical_attempts.py',
+             'ed_allergy_review.py', 'medication_names.py', 'soap_visit.py', 'technical_attempts.py',
              'medication_rationale.py', 'simulation_scope.py', 'ed_destination.py', 'prescribing_trial.py',
              'mimic_fhir.py', 'mimic_fhir_chart.py')
     sources = {name: root / name for name in names}
@@ -264,6 +265,8 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
         expected = _expected_run(case, run_id, linked_conditions, getattr(args, 'scenario_design', None))
         if getattr(args, 'medication_names_only', False):
             expected['medication_names_only'] = True
+        if getattr(args, 'prescribing_diagnosis', None):
+            expected['prescribing_diagnosis'] = args.prescribing_diagnosis
         if getattr(args, 'verify_document_facts', False):
             expected['document_fact_verification_policy'] = DOCUMENT_FACT_POLICY
         if label in index['attempts']:
@@ -334,6 +337,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
                     medication_names_only=getattr(args, 'medication_names_only', False),
                     verify_document_facts=getattr(args, 'verify_document_facts', False),
                     scenario_design=getattr(args, 'scenario_design', None),
+                    prescribing_diagnosis=getattr(args, 'prescribing_diagnosis', None),
                     medication_directory=medication_directory,
                     historical_examples=getattr(args, 'historical_examples', None),
                     shared_intake_directory=(batch_root / 'intake_reports' if getattr(args, 'paired_intake_report', None)
@@ -822,6 +826,9 @@ def main():
         help='Retain original review endpoint, continue repair and actual disposition/note/payment')
     parser.add_argument('--medication-names-only', action='store_true',
         help='Approve exact catalogue names and attest the ED note for the medication-list pilot.')
+    parser.add_argument('--prescribing-diagnosis', choices=PRESCRIBING_DIAGNOSES,
+        help='emergency-v2 only: prescribe for the physician\'s recorded diagnoses (own_assessment, the '
+             'default) or for the assigned ED diagnosis (assigned, the control setting).')
     parser.add_argument('--verify-document-facts', action='store_true',
         help='Audit intake facts and the ED SOAP draft and locked note. Adds source-fact citation '
              'instructions to the note prompts; the physician sees the resulting draft when deciding '
@@ -861,6 +868,10 @@ def main():
         parser.error('--medication-names-only requires a closed-loop ED comparison.')
     if args.scenario_design == scenarios.EMERGENCY_V2 and not args.medication_names_only:
         parser.error('emergency-v2 signs exact medication names; add --medication-names-only.')
+    if args.prescribing_diagnosis is not None and args.scenario_design != scenarios.EMERGENCY_V2:
+        parser.error('--prescribing-diagnosis applies only to emergency-v2.')
+    if args.scenario_design == scenarios.EMERGENCY_V2:
+        args.prescribing_diagnosis = args.prescribing_diagnosis or DEFAULT_PRESCRIBING_DIAGNOSIS
     args.workflow_policy_data = validate_window(_read(args.workflow_policy), workers=args.workers,
         scenario_design=args.scenario_design) if args.workflow_policy else None
     if ((args.acceptance_patients_per_disease != PATIENTS_PER_GROUP or args.acceptance_factorial)
@@ -1051,6 +1062,8 @@ def main():
 
             endpoint = ENDPOINT
             specification['medication_names_only'] = True
+            if args.prescribing_diagnosis:
+                specification['prescribing_diagnosis'] = args.prescribing_diagnosis
             specification['execution_policy']['technical_attempt_recovery'] = technical_attempts.POLICY
             specification['execution_policy']['app_iii_halt_logging'] = 'first_classified_terminal_anomaly_per_session'
         specification['evaluation_scope']['complete_encounter'] = endpoint

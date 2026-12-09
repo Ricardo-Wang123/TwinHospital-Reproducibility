@@ -1,6 +1,6 @@
 # Proposal: SOAP-ordered ED workflow (`emergency-v2`)
 
-**Status:** plan agreed on 2026-12-08, not yet implemented. The evaluation references, a clinician medication form and MIMIC-Note-Extract, were added the same day ([References](#references)). The same day the physician's chart lost the patient's own sentences ([Rules](#rules)), and the scoring scope of the clinician form was deferred ([Open decisions](#open-decisions)). Implementation and a 15-encounter trial follow ([Implementation order](#implementation-order)). Line numbers refer to commit `3f1a2b3`; functions added since then are named without line numbers. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. `emergency-v1` stays unchanged in the code; this design runs as a new design version. The study reports `emergency-v2` alone ([No comparison with `emergency-v1`](#no-comparison-with-emergency-v1)).
+**Status:** plan agreed on 2026-12-08. The evaluation references, a clinician medication form and MIMIC-Note-Extract, were added the same day ([References](#references)). The same day the physician's chart lost the patient's own sentences ([Rules](#rules)), and the scoring scope of the clinician form was deferred ([Open decisions](#open-decisions)). Step 2, the decision chain with execution checks 1–6 and 8–10, was implemented on 2026-12-09 in `soap_visit.py` and tested with fictional fixtures ([Implementation](#implementation)). Its acceptance run on the OpenAI profile, the report, the local model and a 15-encounter trial follow ([Implementation order](#implementation-order)). Line numbers refer to commit `3f1a2b3`; functions added since then are named without line numbers. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. `emergency-v1` stays unchanged in the code; this design runs as a new design version. The study reports `emergency-v2` alone ([No comparison with `emergency-v1`](#no-comparison-with-emergency-v1)).
 
 Companion proposal: [structured note verification](NOTE_VERIFIER.md).
 
@@ -114,6 +114,22 @@ flowchart TD
   - In `emergency-v1` it arrived with the prescribing decision (`prepare_ed_prescribing`, `clinical.py:3586-3595`). In the ED-100 cohort that decision coincides with ED departure in all 100 cases.
   - Released before the diagnosis, it gives the diagnosis, the note and the order the same evidence: what was known at departure. The factor A interview runs on the first wave.
 - **No question after the release.** The patient's facts do not change during the visit, so a later question would reach the same facts.
+
+### Implementation
+
+`soap_visit.run_visit` runs steps 2–8 after registration and intake (`simulator/agents/coordinator.py`). `--scenario-design emergency-v2` requires `--medication-names-only`, and `--prescribing-diagnosis` sets the [prescribing setting](#assigned-diagnosis-control), default `own_assessment`.
+
+| Step | Code | Physician response |
+| --- | --- | --- |
+| 0 | `register()` imports the chart from `soap_visit.physician_chart`, without the rows that repeat a patient fact and without the closing sections. | — |
+| 2 | `soap_visit.consult`, action `interview`. | `ask`, `read_history` or `end_interview` |
+| 3 | `_Execution.release_reassessment_wave`, then the action `record_diagnosis`. `soap_visit.record_diagnosis` saves the diagnoses and numbers them `p1`…`pn`, primary first. | `read_history` or `assessment_complete` |
+| 4 | `soap_visit.document_soa`. The writer returns `content.sections`. The application renders the note with the fixed headings, the problem lines at the top of A and a pending Plan. | `finalize_note`: accept, or revise the sections |
+| 5–6 | `medication_names.sign_and_review`. Each name cites a `problem_id` from `allowed_problem_ids`; under `assigned`, the only problem is `t1`, the assigned diagnosis. On approval, the disposition becomes its own locked record (`encounter.record_disposition`). | Names with `problem_id`, reason and evidence, and `disposition: {code: admit or discharge, reason}` |
+| 7 | `soap_visit.lock_note`. The system writes the Plan as a new note version and attests the note under the doctor account. | None |
+| 8 | `soap_visit.verified_closure`. | — |
+
+The lock makes no physician call: the physician confirmed S, O and A in step 4 and signed the names with the disposition in step 6. The Plan holds the disposition, its reason, one line per prescribing problem with its signed names or "no medication signed for this problem", and the signed medication rationale (`medication_rationale.carry_into_note`).
 
 ## Still 27 workflows
 
@@ -229,6 +245,8 @@ Add to `scenario_design.execution_checks()` (`scenario_design.py:310`):
 9. No role input contains retrieved histories of other patients, and the diagnosis call contains no option guide.
 10. No physician or tool input contains a chart row that repeats a patient fact.
 
+The checks are `soap_visit.CHECKS`: 1 `record_before_prescribing`, 2 `prescribing_inputs_follow_setting`, 3 `signed_lines_cite_problems`, 4 `disposition_signed_with_names`, 5 `locked_note_matches_record`, 6 `closing_reports_withheld`, 8 `reassessment_released_before_diagnosis`, 9 `information_parity`, 10 `patient_story_withheld`. `scenario_design.execution_checks()` adds them for every `emergency-v2` run, and `soap_visit.documentation_observed` replaces the documentation check. Chart pages omit source references (`chart_projection.py`). Checks 6 and 10 therefore search role inputs and trace events for the chart record references that the withheld rows would carry (`HistoryChart.record_refs`), as well as for their source references. A test imports a chart that keeps the story rows and confirms that check 10 fails.
+
 ## Hospital accounts
 
 OpenHIS requires two different people for some paired steps: preparing and issuing a dispensed drug, writing and reviewing a report, and submitting and approving a price change. The study has two pairs of its own: the prescriber and the reviewing pharmacist, and the drafter and the signer of a note. Each actor should write under its own account, so that the hospital record, not only the trace, shows who drafted and who signed.
@@ -252,6 +270,8 @@ This section is phase 2: it is built after the trial, if adopted. Until then, ev
 
 ## Code changes
 
+Step 2 made these changes on 2026-12-09, except the rows for the report (`ed_metrics.py`, `medication_name_results.py`, the two references), the vLLM runtime and profile, and phase 2. The new module is `soap_visit.py`.
+
 | Location | Change |
 | --- | --- |
 | `emergency.py` `DESIGN` | Add `emergency-v2`; keep `emergency-v1` behavior. |
@@ -259,9 +279,9 @@ This section is phase 2: it is built after the trial, if adopted. Until then, ev
 | `run_batch.py`, `simulator/handoff/inputs.py` `configure`, `simulator/handoff/run.py` | Add `--prescribing-diagnosis {own_assessment,assigned}` beside `--medication-names-only`, default `own_assessment`. Record it in the run configuration and in every result. |
 | `simulator/agents/coordinator.py:22-26` | After the consultation: release the reassessment wave, record the diagnosis, then write and confirm the S/O/A note, all before `sign_and_review`. |
 | `simulator/agents/coordinator.py:63-66` | Skip `prepare_ed_closing_evidence` and the separate disposition. After approval, write the Plan and lock the note. |
-| `clinical.py` `consult` (2455), `prescribing_response` (3016-3028) | End the consultation without a diagnosis. Then call `assess` once as its own step, with the same observation, `diagnosis_catalogue` included. Chart queries are allowed; `ask` is not. |
-| `clinical.py` `prepare_ed_prescribing` (3586-3595) | Move the reassessment release (3595) to the end of the consultation. Prescribing releases nothing new. |
-| `clinical.py` `documentation` (4833) | Split it into two phases: S, O and A before prescribing; Plan, signature and lock after approval. Remove the draft-time disposition (4956-4957). |
+| `clinical.py` `consult` (2455), `prescribing_response` (3016-3028) | End the consultation without a diagnosis, then record the diagnosis as its own step, with `diagnosis_catalogue`. Chart queries are allowed; `ask` is not. Built as the actions `interview` and `record_diagnosis` in `soap_visit.consult`; `_Execution.complete_consultation` saves the diagnoses in both designs. |
+| `clinical.py` `prepare_ed_prescribing` (3586-3595) | Move the reassessment release (3595) to the end of the consultation. Prescribing releases nothing new. Built as `_Execution.release_reassessment_wave`. |
+| `clinical.py` `documentation` (4833) | Split it into two phases: S, O and A before prescribing; Plan, signature and lock after approval. Remove the draft-time disposition (4956-4957). Built as `soap_visit.document_soa` and `soap_visit.lock_note`; `documentation` keeps the `emergency-v1` behavior. |
 | `clinical.py` `role_response` (737-753) | Information parity: no retrieved histories for any role, and no `clinical_guidance` for `assess`. |
 | `clinical.py` chart views of `ed_collateral_history` (1968-1972, 3152) | Leave out the rows that repeat a patient fact ([Rules](#rules)). |
 | `medication_names.py:188-211` | Under `own_assessment`, replace the target and scope text with the recorded diagnoses and the confirmed note; under `assigned`, keep the target. Require `problem_id` in proposals and advice. |
@@ -274,10 +294,10 @@ This section is phase 2: it is built after the trial, if adopted. Until then, ev
 | `simulator/handoff/medication_name_results.py` | Report name agreement for all encounters and for correct diagnoses, by workflow and by setting. |
 | `ollama.py` `response_format` (330), `OllamaChat` (475); `provider.py:502` | Add `local_runtime: "vllm"`: a session like `OllamaChat` that sends the same per-action JSON schema to a vLLM server's OpenAI-compatible API, as a `json_schema` response format. The served model then has the same output constraints as on Ollama. |
 | `simulator/config/` | Add a vLLM provider profile for a loopback endpoint. |
-| `run_batch.py` `code_fingerprint()` | Add any new module, for example `assessment.py`. |
+| `run_batch.py` `code_fingerprint()` | Add the new module, `soap_visit.py`. |
 | `AGENTS.md`, `study/README.md`, `results/README.md`, `simulator/README.md` | Describe `emergency-v2`, the setting and the measures. Mark the `emergency-v1` limitations that it removes. |
 | `simulator/handoff/run.py` `report`, `simulator/handoff/medication_name_results.py` | Read two references: names from the clinician form, the diagnosis and the disposition from `reference.private.json`. Today `--reference` takes one file, and a workbook holds names only, so with the form the diagnosis and disposition comparisons get no reference. |
-| `emergency.py` `NOTE_HEADINGS`, `soap_sections`; the documentation contracts | Fixed headings inside S and O ([note format](NOTE_VERIFIER.md#note-format)). |
+| `emergency.py` `NOTE_HEADINGS`, `soap_sections`; the documentation contracts | Fixed headings inside S and O ([note format](NOTE_VERIFIER.md#note-format)). Built in `soap_visit.render_note`: writers return the sections as fields, and the application writes the headings. `NOTE_HEADINGS` and `soap_sections` are unchanged. |
 | Phase 2: `native_his.py` `ROLE_SETTINGS` (117), `_save_note` (605); `simulator/deploy/openhis-experiment/`; `medication_names.py` `sign_and_review` | One account per AI tool, each note version saved under its author's account, and every pharmacist review stored in OpenHIS. |
 
 **Cost:** still 27 encounters per case. Each encounter makes fewer physician calls than in `emergency-v1`, because the departure review and the separate disposition call are gone.

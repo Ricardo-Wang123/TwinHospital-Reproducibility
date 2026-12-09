@@ -12,6 +12,12 @@ from sandbox.experiments.linked.medication_names import sign_and_review
 def run_visit(execution, conditions):
     execution.register()
     execution.preconsult(conditions["preconsult"])
+    if getattr(execution, 'soap_order', False):
+        # emergency-v2: interview, diagnosis, S/O/A note, signed names and disposition, Plan and lock.
+        from sandbox.experiments.linked import soap_visit
+
+        soap_visit.run_visit(execution, conditions)
+        return
     resuming = False
     while True:
         try:

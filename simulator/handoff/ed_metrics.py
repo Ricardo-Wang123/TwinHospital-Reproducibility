@@ -8,8 +8,11 @@ from results.summarize_paid_runs import heldout_effort_plan, matched_effort_inte
 from sandbox.experiments.linked import scenario_design
 from sandbox.experiments.linked.contracts import digest
 from sandbox.experiments.linked.emergency import DISPOSITIONS
+from sandbox.experiments.linked.medication_names import decision_names
 
 
+# The physician records the ED diagnosis in `assess` (emergency-v1) or in `record_diagnosis` (emergency-v2).
+DIAGNOSIS_ACTIONS = frozenset({'assess', 'record_diagnosis'})
 DIAGNOSIS_GROUPS = {
     'ICD-9-CM': {'428': 'heart_failure', '486': 'pneumonia', '5990': 'uti'},
     'ICD-10-CM': {'E11': 'type2_diabetes', 'I50': 'heart_failure', 'J44': 'copd',
@@ -60,7 +63,8 @@ def diagnosis_group(code, system):
 def compare_initial_ed_diagnosis(run, reference):
     """Read the first completed physician assessment and score its primary code."""
     assessment = next((call['response'] for call in scenario_design.completed_calls(run)
-                       if call.get('role') == 'doctor' and call.get('observation', {}).get('action') == 'assess'
+                       if call.get('role') == 'doctor'
+                       and call.get('observation', {}).get('action') in DIAGNOSIS_ACTIONS
                        and call.get('response', {}).get('action') == 'assessment_complete'), None)
     return score_primary_diagnosis(None if assessment is None else assessment.get('diagnoses'), reference,
                                    assessed=assessment is not None)
@@ -298,6 +302,10 @@ def note_comparisons(run, stages=None, *, closure=None):
     if closure is None and not (stages and stages.get('locked_ed_note_with_disposition')
                                 and stages.get('reviewed_signed_prescription')):
         return {}
+    if run.get('scenario_design') == scenario_design.EMERGENCY_V2:
+        # No writer authors the Plan: the draft leaves it pending, and the system writes it from the
+        # approved order and disposition. Execution check 5 (locked_note_matches_record) verifies it.
+        return {}
     from sandbox.experiments.linked.emergency import note_order_disposition_check, verified_closure
     from sandbox.experiments.linked.medication_rationale import authored_note_text
 
@@ -331,7 +339,7 @@ def medication_name_process_measures(run, closure):
                and event['event'] == 'history_lookup' and event.get('request', {}).get('term')]
     observation = next(call['observation'] for call in run['calls'] if call['sequence'] == first['physician_call'])
     prior = set(observation.get('physician_initial_medication_names', []))
-    advice = set((observation.get('medication_name_advice') or {}).get('medication_names', [])) - prior
+    advice = set(decision_names(observation.get('medication_name_advice') or {}) or []) - prior
     first_names = set(first['medication_names'])
     note_steps = [a['activity_type'] for a in run['activities']
                   if a['role'] == 'doctor' and a['stage'] == 'documentation'

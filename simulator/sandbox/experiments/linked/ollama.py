@@ -63,6 +63,16 @@ def documentation_content_format(action, references, correction):
     return closed_object({'text': text, 'source_sequences': references})
 
 
+def soa_content_format(references):
+    """emergency-v2 note drafts: structured S, O and A sections that the application renders."""
+    from .soap_visit import OBJECTIVE, SUBJECTIVE
+    text = {'type': 'string', 'minLength': 1, 'maxLength': 3000}
+    sections = closed_object({'Subjective': closed_object(dict.fromkeys(SUBJECTIVE, text)),
+                              'Objective': closed_object(dict.fromkeys(OBJECTIVE, text)),
+                              'Assessment': {'type': 'string', 'minLength': 1, 'maxLength': 6000}})
+    return closed_object({'sections': sections, 'source_sequences': references})
+
+
 def chart_receipt_format(observation):
     quotes = []
     for table in observation['tables']:
@@ -348,20 +358,28 @@ def response_format(messages):
         if action == 'sign_medication_names' and not observation.get('require_medication_name_decision'):
             if observation.get('available_chart_sections', True):
                 choices.append(history_query_format({**observation, 'ips_on_demand': True}))
-            choices.append(closed_object({'action': {'enum': ['ask']}, 'question': {'type': 'string'}}))
+            if 'ask' in observation.get('allowed_response_actions', ['ask']):
+                choices.append(closed_object({'action': {'enum': ['ask']}, 'question': {'type': 'string'}}))
         preserved = correction.get('preserve_medication_names')
+        # emergency-v2 binds each name to a recorded problem and signs the disposition with the names.
+        problems = observation.get('allowed_problem_ids')
         if available := preserved or observation['available_medication_names']:
             reason = {'type': 'string', 'minLength': 1}
             fields = {'action': {'enum': [action]}, 'reason': reason}
             if observation.get('names_only_response'):
                 fields.pop('reason')
             sources = observation.get('medication_rationale_sources')
-            if sources is None:
+            if sources is None and problems is not None:
+                item = closed_object({'name': {'enum': available}, 'problem_id': {'enum': problems}})
+                fields['medications'] = {'type': 'array', 'minItems': 1, 'items': item}
+            elif sources is None:
                 fields['medication_names'] = {'type': 'array', 'minItems': 1, 'items': {'enum': available}}
             elif sources:
-                item = closed_object({'name': {'enum': available}, 'reason': reason,
-                                      'evidence_id': {'enum': list(sources)}})
-                fields['medications'] = {'type': 'array', 'minItems': 1, 'items': item}
+                row = {'name': {'enum': available}, 'reason': reason, 'evidence_id': {'enum': list(sources)}}
+                if problems is not None:
+                    row = {'name': row['name'], 'problem_id': {'enum': problems}, **row}
+                    fields['disposition'] = closed_object({'code': {'enum': ['admit', 'discharge']}, 'reason': reason})
+                fields['medications'] = {'type': 'array', 'minItems': 1, 'items': closed_object(row)}
             else:
                 return {'oneOf': choices} if len(choices) > 1 else choices[0]
             if preserved:
@@ -388,7 +406,14 @@ def response_format(messages):
         if observation.get('require_intake_summary'):
             return report
         return {'oneOf': [report, closed_object({'action': {'enum': ['ask']}, 'question': string})]}
-    if action == 'assess':
+    if action == 'interview':
+        string = {'type': 'string'}
+        ask = {'action': {'enum': ['ask']}, 'question': string, 'question_purpose': {'enum': ['diagnostic']}}
+        if recipients := observation.get('question_recipients'):
+            ask['recipient'] = {'enum': list(recipients)}
+        end = closed_object({'action': {'enum': ['end_interview']}, 'reason': {'type': 'string', 'minLength': 1}})
+        return {'oneOf': [closed_object(ask), history_query_format(observation), end]}
+    if action in {'assess', 'record_diagnosis'}:
         if choices := correction.get('primary_diagnosis_choices'):
             return closed_object({'primary_diagnosis_index': {'type': 'integer',
                                   'enum': [row['index'] for row in choices]}})
@@ -414,9 +439,16 @@ def response_format(messages):
         if observation.get('fixed_allergy_history'):
             completed['properties'].pop('allergy_assessment')
             completed['required'].remove('allergy_assessment')
+        if action == 'record_diagnosis':
+            # The diagnosis step has no prescribing checks; prescribing follows the confirmed note.
+            completed['properties'].pop('outstanding_checks')
+            completed['required'].remove('outstanding_checks')
+            completed['properties']['diagnoses']['minItems'] = 1
         if observation.get('require_working_assessment'):
             return completed
         query = history_query_format(observation)
+        if action == 'record_diagnosis':
+            return {'oneOf': [completed, query]}
         ask = {'action': {'enum': ['ask']}, 'question': string, 'question_purpose': {'enum': ['diagnostic']}}
         if recipients := observation.get('question_recipients'):
             ask['recipient'] = {'enum': list(recipients)}
@@ -453,6 +485,8 @@ def response_format(messages):
         else:
             references['maxItems'] = 0
         content = documentation_content_format(action, references, correction)
+        if observation.get('soa_note_template') and action in {'document', 'finalize_note'}:
+            content = soa_content_format(references)
         if action == 'finalize_note':
             fields = {'decision': {'enum': CONTRACTS[action]['allowed_decisions']}, 'reason': {'type': 'string'},
                       'content': content, 'finalized': {'type': 'boolean'},

@@ -930,6 +930,10 @@ def signed_note(run, patient, encounter, *, approved_order=None):
 
 
 def verified_closure(run):
+    if run.get('scenario_design') == DESIGN_V2:
+        from .soap_visit import verified_closure as soap_closure
+
+        return soap_closure(run)
     patient, encounter = registered_encounter(run)
     if run.get('medication_names_only'):
         from .medication_names import ENDPOINT as NAMES_ENDPOINT, verified_medication_names

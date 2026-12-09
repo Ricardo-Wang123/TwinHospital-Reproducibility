@@ -354,6 +354,12 @@ class HistoryChart:
                 "historical_encounters": ["encounter_headers", "diagnoses", "encounter_order_refs", "encounter_observation_refs"],
                 "allergy_record": ["allergy_items"], "current_use_record": ["current_use_items"]}.get(section, [])
 
+    def record_refs(self, section):
+        """The record references that query() returns for this section, in query order."""
+        if section not in self._sections:
+            raise ValueError("unsupported chart section")
+        return [entry["record_ref"] for entry in self._sections[section]]
+
     def query(self, section, encounter_key=None, term=None, offset=0, limit=20, release_before_seconds=None):
         if section not in self._sections:
             raise ValueError("unsupported chart section")

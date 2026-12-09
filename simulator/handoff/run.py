@@ -93,6 +93,8 @@ class RunConfig:
         command += ['--scenario-design', self.scenario_design, '--his-interface', self.his_interface]
         if self.fields.get('medication_names_only'):
             command += ['--medication-names-only']
+        if self.fields.get('prescribing_diagnosis'):
+            command += ['--prescribing-diagnosis', self.fields['prescribing_diagnosis']]
         if self.fields.get('verify_document_facts'):
             command += ['--verify-document-facts']
         if self.fields.get('historical_examples'):

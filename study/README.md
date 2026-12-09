@@ -43,3 +43,16 @@ Gładysz et al. (2026, workflows 3–4) describe clinician dictation and full-en
 One assignment is one source case under one three-stage configuration. Stage comparisons pair the same source case and hold the other two conditions fixed. For example, compare A2–B3–C1 with A3–B3–C1 to see how the timing of the intake report changes the physician's questions and any later rework. The name-based report does not yet compute these paired contrasts ([measures](../results/README.md#emergency-department-study)).
 
 In the ED design, the physician records the disposition after the approved order is signed and before finalizing the note. Completion requires the same encounter's signed medication orders and locked ED note with the physician's disposition. After closure, the evaluator measures agreement with the documented primary-condition medication names and agreement with the observed ED destination. All configurations share the same source results. Workload includes physician lookups and excludes specimen processing and report turnaround. Same-hospital admission ends at the ED handoff. [Reported outcomes](../results/README.md)
+
+## `emergency-v2`
+
+`emergency-v2` keeps the 27 conditions and changes the order of the decisions. The factors run in the order A → C → B. [SOAP-ordered workflow](SOAP_WORKFLOW.md)
+
+| Step | Change from `emergency-v1` |
+| --- | --- |
+| Consultation (A1–A3) | The interview ends without a diagnosis. The reassessment results are then released, and the physician records the diagnosis alone. Chart queries are allowed; patient questions are not. |
+| Documentation (C1–C3) | The writer drafts S, O and A before prescribing, and the physician confirms them. The C2 dictation and the C3 addendum follow the diagnosis. Writers return the sections, and the application adds the fixed headings, the recorded problems and a pending Plan. |
+| Prescribing (B1–B3) | Every proposal and signature binds each name to a recorded problem. The physician signs the names and the disposition, admit or discharge, together. The pharmacist reviews them against the recorded diagnoses and the confirmed note. |
+| Plan and lock | After approval, the system writes the Plan from the approved order and the disposition, and the note is locked. The physician makes no further call. |
+
+The physician's chart leaves out the rows that repeat the patient's story and the reports from ED departure. No role receives other patients' histories, and the diagnosis step does not see the option guide. `--prescribing-diagnosis assigned` is the control setting. It prescribes for the assigned ED diagnosis instead of the recorded diagnoses ([assigned-diagnosis control](SOAP_WORKFLOW.md#assigned-diagnosis-control)).

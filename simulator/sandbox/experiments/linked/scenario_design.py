@@ -317,7 +317,7 @@ def post_signature_prescribing_path(run, condition, calls):
 
 def execution_checks(run, profile, models):
     from .actors import TOOL_ROLES
-    from .medication_names import verified_medication_names
+    from .medication_names import decision_names, verified_medication_names
     from .response_contracts import ROLE_ACTIONS
     from .contracts import WorkflowFailure
 
@@ -421,7 +421,7 @@ def execution_checks(run, profile, models):
                  and all(c['sequence'] < signed[0]['sequence'] for c in route))
         if len(route) == 2:
             rx_ok = rx_ok and (route[1]['observation'].get('physician_initial_medication_names')
-                               == route[0]['response']['medication_names'])
+                               == decision_names(route[0]['response']))
         if route and route[-1]['role'] == 'rx_ai' and signed:
             rx_ok = rx_ok and signed[0]['observation'].get('medication_name_advice') == route[-1]['response']
     elif run.get('ed_pharmacy_review'):
@@ -430,6 +430,7 @@ def execution_checks(run, profile, models):
         rx_ok = product_route and post_signature_prescribing_path(run, rx, calls)
     else:
         rx_ok = rx_ok and submitted_prescribing_path(run, rx['workflow'], calls)
+    soap_order = run.get('scenario_design') == EMERGENCY_V2
     writers = [c for c in actions('doctor', 'document') + actions('scribe', 'document')
                if c['phase'].startswith('documentation_draft_')]
     expected_role = 'doctor' if doc['workflow'] == 'manual_documentation' else 'scribe'
@@ -458,7 +459,7 @@ def execution_checks(run, profile, models):
     if doc['workflow'] != 'manual_documentation' and writers:
         observation = writers[0]['observation']
         doc_ok = doc_ok and observation.get('consultation') is None and observation.get('handoff') is None
-    if doc_ok:
+    if doc_ok and not soap_order:
         writer = writers[0]
         starts = brief_calls or addendum_calls or writers
         call_positions = {e['call_sequence']: e['sequence'] for e in events if e['event'] == 'role_call'}
@@ -495,7 +496,12 @@ def execution_checks(run, profile, models):
                   0 < prescription_completed < call_positions.get(starts[0]['sequence'], -1) and
                   writer['sequence'] < final['sequence'] and 0 < call_positions.get(final['sequence'], 0)
                   < operations.get('note.attest', -1) < endpoint_sequence)
-    return {
+    if soap_order:
+        # emergency-v2 writes S, O and A before prescribing and the Plan after approval.
+        from . import soap_visit
+
+        doc_ok = soap_visit.documentation_observed(run, doc, calls)
+    checks = {
         'runtime_reported_complete': run.get('status') == 'completed' and run.get('workflow_complete') is True
             and run.get('native_complete') is True
             and run.get('evaluation_unit') == 'complete_encounter',
@@ -511,6 +517,9 @@ def execution_checks(run, profile, models):
         'documentation_condition_observed': doc_ok and not any(
             e.get('event') == 'realtime_note_available_during_consultation' for e in events),
     }
+    if soap_order:
+        checks.update(soap_visit.execution_checks(run))
+    return checks
 
 
 def elapsed_seconds(run, start, end):

@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from . import medication_rationale
+from . import ed_destination, medication_rationale, soap_visit
 from .chart import MAX_PAGE_RECORDS
 from .contracts import WorkflowFailure, digest
 from .emergency import ENDPOINT, receipt, require
@@ -46,6 +46,42 @@ def lookup_key(request):
     return None
 
 
+def bound_response_errors(observation, response, problems):
+    """emergency-v2 proposals and signatures: each name cites a recorded problem; the signature adds the disposition."""
+    action = observation['action']
+    signing = action == 'sign_medication_names'
+    rows = response.get('medications')
+    expected = {'action', 'medications', 'reason', *(('disposition',) if signing else ())}
+    if (set(response) != expected or not isinstance(rows, list) or not rows
+            or any(not isinstance(row, dict) or not isinstance(row.get('name'), str) or not row['name']
+                   for row in rows)):
+        return ['Provide a nonempty medications list of exact catalogue names'
+                + (', the disposition and a reason.' if signing else ' and a reason.')]
+    names = [row['name'] for row in rows]
+    if len(names) != len(set(names)):
+        return [DUPLICATE_NAME_ERROR]
+    unavailable = [name for name in names if name not in observation['available_medication_names']]
+    if unavailable:
+        return [f'{UNAVAILABLE_NAME_ERROR} {unavailable!r}.']
+    fields = {'name', 'problem_id', *(('reason', 'evidence_id') if signing else ())}
+    unbound = [row['name'] for row in rows if set(row) != fields or row.get('problem_id') not in problems]
+    if unbound:
+        return [f'Bind each of these medicines to one problem_id from allowed_problem_ids: {unbound!r}.']
+    if not signing:
+        return []
+    sources = observation['medication_rationale_sources']
+    missing = [row['name'] for row in rows if not isinstance(row['reason'], str) or not row['reason'].strip()
+               or not isinstance(row['evidence_id'], str) or row['evidence_id'] not in sources]
+    if missing:
+        return [f'Give each of these medicines a specific reason and a displayed evidence ID: {missing!r}.']
+    disposition = response['disposition']
+    if (not isinstance(disposition, dict) or set(disposition) != {'code', 'reason'}
+            or disposition['code'] not in ed_destination.CHOICES
+            or not isinstance(disposition['reason'], str) or not disposition['reason'].strip()):
+        return ['Sign the ED disposition with the names: disposition {code:"admit"|"discharge",reason:string}.']
+    return []
+
+
 def response_errors(observation, response):
     action = observation['action']
     answer = response.get('action')
@@ -54,6 +90,10 @@ def response_errors(observation, response):
         return ['Keep the selected medication names and their order while correcting the rationales.']
     if observation.get('require_medication_name_decision') and answer in ('ask', 'read_history'):
         return ['The clinical inquiry is closed. Sign your decision or search exact formulary names.']
+    problems = observation.get('allowed_problem_ids')
+    if problems is not None and answer == 'ask':
+        return ['The patient interview has ended. Use the dialogue, the intake report and the chart, '
+                'or sign your decision.']
     if answer in ('ask', 'read_history') and any(
             lookup_key(response) == lookup_key(r) for r in observation.get('answered_requests', ())):
         return ['That exact question or chart page already has a receipt. Use its answer, including an '
@@ -94,6 +134,8 @@ def response_errors(observation, response):
         return [] if (set(response) == {'action', 'decision', 'reason'}
                       and response['decision'] in ('approve', 'return')) else [
                           'Choose approve or return with a reason.']
+    if problems is not None:
+        return bound_response_errors(observation, response, problems)
     sources = observation.get('medication_rationale_sources')
     field = 'medications' if sources is not None else 'medication_names'
     names = decision_names(response)
@@ -143,6 +185,13 @@ def choose(execution, role, observation, *, phase, family=None):
                 'The clinical context includes what each prior search or patient question returned. '
                 'Use available facts to decide now. Ask only for a different fact that would change '
                 'this decision. A documented unknown remains unknown.')
+            if 'allowed_problem_ids' in observation:
+                current['decision_instruction'] = (
+                    'Use read_history for patient records in available_chart_sections. '
+                    'Use search_formulary to look up orderable drug names. '
+                    'The clinical context includes what each prior search returned. The patient interview '
+                    'has ended. Use available facts to decide now. Search only for a different fact that '
+                    'would change this decision. A documented unknown remains unknown.')
         response = execution.role_response(role, current, phase=phase, family=family)
         if execution.calls[-1]['observation'].get('require_medication_name_decision'):
             observation = {**observation, 'require_medication_name_decision': True}
@@ -186,12 +235,21 @@ def issue_names(execution, version_id, names):
 
 
 def prescribing_context(execution, consultation, condition, *, names_only=False):
-    execution.prepare_ed_prescribing(initial_signing=True)
-    execution.activity_stage = 'prescription'
-    target = execution.case['ed_prescribing_target']
-    context = {'consultation': deepcopy(consultation), 'ed_prescribing_target': target,
-               'prescribing_scope': 'Select medication names for the assigned ED diagnosis. '
-                                    'Use the released chart and patient report, including medication history and allergies.'}
+    if getattr(execution, 'soap_order', False):
+        # emergency-v2: the reassessment wave was released before the diagnosis. Prescribing reads the
+        # recorded problems and the confirmed note, and releases nothing new.
+        if names_only:
+            raise ValueError('emergency-v2 proposals bind each name to a problem')
+        execution.verify_prescribing_coverage()
+        execution.activity_stage = 'prescription'
+        context = {'consultation': deepcopy(consultation), **soap_visit.prescribing_inputs(execution)}
+    else:
+        execution.prepare_ed_prescribing(initial_signing=True)
+        execution.activity_stage = 'prescription'
+        target = execution.case['ed_prescribing_target']
+        context = {'consultation': deepcopy(consultation), 'ed_prescribing_target': target,
+                   'prescribing_scope': 'Select medication names for the assigned ED diagnosis. '
+                                        'Use the released chart and patient report, including medication history and allergies.'}
     if names_only:
         context['names_only_response'] = True
     execution.result['stage_inputs']['prescription'] = {'clinical_context': deepcopy(execution.clinical_context())}
@@ -199,7 +257,9 @@ def prescribing_context(execution, consultation, condition, *, names_only=False)
         execution.activity('doctor', 'prescription_drafting')
         proposal = choose(execution, 'doctor', {**context, 'action': 'propose_medication_names'},
                           phase='prescribing_names_physician_proposal')
-        context['physician_initial_medication_names'] = proposal['medication_names']
+        context['physician_initial_medication_names'] = decision_names(proposal)
+        if 'medications' in proposal:
+            context['physician_initial_medications'] = deepcopy(proposal['medications'])
     if condition.model_family:
         advice = choose(execution, 'rx_ai', {**context, 'action': 'propose_medication_names',
                         'available_medication_names': context.get('physician_initial_medication_names', [])},
@@ -217,9 +277,10 @@ def sign_and_review(execution, consultation, condition):
     execution.result['artifacts']['medication_name_review_protocol'] = medication_rationale.PROTOCOL
     previous_return = None
     identical_rounds = 0
+    bound = 'allowed_problem_ids' in context
     for revision in execution.work_steps('prescription_revisions'):
         existing = [*context.get('physician_initial_medication_names', []),
-                    *context.get('medication_name_advice', {}).get('medication_names', []),
+                    *(decision_names(context.get('medication_name_advice', {})) or []),
                     *(versions[-1]['medication_names'] if versions else [])]
         chosen = choose(execution, 'doctor',
                         {**context, 'action': 'sign_medication_names', 'available_medication_names': existing},
@@ -236,6 +297,8 @@ def sign_and_review(execution, consultation, condition):
                   'physician_reason': chosen['reason'], 'medication_rationales': deepcopy(rationales),
                   'physician_call': execution.calls[-1]['sequence'],
                   'supersedes': versions[-1]['version_id'] if versions else None}
+        if bound:
+            signed['disposition'] = deepcopy(chosen['disposition'])
         execution.event('medication_names_signed', **signed, medication_names_sha256=digest(names))
         execution.activity('pharmacist', 'prescription_review')
         clarifications = list(execution.ed_prescribing_replies.values())
@@ -254,8 +317,14 @@ def sign_and_review(execution, consultation, condition):
                         'signed_medication_names': deepcopy(names), 'signed_physician_reason': chosen['reason'],
                         'signed_medication_rationales': deepcopy(rationales),
                         'prescribing_clarifications': deepcopy(clarifications), 'version_id': version_id}
+        if bound:
+            review_input['signed_disposition'] = deepcopy(chosen['disposition'])
         if versions:
             review_input['repeat_review'] = (
+                'Read the current signed rationale and the clarification receipts. Identify any remaining '
+                'specific problem with the selected drug names for the problems they cite. '
+                'Monitoring advice may accompany approval. Return a material unresolved concern explicitly.'
+                if bound else
                 'Read the current signed rationale and the clarification receipts. Identify any remaining '
                 'specific problem with the selected drug names for the assigned ED condition. '
                 'Monitoring advice may accompany approval. Return a material unresolved concern explicitly.')
@@ -271,12 +340,18 @@ def sign_and_review(execution, consultation, condition):
             execution.result['artifacts']['approved_medication_names'] = deepcopy(names)
             execution.result['artifacts']['approved_medication_rationales'] = deepcopy(rationales)
             execution.ed_prescribing_phase = 'closed'
+            if bound:
+                # The disposition signed with these names becomes its own locked OpenHIS record.
+                execution.perform(ed_destination.OPERATION, {'order_id': version_id,
+                                                             'code': signed['disposition']['code']})
+                execution.result['artifacts']['ed_disposition'] = deepcopy(signed['disposition'])
             return approved
         execution.activity('doctor', 'prescription_revision')
-        drug_reasons = tuple(sorted((row['name'], ' '.join(row['reason'].casefold().split()),
+        drug_reasons = tuple(sorted((row['name'], row.get('problem_id', ''), ' '.join(row['reason'].casefold().split()),
                                       row['evidence']['source_locator'], row['evidence']['excerpt']) for row in rationales))
         current_return = (review_state, drug_reasons, ' '.join(chosen['reason'].casefold().split()),
-                          ' '.join(review['reason'].casefold().split()))
+                          ' '.join(review['reason'].casefold().split()),
+                          digest(signed.get('disposition')))
         identical_rounds = identical_rounds + 1 if current_return == previous_return else 1
         previous_return = current_return
         if identical_rounds >= 3:
@@ -290,6 +365,8 @@ def sign_and_review(execution, consultation, condition):
                        review_followup='Address the specific return in the new signature. Search an available '
                                        'source if it can resolve the concern, or document the uncertainty and '
                                        'make your own choice about the current regimen.')
+        if bound:
+            context['prior_signed_disposition'] = deepcopy(signed['disposition'])
     raise WorkflowFailure('The medication-name list has no final pharmacist approval')
 
 

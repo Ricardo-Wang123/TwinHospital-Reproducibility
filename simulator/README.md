@@ -35,6 +35,8 @@ The selected workflow controls when the physician sees each tool's output. [AI t
 
 During consultation, the physician can inspect dated results, ask the patient about symptoms and medication use, and retrieve historical records. The physician reads the verified opening summary and searches dated chart evidence by keyword when additional information is needed. OpenHIS retains prior signed versions, records inactive withdrawn lines, and identifies the current version. The episode uses the final approved version. The historical medication reference is reserved for scoring.
 
+`emergency-v2` changes this sequence. The physician records the diagnosis after the interview, and the S, O and A note is written and confirmed before prescribing. The names and the disposition are signed together, and the system writes the Plan after pharmacist approval. [Changes by condition](../study/README.md#emergency-v2)
+
 ## Source
 
 | Component | Entry point |
@@ -121,6 +123,8 @@ RUN="$WORK/ed_01/run.local.json"
 Enter the API key at the hidden prompt. A loopback endpoint without authentication accepts a local placeholder. Keep OpenHIS running through the state audit. The ED summary and private encounter comparisons appear under `$WORK/ed_01/ed_results/`. [Report contents and denominators](../results/README.md)
 
 The flag `--verify-document-facts` enables source citations at drafting and review, preserves a receipt for the assisted intake report, and scores the first note and native locked note separately. It requires `--medication-names-only`. The citation instructions change the draft text, and the physician sees the first complete draft when choosing the disposition. All reports and traces containing source text remain within the authorized data environment. [Verification and denominators](../results/README.md#document-fact-verification)
+
+To run the SOAP-ordered design, pass `--scenario-design emergency-v2` with `--medication-names-only`. `--prescribing-diagnosis` chooses what the prescriber treats: `own_assessment`, the default, uses the physician's recorded diagnoses, and `assigned` uses the assigned ED diagnosis. `configure` writes the setting into `run.local.json`. The runner records it in the run specification and in every result, and refuses it for other designs. [Visit order and checks](../study/SOAP_WORKFLOW.md#implementation)
 
 The separate nine-condition medication/disposition protocol remains available through `handoff.rx_study` and `handoff.rx_batch`. Its assignments and results belong to that protocol.
 

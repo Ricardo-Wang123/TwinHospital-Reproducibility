@@ -1,0 +1,978 @@
+"""emergency-v2: the physician records the diagnosis and the S, O and A note before any medication.
+
+The design record is study/SOAP_WORKFLOW.md. After registration and intake the visit runs:
+the interview (factor A); the release of the reassessment results; the diagnosis, recorded by the
+physician alone; the Subjective, Objective and Assessment sections of the note (factor C); names
+bound to the recorded problems (factor B), signed with the disposition and reviewed by the
+pharmacist; then the Plan, written by the system from the approved order and the disposition,
+and the note lock. This module holds what is new in emergency-v2. The stages reuse the
+encounter engine in clinical.py and the name-based prescribing in medication_names.py.
+"""
+
+import json
+from collections import Counter
+from copy import deepcopy
+
+from . import document_fact_verification as document_facts, ed_destination, emergency, medication_rationale
+from .chart import HistoryChart
+from .contracts import WorkflowFailure, digest
+from .ed_order_history import document_body
+from .emergency import receipt, require
+from .technical_attempts import TechnicalWorkflowFailure
+
+
+POLICY = 'soap_ordered_ed_visit_v1'
+PRESCRIBING_DIAGNOSES = ('own_assessment', 'assigned')
+DEFAULT_PRESCRIBING_DIAGNOSIS = 'own_assessment'
+ASSIGNED_PROBLEM_ID = 't1'
+DISPOSITIONS = tuple(ed_destination.CHOICES)
+STORY_KIND = 'ed_collateral_history'
+WORKUP_SECTIONS = ('ed_workup', 'ed_reassessment_workup')
+CLOSING_SECTIONS = ('ed_closing_reports', 'ed_closing_workup')
+DIAGNOSIS_PHASE = 'diagnosis'
+SUBJECTIVE = ('Chief Complaint', 'History of Present Illness', 'Past Medical History', 'Medications',
+              'Allergies', 'Family and Social History')
+OBJECTIVE = ('Vital Signs', 'Physical Examination', 'Results')
+PLAN_PENDING = 'Pending: written from the signed order and the ED disposition after pharmacist approval.'
+NO_MEDICATION = 'no medication signed for this problem'
+NOTE_SECTIONS_ERROR = (
+    'Return content.sections with Subjective {' + ', '.join(SUBJECTIVE) + '}, Objective {'
+    + ', '.join(OBJECTIVE) + '} and Assessment, each a nonempty string, and content.source_sequences. '
+    'Write none recorded under a heading without documented facts.')
+NOTE_TEXT_ERROR = ('Do not start a line with Subjective:, Objective:, Assessment: or Plan: inside a section. '
+                   'The application writes the four headings, the recorded problems and the pending Plan.')
+CHECKS = ('record_before_prescribing', 'prescribing_inputs_follow_setting', 'signed_lines_cite_problems',
+          'disposition_signed_with_names', 'locked_note_matches_record', 'closing_reports_withheld',
+          'reassessment_released_before_diagnosis', 'information_parity', 'patient_story_withheld')
+VIEWER_ROLES = frozenset({'doctor', 'rx_ai', 'pharmacist', 'scribe', 'preconsult_ai'})
+
+INTERVIEW_SCOPE = (
+    'Interview the patient and review the released chart. Ask a focused question when the answer could '
+    'change your assessment, and end the interview when further questions would not. The later ED results '
+    'are released after the interview. You then record the diagnosis without further patient questions.')
+DIAGNOSIS_SCOPE = (
+    'The interview has ended. The results released at reassessment are listed in '
+    'hospital_history.ed_diagnostic_directory. Search them, and the rest of the chart, with a specific term '
+    'when they could change your assessment. Then record your diagnoses from diagnosis_catalogue, one primary. '
+    'Medication is chosen after the Subjective, Objective and Assessment sections of the note are confirmed.')
+OWN_SCOPE = (
+    'Select medication names for the problems you recorded. Bind each name to one problem_id from '
+    'allowed_problem_ids. Use the recorded problems, the confirmed note, the released chart and the patient '
+    'report, including medication history and allergies. A problem need not have its own medication.')
+ASSIGNED_SCOPE = (
+    'Select medication names for the assigned ED diagnosis in ed_prescribing_target, problem t1. Bind each '
+    'name to problem_id t1. Use the recorded problems, the confirmed note, the released chart and the patient '
+    'report, including medication history and allergies, to choose safe treatment.')
+PRESCRIBING_TASK = (
+    'Interview the patient, record your diagnosis after the later results are released, and confirm the '
+    'Subjective, Objective and Assessment sections of the note. Then sign one nonempty set of catalogue names, '
+    'each bound to a problem, together with the ED disposition, admit or discharge. The pharmacist reviews the '
+    'names against the record. The Plan is written from the approved names and the disposition, and the note '
+    'is locked.')
+ORDER_SCOPE = (
+    'Choose medication names for this ED visit after the diagnosis and the note are recorded. Signed orders '
+    'and actual administrations are distinct. Select names only for problems supported by the available '
+    'findings. A listed home medicine, a planned test, or admission alone is not an indication to order a product.')
+EVIDENCE_USE = (
+    'Use the opening IPS as trusted evidence. Search the current chart with a specific term only when a missing '
+    'fact could affect your decision. The patient interview has ended; the dialogue and the intake report hold '
+    'what the patient reported. In the assessment, decision reason and medication rationale label the basis as '
+    'IPS, patient report or original chart search. If a real search returned no match, record the searched term '
+    'and that the fact remains unknown.')
+NOTE_TEMPLATE = (
+    'Write the Subjective, Objective and Assessment sections in content.sections under the listed headings, in '
+    'the encounter language. The application renders the note text, places the recorded problems at the top of '
+    'the Assessment and leaves the Plan pending until pharmacist approval. Record unavailable evidence as '
+    'undocumented.')
+_SECTIONS_SHAPE = ('sections:{Subjective:{' + ','.join(f'"{h}":string' for h in SUBJECTIVE) + '},Objective:{'
+                   + ','.join(f'"{h}":string' for h in OBJECTIVE) + '},Assessment:string}')
+CONTRACTS = {
+    'propose_medication_names': (
+        'Return {action:"propose_medication_names",medications:[{name:string,problem_id:string}],reason:string}. '
+        'Search for the drugs you are considering. Copy the exact catalogue name for each drug, including '
+        'capitalization, and bind it to one problem_id from allowed_problem_ids. Review the physician selection '
+        'when one is supplied.'),
+    'sign_medication_names': (
+        'Return {action:"sign_medication_names",medications:[{name:string,problem_id:string,reason:string,'
+        'evidence_id:string}],disposition:{code:"admit"|"discharge",reason:string},reason:string} to sign a '
+        'nonempty list of names together with your ED disposition. Copy each exact catalogue name once, including '
+        'capitalization, and bind it to one problem_id from allowed_problem_ids. admit means admission to this '
+        'hospital; discharge means discharge from the ED. The top-level reason summarizes the plan. If a pharmacist '
+        'returned it, address that concern explicitly using the available receipts, including unresolved facts '
+        'when relevant. Your signed reason travels with this version. You may read a specific chart record with '
+        '{action:"read_history",section:string,term:string,offset:integer,limit:integer}. The patient interview '
+        'has ended.'),
+    'review_medication_names': (
+        'Return {action:"review_medication_names",decision:"approve"|"return",reason:string}. Read '
+        'signed_physician_reason, signed_medication_rationales, signed_disposition and prescribing_clarifications '
+        'for this version. Review each signed name against the problem it cites, the confirmed note and the '
+        'available chart. This task reviews drug names. Distinguish a concrete problem with prescribing a name from '
+        'a dose adjustment, future monitoring or a question already answered as unknown. Return if a material '
+        'concern about a name remains and identify the change or evidence needed. Include monitoring advice in '
+        'your reason when approval is appropriate.'),
+    'write_brief': (
+        "{action:'clinical_brief',content:{text:string,source_sequences:[integer]}}. As the treating physician, "
+        'dictate a concise postencounter summary for AI drafting of the Subjective, Objective and Assessment '
+        'sections. text represents an accurately transcribed spoken summary, not a polished medical note. Select '
+        'and summarize the history, observed findings and your assessment of the recorded problems from the '
+        'supplied sources. Medication and disposition decisions come later. Preserve uncertainty. Do not copy the '
+        'full dialogue or add unobserved findings.'),
+    'dictate_addendum': (
+        "{action:'clinical_addendum',content:{text:string,source_sequences:[integer]}}. As the SAME treating "
+        'physician, supplement the recorded encounter with relevant examination findings or assessment details '
+        'not already spoken in the dialogue. text represents accurate transcription of this postencounter '
+        'dictation. Use only the supplied observations and completed records; distinguish assessment from '
+        'measured findings. Medication and disposition decisions come later. Do not repeat the whole history or '
+        "invent an examination. If no supplement is needed, return text:'' and source_sequences:[], while "
+        'retaining the content object.'),
+    'document': (
+        '{action:"draft",content:{' + _SECTIONS_SHAPE + ',source_sequences:[integer]}}. Write the Subjective, '
+        'Objective and Assessment sections of the ED note. Write none recorded under a heading without documented '
+        'facts. The application places the recorded problems at the top of the Assessment; write your clinical '
+        'reasoning about them in Assessment. Do not write a Plan; it is written later from the signed order and '
+        'the ED disposition. Mark missing evidence as undocumented and keep planned actions distinct from '
+        'completed ones.'),
+    'finalize_note': (
+        '{decision:"accept"|"reject",reason:string} OR {decision:"revise",reason:string,content:{'
+        + _SECTIONS_SHAPE + ',source_sequences:[integer]},finalized:boolean}. Review the CURRENT Subjective, '
+        'Objective and Assessment against the actual encounter sources and your recorded diagnoses. Accept '
+        'confirms this text. After pharmacist approval the application adds the Plan from your signed order and '
+        'disposition, and the note is locked. Revise returns the full corrected sections; finalized=true confirms '
+        'that corrected version after its saved content is read back. Use finalized=false when further clinical '
+        'work is needed. Explain your judgment. Preserve unknowns and do not invent findings or completed actions.'),
+}
+EVIDENCE_ACTIONS = frozenset({'record_diagnosis', 'propose_medication_names', 'sign_medication_names',
+                              'document', 'finalize_note', 'write_brief', 'dictate_addendum'})
+
+
+# Inputs ------------------------------------------------------------------------------------------
+
+def _row_refs(rows):
+    refs = set()
+    for row in rows:
+        for key in ('source_ref', 'record_id'):
+            if isinstance(row.get(key), str) and row[key]:
+                refs.add(row[key])
+        refs.update(ref for ref in row.get('source_refs') or () if isinstance(ref, str) and ref)
+    return sorted(refs)
+
+
+def physician_chart(case, chart):
+    """Return the chart that OpenHIS imports in emergency-v2, and a record of what it leaves out.
+
+    A chart row of kind ed_collateral_history that shares a source with a patient fact repeats the
+    patient's own story (handoff/mimic_ed_note.py). The physician then learns that story only from
+    the patient or the intake report. Reports without provable availability before ED departure,
+    the closing sections, are not imported.
+
+    Chart pages omit source references (chart_projection.py), so the record also lists the chart
+    record references that the withheld rows would carry if OpenHIS held them. The execution checks
+    search the trace for both kinds of reference.
+    """
+    fact_refs = sorted({ref for fact in case['patient_initial']['patient_facts']
+                        for ref in fact.get('source_refs') or () if isinstance(ref, str) and ref})
+    known = set(fact_refs)
+    projected = deepcopy(chart)
+    closing = {section: _row_refs(projected.pop(section)) for section in CLOSING_SECTIONS if section in projected}
+    story = []
+    for section in WORKUP_SECTIONS:
+        if section not in projected:
+            continue
+        kept = []
+        for row in projected[section]:
+            refs = row.get('source_refs') or [row.get('source_ref')]
+            if row.get('kind') == STORY_KIND and known.intersection(refs):
+                story.append({'section': section, 'source_refs': sorted(ref for ref in refs if ref)})
+            else:
+                kept.append(row)
+        projected[section] = kept
+    full, imported = HistoryChart(chart), HistoryChart(projected)
+    story_record_refs = []
+    for section in WORKUP_SECTIONS:
+        if section in chart:
+            remaining = Counter(imported.record_refs(section))
+            for ref in full.record_refs(section):
+                if remaining[ref]:
+                    remaining[ref] -= 1
+                else:
+                    story_record_refs.append(ref)
+    closing_record_refs = [ref for section in CLOSING_SECTIONS if section in chart for ref in full.record_refs(section)]
+    return projected, {'policy': POLICY, 'patient_fact_refs': fact_refs, 'withheld_patient_story': story,
+                       'withheld_closing_rows': closing,
+                       'withheld_record_refs': {'patient_story': story_record_refs, 'closing': closing_record_refs}}
+
+
+def problem_list(diagnoses):
+    """Number the physician's diagnoses p1..pn, primary first, otherwise in the recorded order."""
+    ordered = sorted(diagnoses, key=lambda row: row.get('primary') is not True)
+    return [{'problem_id': f'p{index}', 'code': row['code'], 'display': row['display'], 'system': row['system'],
+             'certainty': row['certainty'], 'primary': row.get('primary') is True}
+            for index, row in enumerate(ordered, 1)]
+
+
+def assigned_problem(target):
+    return {'problem_id': ASSIGNED_PROBLEM_ID, 'code': target['code'], 'display': target['display'],
+            'system': target['system'], 'origin': 'assigned ED diagnosis'}
+
+
+def problem_line(problem):
+    parts = [problem['problem_id'], problem['code'], problem['display']]
+    if 'certainty' in problem:
+        parts.append(problem['certainty'])
+    if problem.get('primary'):
+        parts.append('primary')
+    return ' | '.join(' '.join(str(part).split()) for part in parts)
+
+
+def record_hashes(artifacts):
+    return {'diagnoses': digest(artifacts['recorded_problems']),
+            'note': digest(artifacts['confirmed_soa_note']['content'])}
+
+
+def prescribing_inputs(execution):
+    """The record each prescribing input carries: diagnoses, the confirmed note, and their hashes."""
+    artifacts = execution.result['artifacts']
+    note = artifacts['confirmed_soa_note']
+    inputs = {'prescribing_record': {'recorded_problems': deepcopy(artifacts['recorded_problems']),
+                                     'confirmed_note': {'version': note['version'], 'text': note['content']['text']},
+                                     'record_hashes': record_hashes(artifacts)}}
+    if execution.prescribing_diagnosis == 'assigned':
+        target = execution.case['ed_prescribing_target']
+        problems = [assigned_problem(target)]
+        inputs.update(ed_prescribing_target=deepcopy(target), assigned_problem=deepcopy(problems[0]),
+                      prescribing_scope=ASSIGNED_SCOPE)
+    else:
+        problems = deepcopy(artifacts['recorded_problems'])
+        inputs['prescribing_scope'] = OWN_SCOPE
+    artifacts['prescribing_problems'] = problems
+    inputs['allowed_problem_ids'] = [problem['problem_id'] for problem in problems]
+    return inputs
+
+
+def finish_role_input(base, role, contract):
+    """Apply the emergency-v2 texts to a role input that the emergency-v1 engine has built.
+
+    The engine appends instructions to the contract text, so the contract is replaced in place.
+    After the interview no role can question the patient.
+    """
+    action = base['action']
+    shape = base['required_response']
+    if action in CONTRACTS:
+        shape['shape_description'] = shape['shape_description'].replace(contract['required_response'],
+                                                                        CONTRACTS[action])
+    if action == 'sign_medication_names':
+        base['allowed_response_actions'] = [a for a in base['allowed_response_actions'] if a != 'ask']
+    if action == 'record_diagnosis':
+        shape['shape_description'] = shape['shape_description'].replace(
+            ' Ask treatment-specific questions at prescribing.', '')
+    if 'ed_order_scope' in base:
+        base['ed_order_scope'] = ORDER_SCOPE
+    if 'ed_prescribing_task' in base:
+        base['ed_prescribing_task'] = PRESCRIBING_TASK
+    # emergency-v2 binds names to the recorded problems instead of a primary-problem order scope.
+    base.pop('primary_treatment_only', None)
+    base.pop('ed_order_indication_policy', None)
+    if role == 'doctor' and action in EVIDENCE_ACTIONS and 'evidence_use' in base:
+        base['evidence_use'] = EVIDENCE_USE
+
+
+# The S, O and A note -------------------------------------------------------------------------------
+
+def _filled(block, headings):
+    return (isinstance(block, dict) and set(block) == set(headings)
+            and all(isinstance(block[h], str) and block[h].strip() for h in headings))
+
+
+def _valid_sections(sections):
+    return (isinstance(sections, dict) and set(sections) == {'Subjective', 'Objective', 'Assessment'}
+            and _filled(sections['Subjective'], SUBJECTIVE) and _filled(sections['Objective'], OBJECTIVE)
+            and isinstance(sections['Assessment'], str) and bool(sections['Assessment'].strip()))
+
+
+def _block(text):
+    return '\n'.join(line.rstrip() for line in text.strip().splitlines())
+
+
+def render_note(sections, problems):
+    lines = ['Subjective:']
+    for heading in SUBJECTIVE:
+        lines += [heading + ':', _block(sections['Subjective'][heading])]
+    lines.append('Objective:')
+    for heading in OBJECTIVE:
+        lines += [heading + ':', _block(sections['Objective'][heading])]
+    lines += ['Assessment:', *(problem_line(problem) for problem in problems), _block(sections['Assessment'])]
+    lines += ['Plan:', PLAN_PENDING]
+    return '\n'.join(lines)
+
+
+def normalized_note_content(content, problems):
+    """Render the structured sections into the note text. A supplied text must equal the rendering."""
+    if (set(content) - {'sections', 'source_sequences', 'text'} or 'sections' not in content
+            or not _valid_sections(content['sections'])):
+        raise ValueError(NOTE_SECTIONS_ERROR)
+    text = render_note(content['sections'], problems)
+    if 'text' in content and content['text'] != text:
+        raise ValueError('Return content.sections and content.source_sequences only. The application renders the text.')
+    return {'text': text, 'sections': deepcopy(content['sections']),
+            'source_sequences': deepcopy(content.get('source_sequences', []))}
+
+
+def note_errors(content, problems):
+    if (not isinstance(content, dict) or not _valid_sections(content.get('sections'))
+            or content.get('text') != render_note(content['sections'], problems)):
+        return [NOTE_SECTIONS_ERROR]
+    sections = emergency.soap_sections(content['text'], preserve_text=True)
+    if (not sections or sections['Plan'] != PLAN_PENDING
+            or not sections['Assessment'].startswith('\n'.join(problem_line(p) for p in problems))):
+        return [NOTE_TEXT_ERROR]
+    return []
+
+
+def note_fact_input(facts):
+    return {'documentation_facts': facts, 'documentation_fact_instruction': (
+        'For each selectable fact you document, put it on its own line as ID | exact text under the matching '
+        'heading of content.sections, e.g. S-000000000000 | patient statement. Use the actual listed ID and text, '
+        'preserving values, units, negation and uncertainty. Choose facts relevant to this encounter. Write other '
+        'clinical narrative on separate lines. Preserve valid fact lines during review, and correct any that '
+        'conflict with the available source.')}
+
+
+def plan_text(problems, rationales, disposition):
+    names = {}
+    for row in rationales:
+        names.setdefault(row['problem_id'], []).append(row['name'])
+    lines = [f"{emergency.NOTE_DISPOSITION_LABEL}: {disposition['code']}",
+             'Disposition reason: ' + ' '.join(disposition['reason'].split())]
+    lines += [problem_line(problem) + ': ' + ('; '.join(names.get(problem['problem_id'], ())) or NO_MEDICATION)
+              for problem in problems]
+    return '\n'.join(lines)
+
+
+def locked_content(confirmed, problems, rationales, order, disposition):
+    """The locked note: the confirmed S, O and A text and the Plan written from the approved decisions."""
+    pending = '\nPlan:\n' + PLAN_PENDING
+    if not confirmed['text'].endswith(pending):
+        raise WorkflowFailure('The confirmed note lacks its pending Plan.')
+    content = {**deepcopy(confirmed), 'ed_disposition': deepcopy(disposition),
+               'text': confirmed['text'][:-len(PLAN_PENDING)] + plan_text(problems, rationales, disposition)}
+    return medication_rationale.carry_into_note(content, deepcopy(rationales), order=order)
+
+
+# Visit -----------------------------------------------------------------------------------------------
+
+def run_visit(execution, conditions):
+    """Steps 2-8 of the emergency-v2 visit, after registration and intake."""
+    from .medication_names import sign_and_review
+
+    consultation = consult(execution)
+    transcript = execution.physician_transcript()
+    execution.result['stage_inputs']['documentation'] = {
+        'transcript': deepcopy(transcript), 'handoff': deepcopy(execution.handoff),
+        'consultation': deepcopy(consultation), 'hospital_history': deepcopy(execution.history),
+        'current_encounter_measurements': deepcopy(execution.current_measurement_panel),
+        'recorded_problems': deepcopy(execution.result['artifacts']['recorded_problems'])}
+    document_soa(execution, conditions['documentation'], transcript, consultation)
+    sign_and_review(execution, deepcopy(execution.consultation_record), conditions['prescription'])
+    lock_note(execution)
+    execution.close_ed_encounter()
+
+
+def end_interview(execution, reason):
+    """Close the patient interview, then release the reassessment results (step 2 to step 3)."""
+    if (execution.longitudinal_allergy and 'consultation' not in execution.allergy_disclosed
+            and execution.scenario_conditions['preconsult'].workflow == 'direct_consultation'):
+        execution.ask_patient('doctor', 'The consultation is ending. Add your allergy history.', 'consultation',
+                              volunteer_allergy=True)
+    execution.event('interview_ended', policy=POLICY, reason=reason,
+                    physician_call=execution.calls[-1]['sequence'] if execution.calls else None)
+    execution.release_reassessment_wave()
+
+
+def consult(execution):
+    """Step 2, the interview, and step 3, the diagnosis recorded by the physician alone."""
+    from .medication_names import lookup_key
+
+    execution.open_consultation()
+    if 'ed_diagnostic_reports' in execution.case['his_initial'] and 'ed_diagnostic_directory' not in execution.history:
+        execution.open_ed_diagnostic_directory()
+    interviewing, require_diagnosis = True, False
+    turn = execution.consultation_interactions_used
+    asked, elicited, exhausted = set(), set(), set()
+    no_progress = 0
+    while True:
+        execution.consultation_interactions_used = turn
+        phase = 'consultation' if interviewing else DIAGNOSIS_PHASE
+        observation = {**execution.clinical_context(), 'diagnosis_catalogue': deepcopy(execution.diagnosis_catalogue),
+                       'remaining_history_queries': execution.history_queries_remaining(phase)}
+        if interviewing:
+            observation.update(action='interview', interview_scope=INTERVIEW_SCOPE,
+                               remaining_interactions=execution.work_limit('consultation_turns', turn) - turn)
+        else:
+            observation.update(action='record_diagnosis', diagnosis_scope=DIAGNOSIS_SCOPE)
+            if require_diagnosis:
+                observation['require_working_assessment'] = True
+        response = execution.respond('doctor', observation, phase='consultation')
+        action = response['action']
+        call = execution.calls[-1]['sequence']
+        stop = None
+        if action == 'end_interview':
+            stop = 'physician_ended_interview'
+        elif action == 'assessment_complete':
+            return record_diagnosis(execution, response)
+        elif action == 'read_history':
+            key = digest(lookup_key(response))
+            if key in exhausted:
+                execution.event('ed_history_source_exhausted', query_hash=key, physician_call=call)
+                stop = 'no_new_information'
+            else:
+                before = len(execution.history['queried_pages'])
+                execution.read_history(response, phase)
+                status = (execution.history.get('last_query_feedback') or {}).get('status')
+                if status in {'already_visible', 'no_recorded_result', 'invalid_request'}:
+                    exhausted.add(key)
+                found = (status == 'visible' and len(execution.history['queried_pages']) > before
+                         and bool(execution.history['queried_pages'][-1]['page']['records']))
+                no_progress = 0 if found else no_progress + 1
+                if no_progress >= 4:
+                    execution.event('consultation_inquiry_no_progress', source='chart', physician_call=call)
+                    stop = 'no_new_information'
+        elif action == 'ask' and interviewing:
+            question = lookup_key(response)
+            if question in asked:
+                execution.event('consultation_inquiry_no_progress', physician_call=call,
+                                source='previously_answered_patient_question')
+                stop = 'no_new_information'
+            else:
+                execution.activity('doctor', 'diagnostic')
+                answer = execution.ask_patient('doctor', response['question'], 'consultation')
+                asked.add(question)
+                facts = set(answer['expressed_fact_ids'])
+                no_progress = 0 if facts - elicited else no_progress + 1
+                elicited.update(facts)
+                turn += 1
+                if no_progress >= 4:
+                    execution.event('consultation_inquiry_no_progress', source='patient', physician_call=call)
+                    stop = 'no_new_information'
+                elif not execution.continuous and turn >= execution.runner.limits['consultation_turns']:
+                    stop = 'interaction_limit'
+        else:
+            raise WorkflowFailure('unexpected physician response in the consultation: ' + str(action))
+        if stop is None:
+            continue
+        if interviewing:
+            end_interview(execution, stop)
+            interviewing, no_progress, exhausted = False, 0, set()
+        else:
+            require_diagnosis = True
+
+
+def record_diagnosis(execution, response):
+    """Save the physician's diagnoses through the existing consultation record and number the problems."""
+    recorded = execution.complete_consultation(
+        {**response, 'action': 'consultation_complete', 'prescription': {'items': []}})
+    problems = problem_list(execution.consultation_record.get('diagnoses') or [])
+    if not problems:
+        raise WorkflowFailure('The physician recorded no diagnosis.')
+    execution.result['artifacts']['recorded_problems'] = problems
+    execution.event('diagnosis_recorded', policy=POLICY, problems_hash=digest(problems),
+                    problem_ids=[p['problem_id'] for p in problems], physician_call=execution.calls[-1]['sequence'])
+    return recorded
+
+
+def _with_allergy_history(execution, content):
+    """Carry the released allergy history into a saved note version, as emergency-v1 does."""
+    if execution.history.get('ed_allergy_updates'):
+        opening = next((row for table in execution.ed_review.get('presentation', {}).get('results', [])
+                        if table['section'] == 'allergy_record' for row in emergency.table_records(table)),
+                       execution.history['initial_view'].get('allergy_record'))
+        content['ed_allergy_history'] = {'opening': deepcopy(opening),
+                                         'updates': deepcopy(execution.history['ed_allergy_updates'])}
+    else:
+        content.pop('ed_allergy_history', None)
+    return content
+
+
+def document_soa(execution, condition, transcript, consultation):
+    """Step 4: draft the S, O and A sections under the documentation condition; the physician confirms them."""
+    from .clinical import NOTE_FINALIZATION_POLICY
+    from .scenario_design import DOCUMENTATION_SOURCE_VERSION
+
+    ex = execution
+    artifacts = ex.result['artifacts']
+    ex.activity_stage = 'documentation'
+    transcript = deepcopy(transcript)
+    ex.verify_physician_transcript(transcript)
+    sequences = [row.get('sequence') for row in transcript]
+    if any(type(n) is not int for n in sequences) or sequences != sorted(set(sequences)):
+        raise WorkflowFailure('transcript sequences must be unique and increasing')
+    problems = artifacts['recorded_problems']
+    note_id = ex.prefix + ':note'
+    versions = artifacts.setdefault('note_versions', [])
+    manual = condition.workflow == 'manual_documentation'
+    verify_facts = ex.runner.verify_document_facts
+    clinician_facts = document_facts.source_facts({
+        'transcript': transcript, 'handoff': ex.handoff, 'hospital_history': ex.history,
+        'current_encounter_measurements': ex.current_measurement_panel, 'consultation': consultation,
+    }, ex.patient_statement_facts) if verify_facts else []
+    ex.soa_clinician_facts = clinician_facts
+    dictation = {'transcript': deepcopy(transcript), 'allowed_source_scope': {'source_sequences': sequences},
+                 'hospital_history': deepcopy(ex.history), 'handoff': deepcopy(ex.handoff),
+                 'current_encounter_measurements': deepcopy(ex.current_measurement_panel),
+                 'consultation': deepcopy(consultation), 'recorded_problems': deepcopy(problems)}
+    brief = addendum = None
+    if condition.workflow == 'brief_to_note':
+        ex.activity('doctor', 'brief_documentation')
+        brief = ex.respond('doctor', {'action': 'write_brief', **dictation,
+                                      **(document_facts.dictation_input(clinician_facts) if verify_facts else {})},
+                           phase='documentation_brief')['content']
+        artifacts['clinical_brief'] = deepcopy(brief)
+    elif condition.workflow == 'postvisit':
+        addendum = ex.respond('doctor', {'action': 'dictate_addendum', **dictation,
+            **(document_facts.dictation_input(clinician_facts, addendum=True) if verify_facts else {})},
+            phase='documentation_addendum')['content']
+        if addendum['text'].strip():
+            ex.activity('doctor', 'note_supplementation')
+        artifacts['clinical_addendum'] = deepcopy(addendum)
+    artifacts['documentation_source_policy'] = {
+        'version': DOCUMENTATION_SOURCE_VERSION, 'workflow': condition.workflow,
+        'transcription': 'assumed_accurate_text', 'physician_summary': brief is not None,
+        'physician_addendum': addendum is not None, 'full_dialogue_to_ai': not manual and brief is None,
+        'note_sections': 'subjective_objective_assessment_before_prescribing'}
+    stop = len(transcript)
+    source = {'transcript': transcript, 'hospital_history': deepcopy(ex.history), 'handoff': deepcopy(ex.handoff),
+              'current_encounter_measurements': deepcopy(ex.current_measurement_panel), 'is_final_prefix': True,
+              'allowed_source_scope': {'source_sequences': sequences, 'consultation_available': bool(consultation),
+                                       'review_standard': 'subjective_objective_assessment',
+                                       'future_information_required': False},
+              'clinical_addendum': deepcopy(addendum), 'consultation': deepcopy(consultation),
+              'recorded_problems': deepcopy(problems)}
+    role = 'doctor' if manual else 'scribe'
+    if manual:
+        ex.activity(role, 'documentation')
+    writing_source = deepcopy(source)
+    if not manual:
+        writing_source.update(consultation=None, handoff=None)
+        writing_source['allowed_source_scope']['consultation_available'] = False
+        if ex.post_signature_review:
+            chart = ex.history.get('initial_view', {})
+            writing_source['hospital_history'] = {
+                'demographics': chart.get('demographics', {}), 'allergy_record': chart.get('allergy_record', {}),
+                'ed_allergy_updates': deepcopy(ex.history.get('ed_allergy_updates', []))}
+            writing_source['documentation_common_fields'] = 'ed_note_clinical_data_v1'
+    if brief is not None:
+        writing_source.update(transcript=[], clinical_brief=deepcopy(brief),
+                              input_mode='physician_dictation_and_clinical_records')
+        writing_source['allowed_source_scope'].update(source_sequences=[], full_transcript_available=False)
+    elif addendum is not None:
+        writing_source['input_mode'] = 'encounter_transcript_and_physician_addendum'
+        writing_source['allowed_source_scope']['full_transcript_available'] = True
+    writer_facts = []
+    if verify_facts:
+        writer_facts = document_facts.drafting_facts(writing_source, clinician_facts, ex.patient_statement_facts)
+        writing_source.update(note_fact_input(writer_facts))
+        source.update(note_fact_input(clinician_facts))
+    content = ex.respond(role, {'action': 'document', **writing_source, 'previous_draft': None},
+                         phase=f'documentation_draft_{stop}', family=condition.model_family)['content']
+    version = 0
+
+    def save(new_content, author, reason, visible_dialogue):
+        nonlocal version
+        new_content = _with_allergy_history(ex, deepcopy(new_content))
+        operation = 'note.save' if version == 0 else 'note.revise'
+        state = ex.perform(operation, {'note_id': note_id, 'content': new_content, 'expected_version': version,
+                                       'parent_version': version or None}, author)
+        if state.get('version') != version + 1:
+            raise WorkflowFailure('note version read-back mismatch')
+        version += 1
+        versions.append({'version': version, 'content': deepcopy(new_content), 'author_role': author,
+                         'source_sequences': [row['sequence'] for row in visible_dialogue], 'reason': reason})
+        return new_content
+
+    content = save(content, role, 'initial_draft', writing_source['transcript'])
+    first_version = deepcopy(versions[-1])
+    if not manual and ex.post_signature_review:
+        versions[-1]['origin'] = 'AI generated for treating physician review'
+    accepted = False
+    for review_index in ex.work_steps('max_note_revisions', scope=stop):
+        ex.activity('doctor', 'note_review')
+        review = ex.respond('doctor', {
+            'action': 'finalize_note', **source, 'content': content, 'version': version,
+            'remaining_note_revisions': ex.work_limit('max_note_revisions', review_index, scope=stop) - review_index,
+            'current_note_identity': {'version': version, 'content_hash': digest(content)},
+            'review_context_policy': deepcopy(NOTE_FINALIZATION_POLICY),
+            'previous_review_index': [{key: deepcopy(r[key]) for key in
+                                       ('reviewed_version', 'content_hash', 'source_sequences', 'is_final_prefix')}
+                                      for r in ex.note_review_history]}, phase=f'note_review_{stop}_{review_index}')
+        record = {'reviewed_version': version, 'content_hash': digest(content), 'source_sequences': sequences,
+                  'is_final_prefix': True, 'decision': review.get('decision'), 'reason': review.get('reason'),
+                  'finalized': review.get('finalized')}
+        ex.note_review_history.append(deepcopy(record))
+        artifacts.setdefault('note_reviews', []).append({**record, 'response': deepcopy(review),
+                                                         'revision_saved': False})
+        if review.get('decision') == 'accept':
+            accepted = True
+            break
+        if review.get('decision') in {'reject', 'revise'}:
+            ex.event('note_returned_for_revision', role='doctor', version=version, content_hash=digest(content),
+                     review_hash=digest(review))
+        if review.get('decision') == 'reject' and ex.continuous:
+            ex.activity('doctor', 'note_rework')
+            revised = ex.respond('doctor', {'action': 'document', **source, 'previous_draft': deepcopy(content),
+                                            'revision_request': deepcopy(review)},
+                                 phase=f'note_rewrite_{stop}_{review_index}')
+            content = save(revised['content'], 'doctor', 'physician_rewrite_after_rejection', transcript)
+            continue
+        if review.get('decision') != 'revise' or not isinstance(review.get('content'), dict):
+            raise WorkflowFailure('physician rejected note or returned an invalid review')
+        if (not ex.continuous and review_index >= ex.runner.limits['max_note_revisions']
+                and review.get('finalized') is not True):
+            break
+        ex.activity('doctor', 'note_rework')
+        content = save(review['content'], 'doctor', 'physician_revision', transcript)
+        artifacts['note_reviews'][-1]['revision_saved'] = True
+        if review.get('finalized') is True:
+            accepted = True
+            ex.event('physician_corrected_note_finalized', version=version, content_hash=digest(content),
+                     source='explicit_physician_finalization')
+            break
+    if not accepted:
+        raise WorkflowFailure('note review limit exhausted without acceptance')
+    ex.note_state = {'version': version, 'content': deepcopy(content)}
+    artifacts['confirmed_soa_note'] = {'note_id': note_id, 'version': version, 'content': deepcopy(content)}
+    ex.event('soa_note_confirmed', policy=POLICY, version=version, content_hash=digest(content),
+             physician_call=ex.calls[-1]['sequence'])
+    if verify_facts:
+        artifacts['soap_fact_verification'] = {
+            'policy': document_facts.POLICY,
+            'draft': document_facts.score_soap(first_version['content'], writer_facts,
+                                               version=first_version['version'], medication_ids=[], disposition=None),
+            'confirmed': document_facts.score_soap(content, clinician_facts, version=version, medication_ids=[],
+                                                   disposition=None)}
+
+
+def lock_note(execution):
+    """Step 7: the system writes the Plan from the approved order and the signed disposition; the note is locked."""
+    from .medication_names import verified_medication_names
+
+    ex = execution
+    artifacts = ex.result['artifacts']
+    run = {**ex.result, 'calls': ex.calls, 'events': ex.events}
+    order = verified_medication_names(run, str(ex.context['patient_id']), str(ex.context['encounter_id']))
+    artifacts['ed_note_approved_order'] = deepcopy(order)
+    confirmed = artifacts['confirmed_soa_note']
+    content = _with_allergy_history(ex, locked_content(
+        confirmed['content'], artifacts['prescribing_problems'], artifacts['approved_medication_rationales'],
+        order, artifacts['ed_disposition']))
+    version = ex.note_state['version']
+    if version != confirmed['version']:
+        raise WorkflowFailure('The note changed after its confirmation.')
+    state = ex.perform('note.revise', {'note_id': confirmed['note_id'], 'content': content,
+                                       'expected_version': version, 'parent_version': version}, 'doctor')
+    if state.get('version') != version + 1:
+        raise WorkflowFailure('note version read-back mismatch')
+    version += 1
+    artifacts['note_versions'].append({'version': version, 'content': deepcopy(content), 'author_role': 'system',
+                                       'source_sequences': [], 'reason': 'plan_from_approved_order_and_disposition'})
+    ex.note_state = {'version': version, 'content': deepcopy(content)}
+    ex.event('soap_plan_written', policy=POLICY, version=version, content_hash=digest(content),
+             order_id=order['order_id'], disposition=artifacts['ed_disposition']['code'])
+    ex.activity('doctor', 'attestation')
+    state = ex.perform('note.attest', {'note_id': confirmed['note_id'], 'version': version}, 'doctor')
+    if state.get('status') != 'locked':
+        raise WorkflowFailure('note attestation not confirmed')
+    artifacts['attested_note'] = {'note_id': confirmed['note_id'], 'version': version,
+                                  'content': deepcopy(content), 'status': 'locked'}
+    if ex.runner.verify_document_facts:
+        try:
+            persisted = document_facts.locked_note_body({'events': ex.events})
+        except (WorkflowFailure, KeyError, IndexError, ValueError, TypeError) as exc:
+            # A malformed locked readback is a technical failure, as in close_ed_encounter, so it gets a fresh attempt.
+            raise TechnicalWorkflowFailure('openhis_readback_mismatch', str(exc)) from exc
+        audit = artifacts['soap_fact_verification']
+        audit['signed'] = document_facts.score_soap(
+            persisted, getattr(ex, 'soa_clinician_facts', []), version=version,
+            medication_ids=order['medication_names'], disposition=artifacts['ed_disposition']['code'],
+            exact_names=True)
+        audit['signed_matches'] = persisted == content
+
+
+# Closure -----------------------------------------------------------------------------------------------
+
+def verified_disposition(run, order, patient, encounter):
+    """The disposition signed with the approved names, stored as its own locked OpenHIS record."""
+    artifacts = run['artifacts']
+    approved = artifacts['medication_name_versions'][-1]
+    signed = approved.get('disposition') or {}
+    require(signed == artifacts.get('ed_disposition') and signed.get('code') in DISPOSITIONS
+            and isinstance(signed.get('reason'), str) and bool(signed['reason'].strip())
+            and approved['version_id'] == order['order_id'], 'the disposition differs from the approved signature')
+    response = receipt(run, ed_destination.OPERATION)
+    data, doc = response['data'], response['readback']
+    signers = {str(row.get('authoredById') or '') for row in receipt(run, 'order.attest')['readback']}
+    require(len(signers) == 1 and '' not in signers, 'issued medication rows lack a common physician')
+    signer = signers.pop()
+    require(str(doc.get('patientId')) == patient and str(doc.get('encounterId')) == encounter
+            and doc.get('status') == 'LOCKED' and doc.get('documentTypeCode') == ed_destination.FORM_TYPE
+            and doc.get('id') is not None and str(doc['id']) == str(data.get('document_id'))
+            and document_body(doc) == {'code': signed['code'], 'order_id': order['order_id'], 'physician_id': signer}
+            and data.get('code') == signed['code'], 'native ED disposition differs from the signed disposition')
+    positions = {name: [e['sequence'] for e in run['events'] if e.get('event') == 'business_operation'
+                        and e.get('operation') == name] for name in ('order.attest', ed_destination.OPERATION, 'note.attest')}
+    require(len(positions[ed_destination.OPERATION]) == 1 and positions['order.attest'] and positions['note.attest']
+            and positions['order.attest'][-1] < positions[ed_destination.OPERATION][0] < positions['note.attest'][-1],
+            'the disposition record must follow the issued order and precede the note lock')
+    return {'code': signed['code'], 'document_id': str(doc['id']), 'order_id': order['order_id'],
+            'physician_id': signer}
+
+
+def locked_note_check(run, order=None):
+    """Compare the locked note with the recorded diagnoses, the confirmed note and the signed plan."""
+    artifacts = run['artifacts']
+    body = emergency.stored_note_body(receipt(run, 'note.attest')['readback'])
+    if order is None:
+        order = artifacts['ed_note_approved_order']
+    expected = locked_content(artifacts['confirmed_soa_note']['content'], artifacts['prescribing_problems'],
+                              artifacts['approved_medication_rationales'], order, artifacts['ed_disposition'])
+    locked = emergency.soap_sections(body.get('text'), preserve_text=True)
+    confirmed = emergency.soap_sections(artifacts['confirmed_soa_note']['content']['text'], preserve_text=True)
+    lines = '\n'.join(problem_line(problem) for problem in artifacts['recorded_problems'])
+
+    def status(condition):
+        return 'match' if condition else 'conflict'
+    # The released allergy history is checked against its own record by emergency.signed_note.
+    fields_written = [key for key in expected if key != 'ed_allergy_history']
+    # The Plan is compared as a whole with its deterministic composition. A pattern search for order and
+    # disposition lines could misread a sentence of the physician's disposition reason.
+    return {
+        'subjective_objective_assessment': status(bool(locked) and bool(confirmed) and all(
+            locked[name] == confirmed[name] for name in ('Subjective', 'Objective', 'Assessment'))),
+        'assessment_problems': status(bool(locked) and locked['Assessment'].startswith(lines)),
+        'plan': status(body.get('text') == expected['text']
+                       and all(body.get(key) == expected[key] for key in fields_written)),
+    }
+
+
+def verified_closure(run):
+    from .medication_names import ENDPOINT, verified_medication_names
+
+    patient, encounter = emergency.registered_encounter(run)
+    order = verified_medication_names(run, patient, encounter)
+    note = emergency.signed_note(run, patient, encounter, approved_order=order)
+    disposition = verified_disposition(run, order, patient, encounter)
+    check = locked_note_check(run, order)
+    require(all(value == 'match' for value in check.values()),
+            'locked note differs from the recorded diagnoses, the confirmed note or the signed plan')
+    return {'endpoint': ENDPOINT, 'patient_id': patient, 'encounter_id': encounter, **order, **note,
+            'disposition_record': disposition, 'record_check': check}
+
+
+# Execution checks ----------------------------------------------------------------------------------------
+
+def _contains_key(value, key):
+    if isinstance(value, dict):
+        return key in value or any(_contains_key(item, key) for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_key(item, key) for item in value)
+    return False
+
+
+def _mentions(items, needles):
+    """True when any reference occurs anywhere in the serialized items."""
+    needles = [needle for needle in needles if needle]
+    if not needles:
+        return False
+    for item in items:
+        text = json.dumps(item, ensure_ascii=False, sort_keys=True)
+        if any(needle in text for needle in needles):
+            return True
+    return False
+
+
+def execution_checks(run):
+    """Checks 1-6 and 8-10 of study/SOAP_WORKFLOW.md. Missing evidence fails a check.
+
+    Every call is scanned, including calls whose response failed validation: their inputs reached a model.
+    """
+    events = run.get('events', [])
+    artifacts = run.get('artifacts', {})
+    calls = run.get('calls', [])
+    positions = {e['call_sequence']: e['sequence'] for e in events if e.get('event') == 'role_call'}
+    by_sequence = {call['sequence']: call for call in calls}
+
+    def position(call):
+        return positions[call['sequence']]
+
+    def actions(*names):
+        return [c for c in calls if c.get('observation', {}).get('action') in names]
+
+    def operations(name):
+        return [e for e in events if e.get('event') == 'business_operation' and e.get('operation') == name
+                and e.get('response', {}).get('readback_verified') is True]
+
+    prescribing = actions('propose_medication_names', 'sign_medication_names', 'review_medication_names')
+    setting = run.get('prescribing_diagnosis')
+
+    def record_before_prescribing():
+        first = min(position(c) for c in prescribing)
+        saved = operations('consultation.save')
+        confirmed = [e for e in events if e.get('event') == 'soa_note_confirmed']
+        note = artifacts['confirmed_soa_note']
+        stored = [e for e in operations('note.save') + operations('note.revise') if e['sequence'] < first]
+        return (len(saved) == 1 and saved[0]['sequence'] < first and len(confirmed) == 1
+                and confirmed[0]['sequence'] < first and confirmed[0]['version'] == note['version']
+                and confirmed[0]['content_hash'] == digest(note['content']) and len(stored) == note['version']
+                and any(e['payload_hash'] == digest({'note_id': note['note_id'], 'content': note['content'],
+                        'expected_version': note['version'] - 1, 'parent_version': note['version'] - 1 or None})
+                        for e in stored))
+
+    def prescribing_inputs_follow_setting():
+        record = {'recorded_problems': artifacts['recorded_problems'],
+                  'confirmed_note': {'version': artifacts['confirmed_soa_note']['version'],
+                                     'text': artifacts['confirmed_soa_note']['content']['text']},
+                  'record_hashes': record_hashes(artifacts)}
+        return setting in PRESCRIBING_DIAGNOSES and bool(prescribing) and all(
+            _contains_key(c['observation'], 'ed_prescribing_target') == (setting == 'assigned')
+            and c['observation'].get('prescribing_record') == record for c in prescribing)
+
+    def signed_lines_cite_problems():
+        allowed = ([ASSIGNED_PROBLEM_ID] if setting == 'assigned'
+                   else [p['problem_id'] for p in artifacts['recorded_problems']])
+        versions = artifacts['medication_name_versions']
+        signatures = [by_sequence[v['physician_call']]['response'] for v in versions]
+        return ([p['problem_id'] for p in artifacts['prescribing_problems']] == allowed and bool(versions)
+                and all(row['problem_id'] in allowed for v in versions for row in v['medication_rationales'])
+                and all(row.get('problem_id') in allowed for s in signatures for row in s['medications']))
+
+    def disposition_signed_with_names():
+        final = artifacts['medication_name_versions'][-1]
+        signed = by_sequence[final['physician_call']]['response'].get('disposition') or {}
+        recorded = operations(ed_destination.OPERATION)
+        issued, locks = operations('order.attest'), operations('note.attest')
+        return (final['review']['decision'] == 'approve' and signed.get('code') in DISPOSITIONS
+                and isinstance(signed.get('reason'), str) and bool(signed['reason'].strip())
+                and final.get('disposition') == signed == artifacts.get('ed_disposition')
+                and len(recorded) == 1 and recorded[0]['response']['data'].get('code') == signed['code']
+                and bool(issued) and bool(locks)
+                and issued[-1]['sequence'] < recorded[0]['sequence'] < locks[-1]['sequence'])
+
+    def locked_note_matches_record():
+        return all(value == 'match' for value in locked_note_check(run).values())
+
+    def closing_reports_withheld():
+        # A chart page carries the record reference; other inputs may carry the source reference.
+        # Any HIS page that served a withheld row appears in a business_operation event.
+        projection = artifacts['physician_chart_projection']
+        sources = [ref for rows in projection['withheld_closing_rows'].values() for ref in rows]
+        records = projection['withheld_record_refs']['closing']
+        observations = [c.get('observation') for c in calls]
+        return (not any(e.get('event') == 'ed_diagnostic_directory_opened' and e.get('stage') == 'closing'
+                        for e in events)
+                and not _contains_key(observations, 'ed_closing_reports')
+                and not _mentions(observations, sources + records) and not _mentions(events, records))
+
+    def reassessment_released_before_diagnosis():
+        released = [e for e in events if e.get('event') == 'reassessment_wave_released']
+        interviews = actions('interview')
+        diagnoses = actions('record_diagnosis')
+        answers = [c for c in calls if c.get('role') == 'patient' and c['observation'].get('action') == 'answer']
+        return (len(released) == 1 and bool(interviews) and bool(diagnoses)
+                and max(position(c) for c in interviews) < released[0]['sequence']
+                < min(position(c) for c in diagnoses)
+                and all(position(c) < released[0]['sequence'] for c in answers))
+
+    def information_parity():
+        return (not any(_contains_key(c.get('observation'), 'historical_examples') for c in calls)
+                and not any(_contains_key(c['observation'], key) for c in actions('record_diagnosis')
+                            for key in ('clinical_guidance', 'treatment_option_guide')))
+
+    def patient_story_withheld():
+        # The patient's own words reach the physician through the interview. Only the chart copy is
+        # withheld, so the search uses the row references, never the wording.
+        projection = artifacts['physician_chart_projection']
+        projected = [e for e in events if e.get('event') == 'physician_chart_projected']
+        imported = [e for e in events if e.get('event') == 'business_operation' and e.get('operation') == 'history.import']
+        viewers = [c.get('observation') for c in calls if c.get('role') in VIEWER_ROLES]
+        story = [ref for row in projection['withheld_patient_story'] for ref in row['source_refs']]
+        records = projection['withheld_record_refs']['patient_story']
+        return (projection['policy'] == POLICY and len(projected) == len(imported) == 1
+                and projected[0]['sequence'] < imported[0]['sequence']
+                and imported[0]['payload_hash'] == projection['imported_chart_hash']
+                and set(story) <= set(projection['patient_fact_refs'])
+                and len(records) == len(projection['withheld_patient_story'])
+                and not _mentions(viewers, story + records) and not _mentions(events, records))
+
+    checks = {'record_before_prescribing': record_before_prescribing,
+              'prescribing_inputs_follow_setting': prescribing_inputs_follow_setting,
+              'signed_lines_cite_problems': signed_lines_cite_problems,
+              'disposition_signed_with_names': disposition_signed_with_names,
+              'locked_note_matches_record': locked_note_matches_record,
+              'closing_reports_withheld': closing_reports_withheld,
+              'reassessment_released_before_diagnosis': reassessment_released_before_diagnosis,
+              'information_parity': information_parity, 'patient_story_withheld': patient_story_withheld}
+    results = {}
+    for name in CHECKS:
+        try:
+            results[name] = bool(checks[name]())
+        except (WorkflowFailure, KeyError, IndexError, TypeError, ValueError, AttributeError):
+            results[name] = False
+    return results
+
+
+def documentation_observed(run, doc, calls):
+    """The documentation condition, observed in the order of emergency-v2: S, O and A before prescribing."""
+    events = run.get('events', [])
+    artifacts = run.get('artifacts', {})
+    positions = {e['call_sequence']: e['sequence'] for e in events if e.get('event') == 'role_call'}
+
+    def actions(role, action):
+        return [c for c in calls if c.get('role') == role and c.get('observation', {}).get('action') == action]
+
+    writers = [c for c in actions('doctor', 'document') + actions('scribe', 'document')
+               if c['phase'].startswith('documentation_draft_')]
+    briefs, addenda = actions('doctor', 'write_brief'), actions('doctor', 'dictate_addendum')
+    expected_role = 'doctor' if doc['workflow'] == 'manual_documentation' else 'scribe'
+    try:
+        problems = artifacts['recorded_problems']
+        confirmed = artifacts['confirmed_soa_note']
+        ok = (len(writers) == 1 and writers[0]['role'] == expected_role
+              and writers[0]['observation'].get('is_final_prefix') is True
+              and writers[0].get('model_family') == doc['model_family']
+              and writers[0]['observation'].get('recorded_problems') == problems)
+        writer = writers[0] if ok else None
+        if ok and doc['workflow'] == 'brief_to_note':
+            ok = (len(briefs) == 1 and not addenda and writer['observation'].get('transcript') == []
+                  and writer['observation'].get('clinical_brief') == artifacts.get('clinical_brief')
+                  and writer['observation'].get('input_mode') == 'physician_dictation_and_clinical_records'
+                  and briefs[0]['sequence'] < writer['sequence'])
+        elif ok and doc['workflow'] == 'postvisit':
+            observation = writer['observation']
+            ok = (not briefs and len(addenda) == 1 and bool(observation.get('transcript'))
+                  and observation['transcript'] == addenda[0]['observation'].get('transcript')
+                  == run.get('stage_inputs', {}).get('documentation', {}).get('transcript')
+                  and observation.get('clinical_addendum') == artifacts.get('clinical_addendum')
+                  and observation.get('input_mode') == 'encounter_transcript_and_physician_addendum'
+                  and addenda[0]['sequence'] < writer['sequence'])
+        elif ok:
+            ok = not briefs and not addenda and bool(writer['observation'].get('transcript'))
+        if ok and doc['workflow'] != 'manual_documentation':
+            ok = writer['observation'].get('consultation') is None and writer['observation'].get('handoff') is None
+        if not ok:
+            return False
+        reviews = actions('doctor', 'finalize_note')
+        final = reviews[-1]
+        decision = final['response']
+        accepted = ((decision.get('decision') == 'accept' and final['observation'].get('content') == confirmed['content'])
+                    or (decision.get('decision') == 'revise' and decision.get('finalized') is True
+                        and decision.get('content') == {key: confirmed['content'][key]
+                                                         for key in ('text', 'sections', 'source_sequences')}))
+        confirmations = [e for e in events if e.get('event') == 'soa_note_confirmed']
+        locks = [e['sequence'] for e in events if e.get('event') == 'business_operation'
+                 and e.get('operation') == 'note.attest' and e.get('response', {}).get('readback_verified') is True]
+        closed = [e['sequence'] for e in events if e.get('event') == 'ed_encounter_closed']
+        start = (briefs or addenda or writers)[0]
+        return (accepted and len(confirmations) == 1 and len(locks) == 1 and len(closed) == 1
+                and positions[start['sequence']] <= positions[writer['sequence']] < positions[final['sequence']]
+                < confirmations[0]['sequence'] < locks[0] < closed[0]
+                and artifacts.get('attested_note', {}).get('status') == 'locked')
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        return False
