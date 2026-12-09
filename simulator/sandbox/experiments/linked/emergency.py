@@ -3,6 +3,9 @@ import json
 import re
 
 DESIGN = 'emergency-v1'
+# SOAP-ordered ED visit: diagnosis and S/O/A note before the order (study/SOAP_WORKFLOW.md).
+DESIGN_V2 = 'emergency-v2'
+DESIGNS = (DESIGN, DESIGN_V2)
 DISPOSITIONS = ('admit', 'discharge', 'transfer', 'observation', 'other')
 ENDPOINT = 'signed_ed_note_signed_medication_orders_and_documented_disposition'
 WINDOW_END = 'signed_ed_note_readback'

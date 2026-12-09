@@ -137,8 +137,8 @@ def validate_policy(spec, run):
         errors.append('policy_not_demonstrated_to_precede_run')
     if not _number(p.get('window_seconds')) or p['window_seconds'] <= 0:
         errors.append('invalid_window_seconds')
-    from .emergency import DESIGN as ED_DESIGN, WINDOW_END, WINDOW_CONSTRAINTS
-    is_ed = spec.get('scenario_design') == ED_DESIGN
+    from .emergency import DESIGNS as ED_DESIGNS, WINDOW_END, WINDOW_CONSTRAINTS
+    is_ed = spec.get('scenario_design') in ED_DESIGNS
     expected_end = WINDOW_END if is_ed else 'target_payment_readback'
     if p.get('clock') != 'per_run_monotonic_seconds' or p.get('start_boundary') != 'queue_entry_persisted' or p.get('end_boundary') != expected_end:
         errors.append('unsupported_clock_or_boundaries')
@@ -170,7 +170,8 @@ def _window(spec, run, events):
     if not clock or len(timed) != len(events) or any(b['elapsed_seconds'] < a['elapsed_seconds'] for a, b in zip(timed, timed[1:])):
         out['policy_errors'].append('missing_or_nonmonotonic_event_clock')
         return out, None
-    ed = spec.get('scenario_design') == 'emergency-v1'
+    from .emergency import DESIGNS as ED_DESIGNS
+    ed = spec.get('scenario_design') in ED_DESIGNS
     starts = [e for e in timed if e.get('operation') == 'queue.enter' and
               e.get('clock_boundary') == 'queue_entry_persisted' and e.get('response', {}).get('readback_verified') is True]
     if len(starts) != 1 or (ed and starts[0]['response'].get('status') not in {'executed', 'ok'}):

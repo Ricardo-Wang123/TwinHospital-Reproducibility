@@ -1,15 +1,23 @@
 """Three clinical tasks crossed within one encounter."""
 from collections import Counter
 from math import isfinite
-from .emergency import DESIGN as EMERGENCY, named_prescribing_checks
+from .emergency import (DESIGN as EMERGENCY, DESIGN_V2 as EMERGENCY_V2, DESIGNS as EMERGENCY_DESIGNS,
+                        named_prescribing_checks)
 
 VERSION = 'outpatient-v2'
-DESIGNS = (VERSION, EMERGENCY)
+DESIGNS = (VERSION, *EMERGENCY_DESIGNS)
 INTAKE_DIALOGUE_VERSION = 'first_targeted_followup_v1'
 
 
-def design_for(case):
-    return EMERGENCY if case.get('encounter_setting') == 'emergency' else VERSION
+def design_for(case, requested=None):
+    """Return the design of a case; an ED case runs a requested ED design, else emergency-v1."""
+    if case.get('encounter_setting') != 'emergency':
+        return VERSION
+    return requested if requested in EMERGENCY_DESIGNS else EMERGENCY
+
+
+def is_emergency(design):
+    return design in EMERGENCY_DESIGNS
 
 DOCUMENTATION_SOURCE_VERSION = 'dictation_and_dialogue_v1'
 WORKFLOWS = {
@@ -464,7 +472,7 @@ def execution_checks(run, profile, models):
                    final['observation'].get('content') == signed_note.get('content'))
         edits = (decision.get('decision') == 'revise' and decision.get('finalized') is True and
                  decision.get('content') == signed_note.get('content'))
-        if (run.get('scenario_design') == EMERGENCY and decision.get('decision') == 'revise'
+        if (is_emergency(run.get('scenario_design')) and decision.get('decision') == 'revise'
                 and decision.get('finalized') is True):
             content = {**(decision.get('content') or {}), 'ed_disposition': artifacts.get('ed_disposition')}
             if artifacts.get('ed_signed_order_history'):
@@ -481,7 +489,7 @@ def execution_checks(run, profile, models):
                                               order=artifacts.get('ed_note_approved_order'))
             edits = content == signed_note.get('content')
         endpoint_sequence = (next((e['sequence'] for e in events if e['event'] == 'ed_encounter_closed'), -1)
-                             if run.get('scenario_design') == EMERGENCY else operations.get('payment.commit', -1))
+                             if is_emergency(run.get('scenario_design')) else operations.get('payment.commit', -1))
         prescription_completed = operations.get('order.attest', 0)
         doc_ok = (signed_note.get('status') == 'locked' and (accepts or edits) and
                   0 < prescription_completed < call_positions.get(starts[0]['sequence'], -1) and
@@ -509,7 +517,7 @@ def elapsed_seconds(run, start, end):
     if not (start and end and start.get('clock_id') and start['clock_id'] == end.get('clock_id')
             and start['clock_id'] == run.get('workflow_clock_id', start['clock_id'])):
         return None
-    if run.get('scenario_design') == EMERGENCY and any(
+    if is_emergency(run.get('scenario_design')) and any(
             (event.get('response') or {}).get('status') == 'replayed' for event in (start, end)):
         return None
     seq, last = start.get('sequence'), end.get('sequence')
@@ -581,7 +589,7 @@ def elapsed_intervals(run, *, actual_submission=False):
                 and start['sequence'] < end['sequence'] and end['elapsed_seconds'] >= start['elapsed_seconds']):
             seconds = end['elapsed_seconds'] - start['elapsed_seconds']
         intervals[stage] = seconds
-    if run.get('scenario_design') == EMERGENCY:
+    if is_emergency(run.get('scenario_design')):
         intervals.pop('settlement')
     return intervals
 
@@ -646,7 +654,7 @@ def ed_review_work(run):
 
 def measurements(run, *, version=None):
     if version is None:
-        version = 3 if run.get('scenario_design') == EMERGENCY else 2
+        version = 3 if is_emergency(run.get('scenario_design')) else 2
     activities = run.get('activities', [])
     calls = completed_calls(run)
     transcript = run.get('artifacts', {}).get('transcript', [])
@@ -681,12 +689,12 @@ def measurements(run, *, version=None):
         'clinical_quality': run.get('clinical_quality', {}).get('status'),
         'api_wall_seconds': sum(c.get('wall_seconds', 0) for c in run.get('calls', [])),
     }
-    if run.get('scenario_design') == EMERGENCY:
+    if is_emergency(run.get('scenario_design')):
         result.pop('payment_verified')
         result['ed_closure_verified'] = bool(artifacts.get('ed_closure'))
     if version == 1:
         return result
-    if version not in (2, 3) or (version == 3 and run.get('scenario_design') != EMERGENCY):
+    if version not in (2, 3) or (version == 3 and not is_emergency(run.get('scenario_design'))):
         raise ValueError('Unknown measurement version.')
     reviews = [e['pharmacist_review']['decision'] for e in run.get('events', [])
                if e['event'] == 'prescription_reviewed']

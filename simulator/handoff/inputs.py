@@ -200,11 +200,13 @@ def configure(args):
         name = row['path']
         if not name.startswith('cases/') or receipt['files'].get(name) != row['file_sha256']:
             raise ValueError('A case is not covered by the input bundle.')
-    from sandbox.experiments.linked.scenario_design import design_for
+    from sandbox.experiments.linked.scenario_design import EMERGENCY_DESIGNS, EMERGENCY_V2, design_for
     if scenario_design is None and manifest['cases']:
         scenario_design = design_for(manifest['cases'][0])
-    if any(design_for(row) != scenario_design for row in manifest['cases']):
+    if any(design_for(row, scenario_design) != scenario_design for row in manifest['cases']):
         raise ValueError('The selected design must match the setting of all bundled cases.')
+    if scenario_design == EMERGENCY_V2 and not getattr(args, 'medication_names_only', False):
+        raise ValueError('emergency-v2 signs exact medication names; add --medication-names-only.')
     portable = manifest['cases']
     manifest['cases'] = [{**row, 'path': str((bundle / row['path']).resolve())} for row in portable]
     select_cases(manifest)
@@ -251,7 +253,7 @@ def configure(args):
     if args.quick:
         fields['quick'] = True
     if getattr(args, 'medication_names_only', False):
-        if args.mode != 'comparison' or scenario_design != 'emergency-v1':
+        if args.mode != 'comparison' or scenario_design not in EMERGENCY_DESIGNS:
             raise ValueError('--medication-names-only requires an ED comparison bundle.')
         fields['medication_names_only'] = True
     if getattr(args, 'verify_document_facts', False):
@@ -273,13 +275,13 @@ def configure(args):
     if args.mode in CROSSED_MODES:
         template = bundle / 'workflow_template.json'
         window = read(template if template.name in receipt['files'] else ROOT / 'config/workflow.template.json')
-        if scenario_design == 'emergency-v1' and template.name not in receipt['files']:
+        if scenario_design in EMERGENCY_DESIGNS and template.name not in receipt['files']:
             from sandbox.experiments.linked.emergency import WINDOW_END, WINDOW_CONSTRAINTS
             window.update(scenario_design=scenario_design, end_boundary=WINDOW_END, constraints=list(WINDOW_CONSTRAINTS))
             window['resources'].pop('cash_settlement', None)
         if window.get('scenario_design', scenario_design) != scenario_design:
             raise ValueError('Observation window and case setting differ.')
-        if scenario_design == 'emergency-v1':
+        if scenario_design in EMERGENCY_DESIGNS:
             window['scenario_design'] = scenario_design
             window.setdefault('ed_prescribing_task', 'select_and_sign_regimen')
             window['resources']['model_endpoint'] = provider['endpoint'].rstrip('/')
@@ -328,7 +330,9 @@ def main():
     setup.add_argument('--bundle', required=True, type=Path)
     setup.add_argument('--batch', required=True)
     setup.add_argument('--mode', choices=('linked', 'comparison', 'factorial', 'heldout', 'repeat'), default='linked')
-    setup.add_argument('--scenario-design', choices=('outpatient-v2', 'emergency-v1'), help='Defaults to the setting of the frozen cases.')
+    setup.add_argument('--scenario-design', choices=('outpatient-v2', 'emergency-v1', 'emergency-v2'),
+                       help='Defaults to the setting of the frozen cases: outpatient-v2, or emergency-v1 for ED cases. '
+                            'emergency-v2 requires --medication-names-only.')
     setup.add_argument('--assignment-plan', type=Path,
                        help='Repeat the exact case/configuration pairs of a prior audited assignment plan.')
     setup.add_argument('--quick', action='store_true', help='Run three predefined whole-visit configurations.')

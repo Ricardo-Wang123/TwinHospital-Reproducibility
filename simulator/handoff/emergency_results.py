@@ -11,7 +11,7 @@ from statistics import median, quantiles
 from sandbox.experiments.linked.contracts import digest, linked_config_id, runtime_case
 from sandbox.experiments.linked.ed_order_actions import INDICATION_POLICY, indication_scope
 from sandbox.experiments.linked.ed_treatment_review import PROTOCOL as PRIMARY_DECISION_PROTOCOL
-from sandbox.experiments.linked.emergency import DESIGN, observed_clinical_stages, verified_closure
+from sandbox.experiments.linked.emergency import DESIGN, DESIGNS, observed_clinical_stages, verified_closure
 from sandbox.experiments.linked import assignment_repeat, scenario_design
 from sandbox.experiments.linked.linked_acceptance import BASELINE_LABEL, attempt_label
 from sandbox.experiments.linked.workflow_events import trace_counts
@@ -326,6 +326,10 @@ def compare(evidence, reference, formulary, *, run=None):
 def recorded_runs(batch, case_rows, *, include_prior=True):
     paths = {r['case_id']: Path(r['path']) for r in case_rows}
     summary = json.loads(read(batch / 'batch_summary.json'))
+    # Specifications written before emergency-v2 existed name no design.
+    design = json.loads(read(batch / 'specification.json')).get('scenario_design', DESIGN)
+    if design not in DESIGNS:
+        raise ValueError('Expected a frozen ED specification')
     seen = set()
     for result in summary['cases']:
         cid = result['case_id']
@@ -346,7 +350,7 @@ def recorded_runs(batch, case_rows, *, include_prior=True):
             seen.add((cid, label))
             run = json.loads(read(path))
             case = json.loads(read(paths[cid]))
-            if (run['case_id'] != cid or run.get('scenario_design') != DESIGN
+            if (run['case_id'] != cid or run.get('scenario_design') != design
                     or run['input_hash'] != digest(runtime_case(case))
                     or run['run_id'] != batch.name + ':' + cid + ':' + label or run['status'] != record['status']):
                 raise ValueError('Result and frozen case/assignment differ')

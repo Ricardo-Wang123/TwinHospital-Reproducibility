@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 from sandbox.experiments.linked.native_his import isolated_port
+from sandbox.experiments.linked.scenario_design import DESIGNS, EMERGENCY_DESIGNS as ED_DESIGNS
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKOUT = ROOT.parent
@@ -45,9 +46,9 @@ class RunConfig:
         self.scenario_design = self.fields.get('scenario_design')
         if self.fields.get('frozen_runtime'):
             raise ValueError('Frozen-runtime configurations are no longer supported.')
-        if self.scenario_design not in {'outpatient-v2', 'emergency-v1'}:
+        if self.scenario_design not in DESIGNS:
             raise ValueError('Unsupported scenario design.')
-        if self.scenario_design == 'emergency-v1' and self.mode == 'recover':
+        if self.scenario_design in ED_DESIGNS and self.mode == 'recover':
             raise ValueError('A paid outpatient recovery plan cannot resume an ED encounter.')
         if not re.fullmatch('[A-Za-z0-9_-]{1,90}', self.name):
             raise ValueError('Invalid batch name.')
@@ -322,7 +323,7 @@ def status(config):
         return
     report = read(path)
     rows = [r for case in report['cases'] for r in case.get('attempts', {}).values()]
-    endpoint = 'signed_ed_record_orders_and_disposition' if config.scenario_design == 'emergency-v1' else 'verified_payment'
+    endpoint = 'signed_ed_record_orders_and_disposition' if config.scenario_design in ED_DESIGNS else 'verified_payment'
     if config.fields.get('medication_names_only'):
         from sandbox.experiments.linked.medication_names import ENDPOINT
 
@@ -361,7 +362,7 @@ def main():
         return provision_his(cfg)
     if args.action == 'set-key':
         return save_key(cfg.path('key_file'))
-    if cfg.scenario_design == 'emergency-v1' and args.action in {'audit', 'report'}:
+    if cfg.scenario_design in ED_DESIGNS and args.action in {'audit', 'report'}:
         from .emergency_results import write_report
         if args.action == 'audit' and args.observe_native:
             from .emergency_results import verify_live

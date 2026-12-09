@@ -181,9 +181,9 @@ def execute_case_reference(reference, **kwargs):
     return execute_case(case, medication_directory=directory, **kwargs)
 
 
-def _expected_run(case, run_id, linked_conditions):
+def _expected_run(case, run_id, linked_conditions, design=None):
     return {
-        'schema_version': 'twinhospital.linked.run/1', 'scenario_design': scenarios.design_for(case),
+        'schema_version': 'twinhospital.linked.run/1', 'scenario_design': scenarios.design_for(case, design),
         'case_id': case['case_id'], 'run_id': run_id, 'config_id': linked_config_id(linked_conditions),
         'input_hash': digest(runtime_case(case)), 'evaluation_unit': 'complete_encounter',
         'conditions': {task: condition.to_dict() for task, condition in linked_conditions.items()},
@@ -261,7 +261,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
             _atomic(index_path, index)
     def execute(label, linked_conditions):
         run_id = args.batch + ':' + case['case_id'] + ':' + label
-        expected = _expected_run(case, run_id, linked_conditions)
+        expected = _expected_run(case, run_id, linked_conditions, getattr(args, 'scenario_design', None))
         if getattr(args, 'medication_names_only', False):
             expected['medication_names_only'] = True
         if getattr(args, 'verify_document_facts', False):
@@ -333,6 +333,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
                     require_final_signed_medication=getattr(args, 'require_final_signed_medication', False),
                     medication_names_only=getattr(args, 'medication_names_only', False),
                     verify_document_facts=getattr(args, 'verify_document_facts', False),
+                    scenario_design=getattr(args, 'scenario_design', None),
                     medication_directory=medication_directory,
                     historical_examples=getattr(args, 'historical_examples', None),
                     shared_intake_directory=(batch_root / 'intake_reports' if getattr(args, 'paired_intake_report', None)
@@ -376,7 +377,7 @@ def _acceptance_progression_checks(ref, record, profile, specification, *, run=N
     path = Path(record['result_path'])
     if run is None:
         run = _read(path)
-    if run['scenario_design'] == scenarios.EMERGENCY:
+    if scenarios.is_emergency(run['scenario_design']):
         from .emergency import verified_closure
         return {**execution_checks(run, profile, specification['models']),
                 'scoped_native_readbacks_verified': verified_closure(run) == run['artifacts'].get('ed_closure')}
@@ -852,12 +853,14 @@ def main():
     parser.add_argument('--observation-deploy', type=Path,
         help='Existing isolated deployment directory; never copy credentials into frozen code')
     args = parser.parse_args()
-    if args.verify_document_facts and not (args.scenario_design == scenarios.EMERGENCY
+    if args.verify_document_facts and not (scenarios.is_emergency(args.scenario_design)
                                            and args.medication_names_only):
         parser.error('--verify-document-facts requires --medication-names-only in the ED documentation workflow.')
-    if args.medication_names_only and not (args.scenario_design == scenarios.EMERGENCY
+    if args.medication_names_only and not (scenarios.is_emergency(args.scenario_design)
             and args.close_prescription_loop and args.reader_comparison):
         parser.error('--medication-names-only requires a closed-loop ED comparison.')
+    if args.scenario_design == scenarios.EMERGENCY_V2 and not args.medication_names_only:
+        parser.error('emergency-v2 signs exact medication names; add --medication-names-only.')
     args.workflow_policy_data = validate_window(_read(args.workflow_policy), workers=args.workers,
         scenario_design=args.scenario_design) if args.workflow_policy else None
     if ((args.acceptance_patients_per_disease != PATIENTS_PER_GROUP or args.acceptance_factorial)
@@ -900,9 +903,9 @@ def main():
     args.observation_metadata = deployment_metadata(args.observation_deploy,args.workflow_policy_data) if args.capture_native else None
     manifest_bytes = args.manifest.read_bytes()
     cases = select_cases(json.loads(manifest_bytes), args.limit)
-    if any(scenarios.design_for(c) != args.scenario_design for c in cases):
+    if any(scenarios.design_for(c, args.scenario_design) != args.scenario_design for c in cases):
         parser.error('Case setting and selected workflow endpoint differ.')
-    if args.scenario_design == scenarios.EMERGENCY and args.acceptance_recovery_plan:
+    if scenarios.is_emergency(args.scenario_design) and args.acceptance_recovery_plan:
         parser.error('Payment-based recovery is restricted to the outpatient design.')
     if args.independent_crossed:
         exclusion = args.exclude_development_manifest.read_bytes()
@@ -919,7 +922,7 @@ def main():
         if file_sha256(args.historical_examples) != args.history_library_sha256:
             raise ValueError('The historical example index differs from the frozen input bundle.')
         args.historical_examples = HistoricalExamples(args.historical_examples)
-    elif args.scenario_design == scenarios.EMERGENCY:
+    elif scenarios.is_emergency(args.scenario_design):
         from .ed_treatment_review import SINGLE_PRESCRIPTION
 
         if any(load_case(ref['path'])['his_initial'].get('time_basis', {}).get('ed_prescribing_schedule')
@@ -1023,7 +1026,7 @@ def main():
         'clinical_evaluation': 'programmatic_checks_with_declared_coverage',
         'evaluation_scope': {
             'prescription_review': 'common_pharmacist_review',
-            'complete_encounter': ('signed_ED_note_signed_drugs_documented_disposition' if args.scenario_design == scenarios.EMERGENCY
+            'complete_encounter': ('signed_ED_note_signed_drugs_documented_disposition' if scenarios.is_emergency(args.scenario_design)
                                    else 'all_required_tasks_signed_order_attested_note_verified_medication_payment'),
             'unrestricted_clinical_appropriateness': 'not_assessed',
             'literature_comparison': 'after_observed_results_not_case_labels',
@@ -1040,7 +1043,7 @@ def main():
     elif args.his_interface == 'wst-846':
         from .wst_workflow import interface_contract
         specification['his_interface'] = interface_contract()
-    if args.scenario_design == scenarios.EMERGENCY:
+    if scenarios.is_emergency(args.scenario_design):
         from . import emergency
         endpoint = emergency.ENDPOINT
         if args.medication_names_only:
@@ -1060,7 +1063,7 @@ def main():
                 followup_budgets=emergency.WORK_POLICY['clinical_work'])
     if acceptance is not None:
         specification['linked_acceptance'] = acceptance
-        if args.scenario_design == scenarios.EMERGENCY and acceptance.get('factorial'):
+        if scenarios.is_emergency(args.scenario_design) and acceptance.get('factorial'):
             from .intake import SHARED_REPORT_POLICY
             specification['paired_intake_report'] = args.paired_intake_report = SHARED_REPORT_POLICY
         specification['role_effort_analysis'] = scenarios.effort_plan()

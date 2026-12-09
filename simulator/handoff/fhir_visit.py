@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 from sandbox.experiments.linked.contracts import digest
+from sandbox.experiments.linked.emergency import DESIGNS as ED_DESIGNS
 from sandbox.experiments.linked.order_encoding import OrderEncodingError, VALID_SIGNED_REQUEST_STATES, encode_items
 
 from .mimic_fhir import write_private
@@ -106,7 +107,7 @@ def signed_document(run, receipts, formulary, *, catalog_mapping=None):
     visit = {"resourceType":"Encounter", "id":uid("visit"), "status":"in-progress",
              "class":{"system":"http://terminology.hl7.org/CodeSystem/v3-ActCode","code":"AMB"},
              "subject":ref(patient)}
-    is_ed = run.get('scenario_design') == 'emergency-v1'
+    is_ed = run.get('scenario_design') in ED_DESIGNS
     if is_ed:
         from sandbox.experiments.linked.emergency import verified_closure
         evidence = verified_closure(run)

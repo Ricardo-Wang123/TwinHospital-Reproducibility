@@ -314,8 +314,10 @@ class LinkedEncounterRunner:
                  workflow_policy=None, continuation=None, medication_directory=None,
                  require_first_signed_medication=False, shared_intake_directory=None, historical_examples=None,
                  require_final_signed_medication=False, medication_names_only=False,
-                 verify_document_facts=False):
+                 verify_document_facts=False, scenario_design=None):
         self.factory, self.backend = actor_factory, backend
+        # None keeps the design implied by the case: emergency-v1 for ED cases.
+        self.scenario_design = scenario_design
         self.medication_directory = medication_directory
         self.output_dir = Path(output_dir) if output_dir else None
         if limits and set(limits) - set(DEFAULT_LIMITS):
@@ -350,7 +352,7 @@ class LinkedEncounterRunner:
         scenario_design.validate_conditions(conditions)
         execution = _Execution(self, case, run_id, linked_config_id(conditions))
         execution.scenario_conditions = conditions
-        execution.result['scenario_design'] = emergency.DESIGN if execution.emergency else scenario_design.VERSION
+        execution.result['scenario_design'] = execution.design
         execution.result['note_review_policy'] = {
             'version': NOTE_FINALIZATION_POLICY['version'],
             'context_policy': deepcopy(NOTE_FINALIZATION_POLICY),
@@ -400,6 +402,10 @@ class _Execution:
                 self.medication_directory is None or self.medication_directory.descriptor != self.case['formulary_directory']):
             raise ValueError('This encounter requires its frozen medication directory')
         self.emergency = self.case.get("encounter_setting") == "emergency"
+        self.design = scenario_design.design_for(self.case, getattr(runner, 'scenario_design', None))
+        requested = getattr(runner, 'scenario_design', None)
+        if requested is not None and requested != self.design:
+            raise ValueError('The case setting does not support the requested scenario design')
         if self.emergency and self.case['data_kind'] == 'mimic_derived':
             if self.medication_directory is None or self.case.get('formulary'):
                 raise ValueError('MIMIC ED cases use the shared source medication directory for prescribing.')
