@@ -21,7 +21,7 @@ from test_medication_names import DIAGNOSIS, MODELS, RecordedHIS, RecordedRole, 
 
 SECOND = {'code': 'R68.89', 'system': DIAGNOSIS['system'], 'display': 'Fixture second condition'}
 STORY_REF, PRIOR_REF, FINDING_REF, CLOSING_REF, CLOSING_WORKUP_REF = ('src_' + c * 24 for c in 'abcde')
-EARLY_REPORT, LATE_REPORT, CLOSING_REPORT = ('obs_' + c * 24 for c in '123')
+EARLY_REPORT, LATE_REPORT, CLOSING_REPORT, VITAL = ('obs_' + c * 24 for c in '1234')
 UNKNOWN_TIME = {'basis': 'History predating arrival; exact time is not recorded.', 'event_time_known': False}
 
 
@@ -52,8 +52,15 @@ def soap_case(directory):
                                            {'replay_release_at_seconds': 7200})]
     chart['ed_diagnostic_reports'] = [report_row(EARLY_REPORT, 'Fixture lactate', '1.0', 'presentation',
                                                  {'recorded_offset_hours': 0.1})]
+    # A report carries its recorded time; the chart hides a replay release time, so readback could not match it.
     chart['ed_reassessment_reports'] = [report_row(LATE_REPORT, 'Fixture repeat lactate', '0.8', 'reassessment',
-                                                   {'replay_release_at_seconds': 1})]
+                                                   {'recorded_offset_hours': 1.0})]
+    chart['time_basis']['ed_order_checkpoints'] = [{'decision_seconds': 7200, 'release_before_seconds': 7200}]
+    chart['current_observations'] = [{
+        'record_id': VITAL, 'name': 'Fixture heart rate', 'value_raw': '104', 'unit_raw': 'beats/min',
+        'flag_raw': 'abnormal', 'status': 'final', 'available_at': 'physician_consultation',
+        'source_kind': 'Fixture triage', 'time': {'event_offset_hours': 0.1, 'recorded_offset_hours': 0.1,
+                                                  'basis': 'Fixture triage time'}}]
     chart['ed_closing_reports'] = [report_row(CLOSING_REPORT, 'Fixture closing lactate', '0.7', 'closing',
                                               {'recorded_offset_hours': 2.0}, CLOSING_REF)]
     return case
@@ -146,8 +153,8 @@ class SoapHIS(RecordedHIS):
         return super().execute(operation, payload, context)
 
 
-def soap_runner(tmp_path, *, setting=None, verify=False, revise_note=False, directory=None):
-    return LinkedEncounterRunner(SoapActors(revise_note), SoapHIS(), medication_directory=directory,
+def soap_runner(tmp_path, *, setting=None, verify=False, revise_note=False, directory=None, actors=None):
+    return LinkedEncounterRunner(actors or SoapActors(revise_note), SoapHIS(), medication_directory=directory,
                                  close_prescription_loop=True, medication_names_only=True,
                                  verify_document_facts=verify, scenario_design=EMERGENCY_V2,
                                  prescribing_diagnosis=setting, shared_intake_directory=tmp_path / 'intake',
@@ -287,10 +294,14 @@ def test_the_prescribing_setting_exists_only_in_emergency_v2(tmp_path):
         runner.run_case(soap_case(directory), run_id='v1-setting', **next(iter(profiles.values())))
 
 
-@pytest.mark.parametrize('verify', [False, True])
-def test_all_27_workflows_record_the_note_before_the_medicines(tmp_path, verify):
+@pytest.mark.parametrize('verify,review', [(False, False), (True, False), (True, True)])
+def test_all_27_workflows_record_the_note_before_the_medicines(tmp_path, verify, review):
     directory = FormularyDirectory(catalogue())
     case = soap_case(directory)
+    if review:
+        # The protocol of the ED-100 cohort: independent order actions and post-signature review.
+        case['his_initial']['time_basis'].update(ed_order_action_protocol='primary_treatment_decisions_v1',
+                                                 ed_pharmacy_review='post_signature_review_v1')
     profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
     assert len(profiles) == 27
     for label, conditions in profiles.items():
@@ -448,6 +459,8 @@ BREAKS = {
         clinical_guidance={'options': []}),
     'patient_story_withheld': lambda run: _first(run, 'sign_medication_names')['observation'].update(
         chart_page={'records': [{'record_ref': _withheld(run, 'patient_story')[0]}]}),
+    'objective_record_shown': lambda run: _first(run, 'record_diagnosis')['observation']['ed_results'].pop(
+        'reassessment'),
 }
 
 
@@ -723,6 +736,19 @@ STRICTER = {
         calls=[c for c in run['calls'] if c['sequence'] != _first(run, 'interview')['sequence']])),
     'observation_changed_after_the_call': ('information_parity', lambda run: _first(run, 'document')[
         'observation'].update(recorded_problems=[])),
+    # The released results reach every later physician, scribe and AI-tool input, and no patient input.
+    'reassessment_results_before_their_release': ('objective_record_shown', lambda run: _first(
+        run, 'interview')['observation']['ed_results'].update(
+        reassessment=deepcopy(run['artifacts']['ed_results']['reassessment']))),
+    'patient_given_results': ('objective_record_shown', lambda run: next(
+        c for c in run['calls'] if c['role'] == 'patient')['observation'].update(ed_results={})),
+    'writer_without_results': ('objective_record_shown', lambda run: _first(run, 'document')[
+        'observation'].pop('ed_results')),
+    'tool_without_vital_signs': ('objective_record_shown', lambda run: next(
+        c for c in run['calls'] if c['role'] == 'rx_ai')['observation']['clinical_context'].pop(
+        'current_encounter_measurements')),
+    'released_rows_changed': ('objective_record_shown', lambda run: run['artifacts']['ed_results'][
+        'presentation'].update(tables=[])),
 }
 
 
@@ -884,3 +910,96 @@ def test_name_only_runs_refuse_the_ws_t_order_interfaces(monkeypatch, capsys):
         with pytest.raises(SystemExit):
             run_batch.main()
         assert 'native or fhir-r4' in capsys.readouterr().err
+
+
+# The fict_q1 fixes ------------------------------------------------------------------------------------
+
+def test_the_v2_interview_ask_names_its_recipient():
+    from sandbox.experiments.linked.response_contracts import contract_for
+
+    assert "{action:'ask',recipient:'patient',question:string" in contract_for('doctor', 'interview')[
+        'required_response']
+
+
+def test_every_clinical_input_shows_the_released_results_and_the_vital_signs(completed_run):
+    run, _ = completed_run
+    interview = _first(run, 'interview')['observation']
+    diagnosis = [c for c in run['calls'] if c['observation']['action'] == 'record_diagnosis'][-1]['observation']
+    assert [row['record']['name'] for row in interview['current_encounter_measurements']['records']] == [
+        'Fixture heart rate']
+    assert set(interview['ed_results']) == {'presentation'}
+    assert set(diagnosis['ed_results']) == {'presentation', 'reassessment'}
+    shown = {stage: [record.get('name') or record.get('display') for _, record in soap_visit.result_records(block)]
+             for stage, block in diagnosis['ed_results'].items()}
+    assert 'Fixture lactate' in shown['presentation']
+    assert {'Fixture repeat lactate', 'ECG: fixture rhythm'} <= set(shown['reassessment'])
+    # The chart copy of the patient's story, the closing results and source references stay out.
+    text = json.dumps(diagnosis['ed_results'])
+    assert 'Fixture complaint' not in text and 'closing' not in text and 'src_' not in text
+    sources = _first(run, 'sign_medication_names')['observation']['medication_rationale_sources'].values()
+    assert {'ED result (ed_diagnostic_reports)', 'ED result (ed_reassessment_reports)'} <= {
+        source['source'] for source in sources}
+
+
+def test_the_note_facts_index_the_released_results(tmp_path):
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    label, conditions = diagonal(profiles, 1)
+    run = soap_runner(tmp_path, verify=True, directory=directory).run_case(
+        soap_case(directory), run_id='v2:facts', **conditions)
+    assert run['status'] == 'completed', run.get('failure_reason')
+    facts = {fact['text'] for fact in _first(run, 'document')['observation']['documentation_facts']
+             if fact['section'] == 'Objective'}
+    assert {'Fixture heart rate: 104 beats/min (recorded 0.1 h from episode start)',
+            'Fixture lactate: 1.0 mmol/L (recorded 0.1 h from episode start)',
+            'Fixture repeat lactate: 0.8 mmol/L (recorded 1.0 h from episode start)',
+            'ECG: fixture rhythm'} <= facts
+
+
+class LookupRole(SoapRole):
+    """Signs a drug name that the catalogue does not list, then signs from the returned entries."""
+
+    def respond(self, observation):
+        if (observation['action'] == 'sign_medication_names' and 'catalogue_lookup' not in observation
+                and not observation.get('pharmacist_return')):
+            return {'action': 'sign_medication_names', 'reason': 'Fixture decision',
+                    'medications': [{'name': 'ExampleMed oral tablet',
+                                     'problem_id': observation['allowed_problem_ids'][0],
+                                     'reason': 'Treat the recorded problem',
+                                     'evidence_id': next(iter(observation['medication_rationale_sources']))}],
+                    'disposition': {'code': 'admit', 'reason': 'Fixture admission for observation'}}
+        return super().respond(observation)
+
+
+class LookupActors(SoapActors):
+    def session(self, scope, role, family):
+        return LookupRole(role, family, self.revise_note)
+
+
+def test_an_unlisted_name_is_looked_up_before_the_physician_signs(tmp_path):
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    label, conditions = diagonal(profiles, 0)
+    run = soap_runner(tmp_path, directory=directory, actors=LookupActors()).run_case(
+        soap_case(directory), run_id='v2:lookup', **conditions)
+    assert run['status'] == 'completed', run.get('failure_reason')
+    assert all(execution_checks(run, profile_for(label, conditions, run), MODELS).values())
+    (lookup,) = [e for e in run['events'] if e.get('event') == 'medication_names_looked_up']
+    assert lookup['names'] == ['ExampleMed oral tablet'] and 'ExampleMed' in lookup['returned'][0]
+    signing = [c for c in run['calls'] if c['observation']['action'] == 'sign_medication_names']
+    assert signing[1]['observation']['catalogue_lookup']['looked_up_names'] == ['ExampleMed oral tablet']
+    assert run['artifacts']['medication_name_versions'][0]['medication_names'] == ['ExampleMed']
+
+
+def test_a_name_is_looked_up_once_before_it_counts_as_an_error():
+    from sandbox.experiments.linked.medication_names import UNAVAILABLE_NAME_ERROR
+
+    sign = {'action': 'sign_medication_names', 'allowed_problem_ids': ['p1'], 'available_medication_names': [],
+            'medication_rationale_sources': {'E1': {}}, 'formulary_search': {'orderable_names': 2}}
+    row = {'name': 'Unlisted drug', 'problem_id': 'p1', 'reason': 'Fixture reason', 'evidence_id': 'E1'}
+    signed = {'action': 'sign_medication_names', 'reason': 'Fixture plan', 'medications': [row],
+              'disposition': {'code': 'admit', 'reason': 'Fixture admission'}}
+    assert response_errors(sign, signed) == []
+    looked_up = {**sign, 'catalogue_lookup': {'looked_up_names': ['Unlisted drug']}}
+    assert response_errors(looked_up, signed)[0].startswith(UNAVAILABLE_NAME_ERROR)
+    assert 'search_formulary' in response_errors(sign, {**signed, 'medications': []})[0]

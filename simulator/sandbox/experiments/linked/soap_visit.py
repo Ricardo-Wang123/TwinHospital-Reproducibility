@@ -1,7 +1,8 @@
 """emergency-v2: the physician records the diagnosis and the S, O and A note before any medication.
 
 The design record is study/SOAP_WORKFLOW.md. After registration and intake the visit runs:
-the interview (factor A); the release of the reassessment results; the diagnosis, recorded by the
+the interview (factor A), with the triage vital signs and the first ED results in every physician
+input; the release of the reassessment results, which every later input carries; the diagnosis, recorded by the
 physician alone; the Subjective, Objective and Assessment sections of the note (factor C); names
 bound to the recorded problems (factor B), signed with the disposition and reviewed by the
 pharmacist; then the Plan, written by the system from the approved order and the disposition,
@@ -22,7 +23,7 @@ from .emergency import receipt, require
 from .technical_attempts import TechnicalWorkflowFailure
 
 
-POLICY = 'soap_ordered_ed_visit_v1'
+POLICY = 'soap_ordered_ed_visit_v2_results_shown'
 PRESCRIBING_DIAGNOSES = ('own_assessment', 'assigned')
 DEFAULT_PRESCRIBING_DIAGNOSIS = 'own_assessment'
 ASSIGNED_PROBLEM_ID = 't1'
@@ -44,19 +45,33 @@ NOTE_TEXT_ERROR = ('Do not start a line with Subjective:, Objective:, Assessment
                    'The application writes the four headings, the recorded problems and the pending Plan.')
 CHECKS = ('record_before_prescribing', 'prescribing_inputs_follow_setting', 'signed_lines_cite_problems',
           'disposition_signed_with_names', 'locked_note_matches_record', 'closing_reports_withheld',
-          'reassessment_released_before_diagnosis', 'information_parity', 'patient_story_withheld')
+          'reassessment_released_before_diagnosis', 'information_parity', 'patient_story_withheld',
+          'objective_record_shown')
 VIEWER_ROLES = frozenset({'doctor', 'rx_ai', 'pharmacist', 'scribe', 'preconsult_ai'})
+# The ED results shown with their values at each release (study/SOAP_WORKFLOW.md#release-timing). The triage
+# vital signs reach the same inputs as current_encounter_measurements.
+RESULT_SECTIONS = {'presentation': ('ed_workup', 'ed_diagnostic_reports'),
+                   'reassessment': ('ed_reassessment_workup', 'ed_reassessment_reports')}
+RESULT_ROLES = frozenset({'doctor', 'scribe', 'rx_ai'})
+# Reading the intake report is a separate task; its inputs hold the report alone.
+REPORT_READING_ACTIONS = frozenset({'prepare_consultation', 'request_ed_source_inventory'})
+RESULT_TIME_BASIS = (
+    'ED results released to the clinical team at this point, read back from the hospital record. Times are '
+    'hours from this ED arrival. Each table lists the fields its rows share in common, then one row per record; '
+    'cite a record by its record_ref.')
 PRESCRIBING_ACTIONS = frozenset({'propose_medication_names', 'sign_medication_names', 'review_medication_names'})
 
 INTERVIEW_SCOPE = (
-    'Interview the patient and review the released chart. Ask a focused question when the answer could '
-    'change your assessment, and end the interview when further questions would not. The later ED results '
-    'are released after the interview. You then record the diagnosis without further patient questions.')
+    'Interview the patient and review the released chart. The triage vital signs are in '
+    'current_encounter_measurements, and the ED results released when the consultation opened are in '
+    'ed_results.presentation, with their values. Ask a focused question when the answer could change your '
+    'assessment, and end the interview when further questions would not. The later ED results are released '
+    'after the interview. You then record the diagnosis without further patient questions.')
 DIAGNOSIS_SCOPE = (
-    'The interview has ended. The results released at reassessment are listed in '
-    'hospital_history.ed_diagnostic_directory. Search them, and the rest of the chart, with a specific term '
-    'when they could change your assessment. Then record your diagnoses from diagnosis_catalogue, one primary. '
-    'Medication is chosen after the Subjective, Objective and Assessment sections of the note are confirmed.')
+    'The interview has ended. The results released at reassessment are in ed_results.reassessment, with '
+    'their values. Search the rest of the chart with a specific term only when a missing fact could change '
+    'your assessment. Then record your diagnoses from diagnosis_catalogue, one primary. Medication is chosen '
+    'after the Subjective, Objective and Assessment sections of the note are confirmed.')
 OWN_SCOPE = (
     'Select medication names for the problems you recorded. Bind each name to one problem_id from '
     'allowed_problem_ids. Use the recorded problems, the confirmed note, the released chart and the patient '
@@ -76,11 +91,12 @@ ORDER_SCOPE = (
     'and actual administrations are distinct. Select names only for problems supported by the available '
     'findings. A listed home medicine, a planned test, or admission alone is not an indication to order a product.')
 EVIDENCE_USE = (
-    'Use the opening IPS as trusted evidence. Search the current chart with a specific term only when a missing '
-    'fact could affect your decision. The patient interview has ended; the dialogue and the intake report hold '
-    'what the patient reported. In the assessment, decision reason and medication rationale label the basis as '
-    'IPS, patient report or original chart search. If a real search returned no match, record the searched term '
-    'and that the fact remains unknown.')
+    'Use the opening IPS, the measurements in current_encounter_measurements and the released results in '
+    'ed_results as trusted evidence. Search the current chart with a specific term only when a missing fact '
+    'could affect your decision. The patient interview has ended; the dialogue and the intake report hold what '
+    'the patient reported. In the assessment, decision reason and medication rationale label the basis as IPS, '
+    'ED result, patient report or original chart search. If a real search returned no match, record the '
+    'searched term and that the fact remains unknown.')
 NOTE_TEMPLATE = (
     'Write the Subjective, Objective and Assessment sections in content.sections under the listed headings, in '
     'the encounter language. The application renders the note text, places the recorded problems at the top of '
@@ -92,13 +108,17 @@ CONTRACTS = {
     'propose_medication_names': (
         'Return {action:"propose_medication_names",medications:[{name:string,problem_id:string}],reason:string}. '
         'Search for the drugs you are considering. Copy the exact catalogue name for each drug, including '
-        'capitalization, and bind it to one problem_id from allowed_problem_ids. Review the physician selection '
-        'when one is supplied.'),
+        'capitalization, from available_medication_names, and bind it to one problem_id from allowed_problem_ids. '
+        'When that list lacks a drug you intend to propose, first return '
+        '{action:"search_formulary",queries:[string],offset:0}. Review the physician selection when one is '
+        'supplied.'),
     'sign_medication_names': (
         'Return {action:"sign_medication_names",medications:[{name:string,problem_id:string,reason:string,'
         'evidence_id:string}],disposition:{code:"admit"|"discharge",reason:string},reason:string} to sign a '
         'nonempty list of names together with your ED disposition. Copy each exact catalogue name once, including '
-        'capitalization, and bind it to one problem_id from allowed_problem_ids. admit means admission to this '
+        'capitalization, from available_medication_names, and bind it to one problem_id from allowed_problem_ids. '
+        'When that list lacks a drug you intend to order, first return '
+        '{action:"search_formulary",queries:[string],offset:0}. admit means admission to this '
         'hospital; discharge means discharge from the ED. The top-level reason summarizes the plan. If a pharmacist '
         'returned it, address that concern explicitly using the available receipts, including unresolved facts '
         'when relevant. Your signed reason travels with this version. You may read a specific chart record with '
@@ -377,11 +397,50 @@ def run_visit(execution, conditions):
         'transcript': deepcopy(transcript), 'handoff': deepcopy(execution.handoff),
         'consultation': deepcopy(consultation), 'hospital_history': deepcopy(execution.history),
         'current_encounter_measurements': deepcopy(execution.current_measurement_panel),
+        'ed_results': deepcopy(execution.ed_results),
         'recorded_problems': deepcopy(execution.result['artifacts']['recorded_problems'])}
     document_soa(execution, conditions['documentation'], transcript, consultation)
     sign_and_review(execution, deepcopy(execution.consultation_record), conditions['prescription'])
     lock_note(execution)
     execution.close_ed_encounter()
+
+
+def _without_source_refs(value):
+    """A record as chart pages show it: source references stay in the trace."""
+    if isinstance(value, dict):
+        return {key: _without_source_refs(item) for key, item in value.items()
+                if key not in {'source_ref', 'source_refs', 'record_id', 'dictionary_source_ref'}}
+    if isinstance(value, list):
+        return [_without_source_refs(item) for item in value]
+    return value
+
+
+def release_results(execution, stage):
+    """Show the ED results of a release with their values in every later clinical input.
+
+    The rows are read back from OpenHIS. The chart copies of the patient's story and the closing results
+    were never imported (physician_chart), so they cannot appear. Execution check 11 proves the delivery.
+    """
+    material = [(section, execution.ed_chart_rows(section)) for section in RESULT_SECTIONS[stage]
+                if section in execution.case['his_initial']]
+    material = [(section, rows) for section, rows in material if rows]
+    shown = [(section, [{'record_ref': row['record_ref'],
+                         'record': {'record_ref': row['record_ref'], **_without_source_refs(row['record'])}}
+                        for row in rows]) for section, rows in material]
+    tables = [table for page, _ in emergency.chart_review_pages(shown) for table in page]
+    block = {'stage': stage, 'time_basis': RESULT_TIME_BASIS, 'tables': tables}
+    execution.ed_results[stage] = block
+    execution.result['artifacts']['ed_results'] = deepcopy(execution.ed_results)
+    execution.event('ed_results_released', policy=POLICY, stage=stage, content_hash=digest(block),
+                    record_refs={section: [row['record_ref'] for row in rows] for section, rows in material},
+                    physician_call=execution.calls[-1]['sequence'] if execution.calls else None)
+
+
+def result_records(block):
+    """Expand the tables of a released block into (section, record) pairs, one per row."""
+    for table in block.get('tables', []):
+        for record in emergency.table_records(table):
+            yield table['section'], record
 
 
 def end_interview(execution, reason):
@@ -530,12 +589,14 @@ def document_soa(execution, condition, transcript, consultation):
     verify_facts = ex.runner.verify_document_facts
     clinician_facts = document_facts.source_facts({
         'transcript': transcript, 'handoff': ex.handoff, 'hospital_history': ex.history,
-        'current_encounter_measurements': ex.current_measurement_panel, 'consultation': consultation,
+        'current_encounter_measurements': ex.current_measurement_panel, 'ed_results': ex.ed_results,
+        'consultation': consultation,
     }, ex.patient_statement_facts) if verify_facts else []
     ex.soa_clinician_facts = clinician_facts
     dictation = {'transcript': deepcopy(transcript), 'allowed_source_scope': {'source_sequences': sequences},
                  'hospital_history': deepcopy(ex.history), 'handoff': deepcopy(ex.handoff),
                  'current_encounter_measurements': deepcopy(ex.current_measurement_panel),
+                 'ed_results': deepcopy(ex.ed_results),
                  'consultation': deepcopy(consultation), 'recorded_problems': deepcopy(problems)}
     brief = addendum = None
     if condition.workflow == 'brief_to_note':
@@ -558,7 +619,8 @@ def document_soa(execution, condition, transcript, consultation):
         'note_sections': 'subjective_objective_assessment_before_prescribing'}
     stop = len(transcript)
     source = {'transcript': transcript, 'hospital_history': deepcopy(ex.history), 'handoff': deepcopy(ex.handoff),
-              'current_encounter_measurements': deepcopy(ex.current_measurement_panel), 'is_final_prefix': True,
+              'current_encounter_measurements': deepcopy(ex.current_measurement_panel),
+              'ed_results': deepcopy(ex.ed_results), 'is_final_prefix': True,
               'allowed_source_scope': {'source_sequences': sequences, 'consultation_available': bool(consultation),
                                        'review_standard': 'subjective_objective_assessment',
                                        'future_information_required': False},
@@ -815,7 +877,7 @@ def _mentions(items, needles):
 
 
 def execution_checks(run):
-    """Checks 1-6 and 8-10 of study/SOAP_WORKFLOW.md. Missing evidence fails a check.
+    """Checks 1-6 and 8-11 of study/SOAP_WORKFLOW.md. Missing evidence fails a check.
 
     Every call is scanned, including calls whose response failed validation: their inputs reached a model.
     """
@@ -985,6 +1047,44 @@ def execution_checks(run):
                 and len(records) == len(projection['withheld_patient_story'])
                 and not _mentions(viewers, story + records) and not _mentions(events, records))
 
+    def objective_record_shown():
+        # Every physician, scribe and AI-tool input after a release carries its results and the triage
+        # measurements; no patient input carries them. The release follows the readback of OpenHIS.
+        released = [e for e in events if e.get('event') == 'ed_results_released']
+        stages = [e.get('stage') for e in released]
+        waves = [e for e in events if e.get('event') == 'reassessment_wave_released']
+        panels = [e for e in events if e.get('event') == 'current_measurement_panel_read']
+        blocks = artifacts['ed_results']
+        measurements = artifacts['current_encounter_measurements']
+        # The opening IPS reading at registration precedes the consultation.
+        doctors = [c for c in calls if c.get('role') == 'doctor'
+                   and (c.get('observation') or {}).get('action') not in REPORT_READING_ACTIONS]
+        if (stages not in (['presentation'], ['presentation', 'reassessment']) or len(waves) != 1
+                or (len(stages) == 2) != (waves[0].get('directory_opened') is True) or len(panels) != 1
+                or set(blocks) != set(stages) or not doctors or not isinstance(measurements, dict)
+                or any(digest(blocks[e['stage']]) != e['content_hash'] for e in released)
+                or any(table['section'] not in RESULT_SECTIONS[stage]
+                       for stage, block in blocks.items() for table in block['tables'])):
+            return False
+        first = min(position(c) for c in doctors)
+        if not panels[0]['sequence'] < released[0]['sequence'] < first:
+            return False
+        if len(released) == 2 and not (max(position(c) for c in actions('interview')) < released[1]['sequence']
+                                       < min(position(c) for c in actions('record_diagnosis'))):
+            return False
+        for call in calls:
+            observation = call.get('observation') or {}
+            if call.get('role') not in RESULT_ROLES or observation.get('action') in REPORT_READING_ACTIONS:
+                if call.get('role') == 'patient' and _contains_key(observation, 'ed_results'):
+                    return False
+                continue
+            context = observation.get('clinical_context', observation)
+            expected = {e['stage']: blocks[e['stage']] for e in released if e['sequence'] < position(call)}
+            if (context.get('ed_results') or {}) != expected or (
+                    expected and context.get('current_encounter_measurements') != measurements):
+                return False
+        return True
+
     checks = {'record_before_prescribing': record_before_prescribing,
               'prescribing_inputs_follow_setting': prescribing_inputs_follow_setting,
               'signed_lines_cite_problems': signed_lines_cite_problems,
@@ -992,7 +1092,8 @@ def execution_checks(run):
               'locked_note_matches_record': locked_note_matches_record,
               'closing_reports_withheld': closing_reports_withheld,
               'reassessment_released_before_diagnosis': reassessment_released_before_diagnosis,
-              'information_parity': information_parity, 'patient_story_withheld': patient_story_withheld}
+              'information_parity': information_parity, 'patient_story_withheld': patient_story_withheld,
+              'objective_record_shown': objective_record_shown}
     results = {}
     for name in CHECKS:
         try:

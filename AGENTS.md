@@ -55,13 +55,13 @@ Below, a bare module name such as `clinical.py` is in `simulator/sandbox/experim
 
 In `emergency-v2`, `run_visit` hands everything after intake to `soap_visit.run_visit`:
 
-1. `consult()` runs the interview (action `interview`). `end_interview` releases the reassessment wave, and the physician records the diagnosis alone (action `record_diagnosis`).
+1. `consult()` runs the interview (action `interview`). From its start the physician, the scribe and the AI tools see the triage vital signs and the released ED results with their values (`soap_visit.release_results`). `end_interview` releases the reassessment wave, and the physician records the diagnosis alone (action `record_diagnosis`).
 2. `document_soa()` drafts S, O and A under the documentation condition, and the physician confirms them.
-3. `medication_names.sign_and_review()` binds each name to a recorded problem and signs the names with the disposition. On approval it issues the order and records the disposition (`encounter.record_disposition`).
+3. `medication_names.sign_and_review()` binds each name to a recorded problem and signs the names with the disposition. A name missing from the listed catalogue names is looked up once. On approval it issues the order and records the disposition (`encounter.record_disposition`).
 4. `lock_note()` writes the Plan from the approved order and the disposition, then locks the note.
 5. `close_ed_encounter()` verifies the result (`soap_visit.verified_closure`).
 
-`soap_visit.execution_checks` adds nine trace checks (`soap_visit.CHECKS`).
+`soap_visit.execution_checks` adds ten trace checks (`soap_visit.CHECKS`).
 
 ## Run and test
 

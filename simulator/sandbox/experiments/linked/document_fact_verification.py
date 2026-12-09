@@ -121,6 +121,24 @@ def _objective_records(source):
             ref = row.get('record_ref')
             when = (record.get('time') or {}).get('recorded_offset_hours')
             yield _objective(test, value, unit, ref, when)
+    # emergency-v2 shows the released ED results in their own tables (soap_visit.release_results).
+    for block in (source.get('ed_results') or {}).values():
+        for table in block.get('tables', []):
+            for record in emergency.table_records(table):
+                ref, when = record.get('record_ref'), record.get('time.recorded_offset_hours')
+                if isinstance(record.get('measurements'), list):
+                    for item in record['measurements']:
+                        if isinstance(item, dict):
+                            yield _objective(item.get('name'), item.get('value'), item.get('unit'),
+                                             f"{ref}/{item.get('name')}", when)
+                elif record.get('kind') == 'ed_diagnostic_finding':
+                    if isinstance(record.get('display'), str):
+                        yield _fact('Objective', record['display'], 'recorded_finding', ref)
+                elif record.get('kind') is None:
+                    value = next((record[key] for key in ('numeric_value_raw', 'value_raw', 'value')
+                                  if record.get(key) not in (None, '')), None)
+                    yield _objective(record.get('name'), value, record.get('unit_raw') or record.get('unit'),
+                                     ref, when)
     for key, group in chart.items():
         if not (key.startswith('ed_') and isinstance(group, dict) and 'panels' in group):
             continue

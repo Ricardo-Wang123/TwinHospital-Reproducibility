@@ -427,6 +427,8 @@ class _Execution:
                 self.patient_memory = with_medication_memory(
                     self.case['case_id'], self.patient_memory, self.case['his_initial'])
         self.ed_review = {}
+        # emergency-v2: the ED results released so far, shown with their values (soap_visit.release_results).
+        self.ed_results = {}
         self.ed_prescribing_phase = "presentation"
         time_basis = self.case['his_initial'].get('time_basis', {})
         self.ed_checkpoints = list(time_basis.get('ed_order_checkpoints', []))
@@ -2411,6 +2413,8 @@ class _Execution:
             context['completed_physician_assessments'] = deepcopy(assessments)
         if self.ed_review:
             context['ed_chart_review'] = deepcopy(self.ed_review)
+        if self.soap_order and self.ed_results:
+            context['ed_results'] = deepcopy(self.ed_results)
         if self.emergency:
             context['current_ed_medication_activity'] = emergency.encounter_order_activity(
                 self.events, self.context['patient_id'], self.context['encounter_id'])
@@ -2486,7 +2490,10 @@ class _Execution:
         self.consultation_interactions_used = 0
         if self.ed_source_review_required and not self.ips_on_demand and 'prior' not in self.ed_review:
             self.review_ed_chart('prior', emergency.PRIOR_REVIEW_SECTIONS)
-        self.begin_consultation(load_measurement_panel=not self.ips_on_demand)
+        # emergency-v2 shows the triage measurements and the first ED results when the consultation opens.
+        self.begin_consultation(load_measurement_panel=not self.ips_on_demand or self.soap_order)
+        if self.soap_order:
+            soap_visit.release_results(self, 'presentation')
         self.activity('doctor', 'diagnostic')
         self.ask_patient('doctor', CONSULTATION_DIALOGUE_POLICY['opening_question'], 'consultation',
                          fixed_opening=self.medication_names_only)
@@ -2705,6 +2712,7 @@ class _Execution:
         released = bool(sections) and (bool(self.ed_checkpoints) or 'reassessment' not in self.ed_review)
         if released:
             self.open_ed_diagnostic_directory('reassessment')
+            soap_visit.release_results(self, 'reassessment')
         self.event('reassessment_wave_released', policy=soap_visit.POLICY, directory_opened=released,
                    sections=sections, physician_call=self.calls[-1]['sequence'] if self.calls else None)
 

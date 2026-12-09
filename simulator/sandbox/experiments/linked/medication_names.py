@@ -6,6 +6,7 @@ from . import ed_destination, medication_rationale, soap_visit
 from .chart import MAX_PAGE_RECORDS
 from .contracts import WorkflowFailure, digest
 from .emergency import ENDPOINT, receipt, require
+from .formulary_search import PAGE_SIZE, terms
 from .order_encoding import VALID_SIGNED_REQUEST_STATES
 from .technical_attempts import TechnicalWorkflowFailure
 
@@ -17,6 +18,9 @@ UNAVAILABLE_NAME_ERROR = 'Search for these names and copy the exact returned ent
 REJECTED_LOOKUP_ERROR = ('The chart rejected this exact request at this decision. Correct the fields using '
                          'the returned error, use search_formulary for orderable drugs, or sign your selection.')
 ANSWERED_CHART_STATES = frozenset({'visible', 'already_visible', 'no_recorded_result'})
+LOOKUP_INSTRUCTION = ('The catalogue does not list the names in looked_up_names exactly. Its entries for them are '
+                      'in medication_name_search_results. Choose exact entries from available_medication_names, '
+                      'search again with a shorter drug name, or leave the drug out.')
 
 
 def decision_names(response):
@@ -72,12 +76,15 @@ def bound_response_errors(observation, response, problems):
             or any(not isinstance(row, dict) or not isinstance(row.get('name'), str) or not row['name']
                    for row in rows)):
         return ['Provide a nonempty medications list of exact catalogue names'
-                + (', the disposition and a reason.' if signing else ' and a reason.')]
+                + (', the disposition and a reason.' if signing else ' and a reason.')
+                + ' If available_medication_names lacks a drug you intend to order, return search_formulary first.']
     names = [row['name'] for row in rows]
     if len(names) != len(set(names)):
         return [DUPLICATE_NAME_ERROR]
     unavailable = [name for name in names if name not in observation['available_medication_names']]
-    if unavailable:
+    # choose() looks up a name that the catalogue has not returned yet; a name already looked up is an error.
+    looked_up = set((observation.get('catalogue_lookup') or {}).get('looked_up_names', ()))
+    if unavailable and (looked_up.intersection(unavailable) or not observation.get('formulary_search')):
         return [f'{UNAVAILABLE_NAME_ERROR} {unavailable!r}.']
     fields = {'name', 'problem_id', *(('reason', 'evidence_id') if signing else ())}
     unbound = [row['name'] for row in rows if set(row) != fields or row.get('problem_id') not in problems]
@@ -189,6 +196,7 @@ def choose(execution, role, observation, *, phase, family=None):
     replies = []
     searched = set()
     repeated = set()
+    looked_up = set()
     rejected_chart_requests = []
     while True:
         clinical_context = execution.clinical_context()
@@ -243,8 +251,31 @@ def choose(execution, role, observation, *, phase, family=None):
             available.update(name for page in replies for name in page['names'])
             execution.event('medication_names_searched', role=role, phase=phase, offset=offset,
                             queries=response['queries'], returned=[page['names'] for page in replies])
+        elif 'allowed_problem_ids' in observation and (
+                unlisted := [name for name in decision_names(response) or () if name not in available]):
+            # emergency-v2: a name the catalogue has not returned is looked up once, as an order entry
+            # field would, and the prescriber decides again from the returned entries.
+            replies = [lookup_page(directory, name) for name in unlisted]
+            available.update(name for page in replies for name in page['names'])
+            looked_up.update(unlisted)
+            execution.event('medication_names_looked_up', role=role, phase=phase, names=unlisted,
+                            returned=[page['names'] for page in replies])
+            observation = {**observation, 'catalogue_lookup': {
+                'looked_up_names': sorted(looked_up), 'instruction': LOOKUP_INSTRUCTION}}
         else:
             return response
+
+
+def lookup_page(directory, name):
+    """The catalogue page for a name the prescriber wrote; its first word is the fallback query."""
+    for query in dict.fromkeys((name, *terms(name)[:1])):
+        try:
+            page = directory.search_names(query, 0)
+        except ValueError:
+            continue
+        if page['total']:
+            return page
+    return {'query': name, 'offset': 0, 'page_size': PAGE_SIZE, 'total': 0, 'names': []}
 
 
 def issue_names(execution, version_id, names):

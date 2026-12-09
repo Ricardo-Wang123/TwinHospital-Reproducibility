@@ -35,7 +35,7 @@ The selected workflow controls when the physician sees each tool's output. [AI t
 
 During consultation, the physician can inspect dated results, ask the patient about symptoms and medication use, and retrieve historical records. The physician reads the verified opening summary and searches dated chart evidence by keyword when additional information is needed. OpenHIS retains prior signed versions, records inactive withdrawn lines, and identifies the current version. The episode uses the final approved version. The historical medication reference is reserved for scoring.
 
-`emergency-v2` changes this sequence. The physician records the diagnosis after the interview, and the S, O and A note is written and confirmed before prescribing. The names and the disposition are signed together, and the system writes the Plan after pharmacist approval. [Changes by condition](../study/README.md#emergency-v2)
+`emergency-v2` changes this sequence. The physician records the diagnosis after the interview, and the S, O and A note is written and confirmed before prescribing. The names and the disposition are signed together, and the system writes the Plan after pharmacist approval. From the consultation start, the physician, the scribe and the AI tools see the triage vital signs and the released ED results with their values. [Changes by condition](../study/README.md#emergency-v2)
 
 ## Source
 

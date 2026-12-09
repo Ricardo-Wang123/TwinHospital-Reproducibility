@@ -4,6 +4,7 @@ import json
 import re
 
 from .chart_projection import expand_projected_record
+from .emergency import table_records
 
 
 PROTOCOL = 'signed_medication_rationale_v3'
@@ -84,6 +85,11 @@ def visible_sources(observation):
         page = entry['page']
         for row in page['records']:
             add(f"Chart query ({page['section']})", row['record_ref'], expand_projected_record(page, row))
+    # emergency-v2 shows the released ED results in their own tables (soap_visit.release_results).
+    for block in (context.get('ed_results') or {}).values():
+        for table in block.get('tables', []):
+            for record in table_records(table):
+                add(f"ED result ({table['section']})", record.get('record_ref'), record)
     return sources
 
 

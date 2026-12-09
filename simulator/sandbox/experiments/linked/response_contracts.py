@@ -160,7 +160,7 @@ CONTRACTS.update({
     },
     'interview': {
         'response_actions': ['ask', 'read_history', 'end_interview'],
-        'required_response': "{action:'ask',question:string,question_purpose:'diagnostic'} OR "
+        'required_response': "{action:'ask',recipient:'patient',question:string,question_purpose:'diagnostic'} OR "
         "{action:'read_history',section:string,offset:integer,limit:integer,term?:string,encounter_key?:string} OR "
         "{action:'end_interview',reason:string}. Interview the patient and review the released chart. End the "
         'interview when a further question would not change your assessment. The later ED results are released '
