@@ -51,4 +51,11 @@ SELECT 8700000000000500000+n,1,now(),false,0,'general_dx',code,code,name,'ACTIVE
 'INDEPENDENT_EXPERIMENT_TERMINOLOGY','TH-ENGINEERING-1'
 FROM (VALUES(1,'E11.9','2型糖尿病，不伴有并发症'),(2,'I50.9','心力衰竭，未特指'),(3,'J44.9','慢性阻塞性肺病，未特指'),(4,'J18.9','肺炎，病原体未特指'),(5,'N39.0','泌尿道感染，部位未特指')) v(n,code,name)
 ON CONFLICT(id) DO NOTHING;
+-- The ED disposition form type from reader-bootstrap.sql, for seeds built without it. OpenHIS creates documents of
+-- an unregistered type, but then shows them without a type name. The code check avoids a second row with the same
+-- code, which would break the backend's single-row lookup by code.
+INSERT INTO emr_document_type(id,tenant_id,created_at,code,name,category_code)
+SELECT 323100000000000102,1,now(),'TH_ED_DISPOSITION','TwinHospital ED disposition','OUTPATIENT'
+WHERE NOT EXISTS(SELECT 1 FROM emr_document_type WHERE code='TH_ED_DISPOSITION' AND is_deleted=false)
+ON CONFLICT(id) DO NOTHING;
 COMMIT;

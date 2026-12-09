@@ -4,6 +4,7 @@ __pycache__/
 /example-visits/
 /*.html
 /openhis/*.tar.gz
+/data/ED-100*
 /data/ED-100/
 /data/ED-100.zip
 /医生用
