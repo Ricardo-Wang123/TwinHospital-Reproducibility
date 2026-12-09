@@ -1,6 +1,6 @@
 # Proposal: structured note verification (`document_fact_verification_v3`)
 
-**Status:** lightweight NME-aligned design agreed on 2026-12-09. The itemized [note format](#note-format) (`soap_visit.render_note`, `ollama.soa_content_format`) and the rule-based [key-fact checklist drafter](#gold-key-facts) (`data/preparation/draft_key_facts.py`) are built; the offline verifier scorer itself (`document_fact_verification_v3`) is not built yet. Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
+**Status:** lightweight NME-aligned verifier built and tested on fictional fixtures (2026-12-09): itemized [note format](#note-format) (`soap_visit.render_note`, `ollama.soa_content_format`), pure-rule [key-fact checklist drafter](#gold-key-facts) (`data/preparation/draft_key_facts.py`) and offline verifier v3 scorer with synthetic error injection harness (`note_verifier.py`, `tests/test_note_verifier.py`). Pilot scoring on the 15-encounter local trial and clinician audit follow. Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
 
 Companion proposal: [SOAP-ordered ED workflow](SOAP_WORKFLOW.md).
 
@@ -24,7 +24,7 @@ So v2 measures whether cited lines were copied correctly. It has five gaps:
 - the index keeps only the first 12 facts of each section in source order, so a writer cannot cite later sources, and fact coverage is computed over the shortened index. In the first complete fictional `emergency-v2` note, twelve reassessment results were written as uncited lines;
 - it scores only writers that follow the `ID | exact text` format. In the fictional runs of 2026-12-09 the AI writers in C2 and C3 cited no facts, so their notes scored fact coverage 0, while the physician's C1 note scored 1.0.
 
-The last two are known gaps, and the code does not change for now (decided 2026-12-09). Fact coverage under v2.1 is therefore not used to compare the documentation conditions. v3 replaces copied lines with selected fact IDs ([Relation to existing code](#relation-to-existing-code)).
+The last two are known gaps, and the code does not change for now (decided 2026-12-09). Fact coverage under v2.1 is therefore not used to compare the documentation conditions. Lightweight v3 (`note_verifier.py`) checks itemized `list[string]` S and O statements directly against the reviewed key-fact checklists and visible sources ([Relation to existing code](#relation-to-existing-code)).
 
 ## Goals
 
@@ -219,11 +219,9 @@ As in v2, a draft is scored against the writer's visible sources, and a signed n
 
 - **Built (2026-12-09):**
   - itemized S/O note schema enforced by JSON Schema (`soap_visit.render_note`, `ollama.soa_content_format`);
-  - pure-rule key-fact drafter and clinician review sheet (`data/preparation/draft_key_facts.py`, `tests/test_key_facts.py`).
-- **Planned (`document_fact_verification_v3`):**
-  - checklist-to-note omission and contradiction scorer (rules + independent local judge);
-  - item-level note-to-source invention scorer;
-  - full-record boundary check and lightweight provenance.
+  - pure-rule key-fact drafter and clinician review sheet (`data/preparation/draft_key_facts.py`, `tests/test_key_facts.py`);
+  - offline verifier v3 scorer (`simulator/sandbox/experiments/linked/note_verifier.py`, `tests/test_note_verifier.py`): checklist-to-note omission and contradiction rules + pluggable independent judge with deduplication cache, item-level note-to-source verification with full-record boundary leak separation, commit drift check, lightweight provenance and synthetic 5-error injection validation harness.
+- **Pending live data:** pilot on the 15-encounter local trial traces, clinician review of `ed100_key_fact_review.private.xlsx`, and stratified human audit (30–50 notes).
 - **Reused:** the `intake.py` fact IDs, `soap_visit.physician_chart`, the drug-to-evidence binding in `medication_rationale.py`, name comparison in `simulator/handoff/prescription_reference.py`, option classes in `ed_treatment_review.py`, `formulary_search.py` and `diagnosis_codes.py`.
 - **Version:** release this as `document_fact_verification_v3`. v2.1 stays available for `emergency-v1` runs and unchanged during the trial; its fact coverage is not used to compare documentation conditions.
 

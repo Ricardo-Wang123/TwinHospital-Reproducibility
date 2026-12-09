@@ -57,7 +57,7 @@ PYTHONPATH=simulator python -m handoff.physician_sheet \
 
 ## Evaluation references for `emergency-v2`
 
-`emergency-v2` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `handoff.run report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v2`'s released sources to build the clinician review sheet; the offline verifier v3 scorer itself is planned ([implementation order](../study/SOAP_WORKFLOW.md#implementation-order), step 7). [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
+`emergency-v2` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `handoff.run report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v2`'s released sources to build the clinician review sheet, which the offline verifier v3 scorer (`simulator/sandbox/experiments/linked/note_verifier.py`) reads after review. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
 
 | Input | Contents | Use |
 | --- | --- | --- |

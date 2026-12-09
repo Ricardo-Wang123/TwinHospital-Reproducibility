@@ -32,7 +32,7 @@ The study reports the SOAP-ordered design, `emergency-v2`. Its decisions run S/O
 
 `emergency-v1`, the design of the earlier runs, signs the medications before the note is written and prescribes for an assigned diagnosis. [Why the order changed](study/SOAP_WORKFLOW.md#why-change-the-order)
 
-The code still runs `emergency-v1` unless a run selects `--scenario-design emergency-v2`. The `emergency-v2` decision chain, dual-reference report measures and local vLLM runtime (`local_runtime: "vllm"`) are built and tested on fictional fixtures; the 15-encounter local trial and offline verifier v3 scorer follow ([implementation order](study/SOAP_WORKFLOW.md#implementation-order)).
+The code still runs `emergency-v1` unless a run selects `--scenario-design emergency-v2`. The `emergency-v2` decision chain, dual-reference report measures with paired contrasts, local vLLM runtime (`local_runtime: "vllm"`) and offline lightweight verifier v3 (`note_verifier.py`) are built and tested on fictional fixtures; the 15-encounter local trial and formal runs follow ([implementation order](study/SOAP_WORKFLOW.md#implementation-order)).
 
 [Document verification and denominators](results/README.md#document-fact-verification) · [Data and source boundaries](data/README.md) · [Workflow conditions](study/README.md) · [Run the ED comparison](simulator/README.md#run-an-experiment) · [Outcomes](results/README.md)
 
