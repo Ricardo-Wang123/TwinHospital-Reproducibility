@@ -148,5 +148,65 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(result['accounted_upper_cny'],before)
         self.assertEqual(http.calls,[])
 
+    def test_vllm_profile_and_transport_attach_per_action_json_schema_and_skip_probe(self):
+        import requests
+        from unittest.mock import patch
+        from sandbox.experiments.linked import ollama
+
+        template = Path(__file__).resolve().parents[1] / 'simulator/config/provider.vllm.example.json'
+        cfg = json.loads(template.read_text(encoding='utf-8'))
+        validate(cfg)
+        ledger = BudgetLedger(self.root / 'vllm.sqlite', None)
+        transport = BudgetedTransport(cfg, ledger, self.root / 'vllm_calls', key='local-vllm-secret')
+        self.assertIsInstance(transport.http, ollama.VLLMChat)
+        self.assertFalse(transport.http.trust_env)
+
+        captured = []
+
+        def fake_post(session, url, *, json=None, headers=None, **kwargs):
+            captured.append((url, deepcopy(json), deepcopy(headers)))
+            reply = requests.Response()
+            reply.status_code = 200
+            content = 'OK' if json['messages'][-1]['content'] == 'Return the word OK.' else '{"action":"review_medication_names","decision":"approve","reason":"ok"}'
+            body = {'id': 'vllm-1', 'object': 'chat.completion', 'created': 1, 'model': json['model'],
+                    'usage': {'prompt_tokens': 40, 'completion_tokens': 12, 'total_tokens': 52},
+                    'choices': [{'index': 0, 'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': content}}]}
+            reply._content = __import__('json').dumps(body).encode('utf-8')
+            return reply
+
+        with patch.object(requests.Session, 'post', fake_post):
+            obs = {'action': 'review_medication_names'}
+            value, _ = transport.complete([{'role': 'user', 'content': json.dumps(obs)}],
+                                          model=cfg['role_model'], case_id='fiction', role='pharmacist',
+                                          data_kind='synthetic_independent')
+            self.assertEqual(value['vllm']['response_format'], 'json_schema')
+            self.assertIn('response_schema_hash', value['vllm'])
+            url, sent, headers = captured[-1]
+            self.assertEqual(url, 'http://127.0.0.1:8000/v1/chat/completions')
+            self.assertEqual(headers['Authorization'], 'Bearer local-vllm-secret')
+            self.assertEqual(sent['chat_template_kwargs'], {'enable_thinking': False})
+            self.assertEqual(sent['response_format']['type'], 'json_schema')
+            self.assertEqual(sent['response_format']['json_schema']['name'], 'th_review_medication_names')
+            self.assertTrue(sent['response_format']['json_schema']['strict'])
+            self.assertEqual(sent['response_format']['json_schema']['schema'],
+                             ollama.response_format([{'role': 'user', 'content': json.dumps(obs)}]))
+
+            # Nonclinical health probe must not attach response_format.
+            probe_cfg = {**cfg, 'max_attempts': 1}
+            probe_transport = BudgetedTransport(probe_cfg, ledger, self.root / 'vllm_probe', key='local-vllm-secret')
+            probe_value, _ = probe_transport.complete([{'role': 'user', 'content': 'Return the word OK.'}],
+                                                      model=cfg['role_model'], case_id='provider_health_probe',
+                                                      role='provider_probe', data_kind='synthetic_independent',
+                                                      provider_probe=True)
+            self.assertEqual(probe_value['vllm']['response_format'], 'none')
+            self.assertNotIn('response_format', captured[-1][1])
+
+        # Non-loopback endpoints and unsupported local_runtime values are rejected.
+        with self.assertRaises(ValueError):
+            ollama.VLLMChat('https://remote.example.invalid/v1', cfg['generation_policy']['models'])
+        bad = {**cfg, 'local_runtime': 'unknown_runtime'}
+        with self.assertRaises(ValueError):
+            BudgetedTransport(bad, ledger, self.root / 'bad', key='k')
+
 
 if __name__=='__main__': unittest.main()

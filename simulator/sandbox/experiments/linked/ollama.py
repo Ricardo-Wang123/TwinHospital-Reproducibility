@@ -64,11 +64,12 @@ def documentation_content_format(action, references, correction):
 
 
 def soa_content_format(references):
-    """emergency-v2 note drafts: structured S, O and A sections that the application renders."""
+    """emergency-v2 note drafts: itemized S and O lists and Assessment prose rendered by the application."""
     from .soap_visit import OBJECTIVE, SUBJECTIVE
-    text = {'type': 'string', 'minLength': 1, 'maxLength': 3000}
-    sections = closed_object({'Subjective': closed_object(dict.fromkeys(SUBJECTIVE, text)),
-                              'Objective': closed_object(dict.fromkeys(OBJECTIVE, text)),
+    item = {'type': 'string', 'minLength': 1, 'maxLength': 400}
+    items = {'type': 'array', 'items': item, 'minItems': 1, 'maxItems': 40}
+    sections = closed_object({'Subjective': closed_object(dict.fromkeys(SUBJECTIVE, items)),
+                              'Objective': closed_object(dict.fromkeys(OBJECTIVE, items)),
                               'Assessment': {'type': 'string', 'minLength': 1, 'maxLength': 6000}})
     return closed_object({'sections': sections, 'source_sequences': references})
 
@@ -577,3 +578,68 @@ class OllamaChat(requests.Session):
             envelope['choices'][0]['message']['reasoning_content'] = thinking
         response._content = dumps(envelope, ensure_ascii=False).encode('utf-8')
         return response
+
+
+class VLLMChat(requests.Session):
+    """Attach the per-action JSON schema to a loopback vLLM OpenAI-compatible Chat Completions endpoint."""
+
+    def __init__(self, endpoint, models):
+        super().__init__()
+        self.endpoint = endpoint.rstrip('/')
+        parsed = urlsplit(self.endpoint)
+        if (parsed.scheme != 'http' or parsed.hostname not in {'127.0.0.1', '::1', 'localhost'}
+                or parsed.username or parsed.password or parsed.path not in {'', '/v1'}
+                or parsed.query or parsed.fragment):
+            raise ValueError('vLLM requires a loopback HTTP base URL with path empty or /v1')
+        self.trust_env = False
+        self.models = models
+
+    def post(self, url, *, json, headers=None, **kwargs):
+        if url != self.endpoint + '/chat/completions' or json['model'] not in self.models or json.get('stream'):
+            raise ValueError('Unexpected request for the configured local vLLM models')
+        limit = json.get('max_tokens') or json.get('max_completion_tokens')
+        context = self.models[json['model']]['context_window_tokens']
+        request_bytes = len(dumps(json['messages'], ensure_ascii=False).encode('utf-8'))
+        user = next((m['content'] for m in reversed(json['messages']) if m['role'] == 'user'), '')
+        body = dict(json)
+        schema_hash = None
+        response_format_mode = 'none'
+        if isinstance(user, str) and user.startswith('{'):
+            output_format = response_format(json['messages'])
+            if isinstance(output_format, dict):
+                action = (json_loads(user) or {}).get('action')
+                schema_name = 'th_' + ''.join(c if c.isalnum() or c == '_' else '_' for c in str(action or 'response'))
+                body['response_format'] = {
+                    'type': 'json_schema',
+                    'json_schema': {'name': schema_name, 'strict': True, 'schema': output_format},
+                }
+                response_format_mode = 'json_schema'
+                schema_hash = digest(output_format)
+            else:
+                body['response_format'] = {'type': 'json_object'}
+                response_format_mode = 'json_object'
+        response = super().post(url, json=body, headers=headers, **kwargs)
+        if response.status_code != 200:
+            return response
+        envelope = response.json()
+        usage = envelope.get('usage') if isinstance(envelope, dict) else None
+        if isinstance(usage, dict) and isinstance(usage.get('prompt_tokens'), int) and isinstance(limit, int):
+            if usage['prompt_tokens'] + limit > context:
+                raise ValueError('vLLM did not leave room for the complete recorded prompt and reply')
+        if isinstance(envelope, dict):
+            envelope['vllm'] = {
+                'context_tokens': context,
+                'request_bytes': request_bytes,
+                'response_format': response_format_mode,
+                **({'response_schema_hash': schema_hash} if schema_hash is not None else {}),
+            }
+            response._content = dumps(envelope, ensure_ascii=False).encode('utf-8')
+        return response
+
+
+def json_loads(text):
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None

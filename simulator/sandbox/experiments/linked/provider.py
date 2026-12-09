@@ -499,9 +499,15 @@ class BudgetedTransport:
         self.key = key if key is not None else Path(config['key_file']).read_text().strip()
         if not self.key:
             raise ValueError('missing credential')
-        if http_session is None and config.get('local_runtime') == 'ollama':
+        local_runtime = config.get('local_runtime')
+        if local_runtime not in (None, 'ollama', 'vllm'):
+            raise ValueError(f'unsupported local_runtime: {local_runtime!r}')
+        if http_session is None and local_runtime == 'ollama':
             from .ollama import OllamaChat
             http_session = OllamaChat(self.endpoint, config['generation_policy']['models'])
+        elif http_session is None and local_runtime == 'vllm':
+            from .ollama import VLLMChat
+            http_session = VLLMChat(self.endpoint, config['generation_policy']['models'])
         self.http = http_session or requests.Session()
         self.timeout = float(config.get('timeout_seconds', 120))
         self.stream = config.get('response_transport', 'nonstream') == 'sse'

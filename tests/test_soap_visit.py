@@ -69,15 +69,18 @@ def soap_case(directory):
 def note_sections(observation):
     facts = observation.get('documentation_facts') or []
 
-    def cited(section, fallback):
+    def cited_items(section, fallback):
+        return [f"{row['id']} | {row['text']}" for row in facts if row['section'] == section] or [fallback]
+
+    def cited_text(section, fallback):
         return '\n'.join(f"{row['id']} | {row['text']}" for row in facts if row['section'] == section) or fallback
 
-    return {'Subjective': {**dict.fromkeys(soap_visit.SUBJECTIVE, 'none recorded'),
-                           'Chief Complaint': 'Fixture complaint',
-                           'History of Present Illness': cited('Subjective', 'Fixture history')},
-            'Objective': {**dict.fromkeys(soap_visit.OBJECTIVE, 'none recorded'),
-                          'Results': cited('Objective', 'Fixture result')},
-            'Assessment': cited('Assessment', 'Fixture reasoning about the recorded problems.')}
+    return {'Subjective': {**{h: ['none recorded'] for h in soap_visit.SUBJECTIVE},
+                           'Chief Complaint': ['Fixture complaint'],
+                           'History of Present Illness': cited_items('Subjective', 'Fixture history')},
+            'Objective': {**{h: ['none recorded'] for h in soap_visit.OBJECTIVE},
+                          'Results': cited_items('Objective', 'Fixture result')},
+            'Assessment': cited_text('Assessment', 'Fixture reasoning about the recorded problems.')}
 
 
 ASSESSMENT = {'action': 'assessment_complete', 'assessment': 'Fixture assessment', 'plan': 'Fixture care goals',
@@ -236,12 +239,18 @@ def test_note_sections_render_with_the_recorded_problems_and_a_pending_plan():
     assert parsed['Plan'] == soap_visit.PLAN_PENDING
     assert parsed['Assessment'].startswith('p1 | R69 | Fixture condition | working | primary\n'
                                            'p2 | R68.89 | Fixture second condition | working\n')
+    assert parsed['Subjective'].startswith('Chief Complaint:\n- Fixture complaint\n')
     assert soap_visit.note_errors(content, problems) == []
     for heading in ('Plan', 'Assessment'):
         broken = deepcopy(sections)
-        broken['Objective']['Results'] = heading + ': written inside a section'
+        broken['Objective']['Results'] = [heading + ': written inside a section']
         bad = soap_visit.normalized_note_content({'sections': broken, 'source_sequences': []}, problems)
         assert soap_visit.note_errors(bad, problems) == [soap_visit.NOTE_TEXT_ERROR]
+    for bad_value in ('a bare string', [], ['   ']):
+        broken = deepcopy(sections)
+        broken['Objective']['Results'] = bad_value
+        with pytest.raises(ValueError, match='nonempty list'):
+            soap_visit.normalized_note_content({'sections': broken, 'source_sequences': []}, problems)
     missing = deepcopy(sections)
     del missing['Subjective']['Allergies']
     with pytest.raises(ValueError, match='Subjective'):

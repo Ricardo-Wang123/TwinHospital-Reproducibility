@@ -1,6 +1,6 @@
 # Proposal: structured note verification (`document_fact_verification_v3`)
 
-**Status:** proposal (2026-12-08). The [note format](#note-format) was built on 2026-12-09 (`soap_visit.render_note`); the rest of verifier v3 is not built. The key-fact lists are drafted from MIMIC-Note-Extract ([Gold key facts](#gold-key-facts)). Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
+**Status:** lightweight NME-aligned design agreed on 2026-12-09. The itemized [note format](#note-format) (`soap_visit.render_note`, `ollama.soa_content_format`) and the rule-based [key-fact checklist drafter](#gold-key-facts) (`data/preparation/draft_key_facts.py`) are built; the offline verifier scorer itself (`document_fact_verification_v3`) is not built yet. Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
 
 Companion proposal: [SOAP-ordered ED workflow](SOAP_WORKFLOW.md).
 
@@ -35,18 +35,18 @@ The last two are known gaps, and the code does not change for now (decided 2026-
 
 ## Note format
 
-The note has fixed sections with free text inside. It keeps the four SOAP headings (`emergency.NOTE_HEADINGS`) and adds fixed headings inside S and O. The headings and the [key-fact types](#gold-key-facts) overlap but do not map one to one: History of Present Illness has no key-fact type, and past and family history spans two headings.
+The note keeps the four SOAP headings (`emergency.NOTE_HEADINGS`) and aligns its Subjective and Objective subheadings with the MIMIC-Note-Extract arrival tables. Structure is enforced at decoding time by JSON Schema (`ollama.soa_content_format`, used by both Ollama and vLLM) and validated in `soap_visit.normalized_note_content`, rather than left to prose prompts.
 
-| Section | Headings |
-| --- | --- |
-| S | Chief Complaint · History of Present Illness · Past Medical History · Medications · Allergies · Family and Social History |
-| O | Vital Signs · Physical Examination · Results |
-| A | One line per recorded problem, primary first, then the reasoning |
-| P | Written by the system from the approved order and the disposition |
+| Section | Headings | JSON type | Rendered by application |
+| --- | --- | --- | --- |
+| S | Chief Complaint · History of Present Illness · Past Medical History · Medications · Allergies · Family and Social History | Nonempty `list[string]` per heading (one concise statement per item; `["none recorded"]` when undocumented) | Fixed heading followed by `- <statement>` lines |
+| O | Vital Signs · Physical Examination · Results | Nonempty `list[string]` per heading (`["none recorded"]` when undocumented) | Fixed heading followed by `- <statement>` lines |
+| A | Recorded problems (`p1`…`pn`, primary first), then clinical reasoning | Nonempty `string` for reasoning | Problem lines from OpenHIS commit, then reasoning |
+| P | Disposition, reason, signed names per problem and rationales | None (not authored by writers) | Written deterministically from the approved order and disposition |
 
-- Each heading holds free text. A writer may write "none recorded" under a heading.
-- A heading tells where a claim belongs, not whether it is true. The verifier still extracts and checks every claim.
-- An omission shows up under its heading, and claims are routed by heading first ([Routing by statement type](#routing-by-statement-type)).
+- Writers still author natural-language clinical statements inside each list item, so real scribe failure modes (omissions, negation flips, wrong values, invented findings) remain testable.
+- Itemizing S and O at generation time removes the need for a free-text atomic claim extractor and span checker, which otherwise adds model variance to the denominator across workflows.
+- Headings route each item to its matching source table and gold checklist group, without trusting the heading to prove truth.
 
 ## Data model
 
@@ -83,25 +83,17 @@ Evidence covers everything a role could see or cite in one encounter.
 
 Commits are the recorded diagnosis, the confirmed S/O/A note and the signed plan ([SOAP_WORKFLOW.md](SOAP_WORKFLOW.md#commit-records)); the plan holds the order and the disposition.
 
-### Claims
+### Claims (itemized statements)
 
-Claims are atomic statements extracted from one note version. One claim is one clinically meaningful assertion: a symptom, finding, value, diagnosis or action.
+In the lightweight v3 design, S and O claims come directly from the itemized `list[string]` fields of `content.sections` (skipping `"none recorded"`), with each item already tagged by its SOAP section and fixed heading. Assessment prose is checked as sentences only for clinical reasoning; the problem lines and the entire Plan are checked deterministically against commits.
 
 ```json
-{"id": "signed:c17", "note": "signed", "span": [312, 351], "text": "denies chest pain",
- "soap": "S", "element": "Review_of_Systems", "type": "patient_report",
- "subject": "chest pain", "value": null, "unit": null, "time": null,
- "polarity": "negated", "certainty": "definite", "experiencer": "patient",
- "cited_ids": []}
+{"id": "signed:S:HPI:2", "note": "signed", "soap": "S",
+ "heading": "History of Present Illness", "text": "Denies chest pain"}
 ```
 
-- **`span`** must locate `text` in the note. Extraction output with a mismatched span is rejected, so the extractor cannot invent claims.
-- **`element`** uses the 12 QNOTE sections, as in Latif et al.:
-  - Chief Complaint, History of Present Illness, Past Medical History, Medications, Adverse Drug Reactions and Allergies, Family History, Social History, Review of Systems, Physical Findings, Assessment, Plan of Care, Follow-up Information.
-  - ED notes add **Results** for laboratory and imaging findings, which QNOTE lacks.
-  - Follow-up Information holds the disposition.
-- **`polarity`, `certainty`, `experiencer` and `time`** are matched separately. "Denies chest pain" therefore differs from "chest pain", and "mother has diabetes" differs from "has diabetes". Latif et al. found that substitution errors such as negation flips propagate most when the conversation does not repeat the information.
-- **`cited_ids`** keeps the fact IDs the writer selected, or the `ID | text` citations of a v2 note. Citations narrow the search but are not trusted; v2 already counts citation mismatches.
+- Removing free-text claim decomposition keeps claim granularity stable across writers and avoids span-extraction failures.
+- Each item is still checked for polarity, certainty, experiencer, value and unit against the visible sources.
 
 ### Verdicts
 
@@ -131,10 +123,12 @@ Claims are atomic statements extracted from one note version. One claim is one c
   | `pertinent_results` | Result type | O | Types only; the passages have no time |
 
   The trim drops the discharge tables (diagnosis, medications, condition, disposition), the verbatim sections, which include the hospital course, this admission's procedures, and examinations at other timepoints. The extract has no structured history of present illness; the present illness is checked against the patient facts instead.
-- **Visibility:** a key fact counts only if the encounter released it before documentation starts (step 4 of the [visit sequence](SOAP_WORKFLOW.md#visit-sequence)). The list is the Note-Extract facts that match a released fact. Facts without a released counterpart are dropped and counted, because they show what the case does not release.
-- **Review:** a model produced the extract, so the draft is a silver standard. A clinician reviews each list, removes wrong extractions and marks each fact `must` or `should`.
-- **Coverage:** the extract covers 95 of the 100 ED-100 index admissions. The other five get no list. Omission is reported over the cases with a list, and its denominator says so.
-- **Assessment and Plan:** their content is not in the gold list; it is checked against the commits.
+- **Visibility and drafting (`data/preparation/draft_key_facts.py`):** a key fact counts only if the encounter releases it before documentation starts (step 4 of the [visit sequence](SOAP_WORKFLOW.md#visit-sequence)). Pure-rule matching aligns each trimmed Note-Extract arrival row against the patient facts and the `emergency-v2` chart (`soap_visit.physician_chart` plus both released result waves) and writes a bilingual Excel review sheet with two fact tabs:
+  - `关键事实 Key facts`: rows matched by rules, with five clinician verdicts: blank (`should`), `must`, `not_key`, `wrong` (Note-Extract error) and `not_released` (rule false match; fact was not actually released).
+  - `未放出 Not released`: rows unmatched by rules, where the clinician can mark `actually_released = yes` to rescue a rule miss, or mark `wrong`.
+- **ED-100 draft counts (2026-12-09):** 95 of 100 cases have Note-Extract rows (5 do not). Across the 95 cases, 3,501 arrival candidates yielded 2,781 proposed `key_facts` (median 29.0 per case, IQR 22.5–37.0) and 720 `not_released` (median 6.0 per case, IQR 4.5–9.0): `past_medical_history` 1,135/201, `medications_on_admission` 684/284, `admission_vitals` 391/5, `allergies` 186/6, `admission_exam` 155/94, `chief_complaint` 121/23, `pertinent_result_types` 109/107. Excluded rows: 495 normal exam, 279 not-assessed exam, 34 clinical note types, 1 pathology type, 1 redacted vital.
+- **Supplementing HPI and results:** because Note-Extract has no structured HPI and omits laboratory values, internal coverage also tracks each encounter's released `patient_facts` (100/100 cases) and released abnormal `ed_results`.
+- **Assessment and Plan:** checked deterministically against the OpenHIS commits (`recorded_problems`, approved order, disposition).
 
 ## Routing by statement type
 
@@ -187,21 +181,23 @@ The first step where a fact disappears or changes locates the error.
 
 A single-stage benchmark cannot produce this measure: where an error entered the encounter and where it was caught.
 
-## Pipeline
+## Pipeline (two-direction lightweight check)
 
-1. **Extraction.** Use a local model or an endpoint covered by the run's data policy. Constrain the output to JSON and run the span check.
-2. **Normalization.**
-   - medication names to the catalogue (`formulary_search.py`);
-   - diagnoses to ICD-10 (`diagnosis_codes.py`);
-   - laboratory results to item and unit.
-3. **Deduplication.** Within a case, judge each normalized claim once across all 27 notes.
-4. **Judging.** Rules first. Models only for prose findings and reasoning.
-5. **Human audit.** Draw a sample stratified by type and workflow. Correct the model-judged rates with prediction-powered inference (Angelopoulos et al., 2023), and cluster confidence intervals by case.
-6. **Validation:**
-   - **Extraction:** annotate the claims in about 30 notes and report claim recall and precision.
-   - **Judging:** inject known errors into notes and report detection by error type. The error types are a negation flip, a changed value, a substituted drug, an invented finding and a deleted key fact.
-   - **Provenance:** inject an error into an intake report and check that it is traced to the intake step.
-7. **Pilot.** Run on three to five cases before scaling up.
+Because every encounter is a closed-world simulation with a small, structured set of released sources (typically 20–50 items) and a fixed per-case gold checklist, v3 avoids open-ended free-text claim extraction and runs two focused passes:
+
+1. **Checklist → Note (Omission & Contradiction, fixed denominator across all 27 workflows).**
+   - Match each reviewed gold key fact (plus released `patient_facts` for HPI) directly against the statements under the note's corresponding heading.
+   - Rules handle numeric vitals and laboratories (unit conversion + tolerance), catalogued medications (`formulary_search.py`), allergies, recorded diagnoses (`diagnosis_codes.py`), orders and disposition.
+   - An independent local judge model (`temperature=0`, JSON Schema output) classifies prose headings (complaint, HPI, past/family history, examination findings) into `covered`, `contradicted` or `omitted`.
+   - Every workflow of the same case shares the exact same checklist denominator, enabling clean paired contrasts.
+2. **Note → Visible Sources (Invention / Hallucination).**
+   - Check each itemized statement from `content.sections` (excluding `"none recorded"`) against the writer's visible evidence for that heading, deduplicated across the case's 27 notes: `supported`, `contradicted` or `unsupported`.
+   - Check `unsupported` items against the full MIMIC record to separate visibility-boundary leaks from inventions.
+3. **Lightweight provenance.** For any omitted or contradicted gold fact, check its presence along `intake_report` → `dialogue` → `clinical_brief`/`addendum` → `draft` → `confirmed_note` → `order` to locate the step where it dropped or flipped.
+4. **Validation.**
+   - **Synthetic error injection:** inject the five error types (negation flip, changed numeric value, substituted drug, invented finding, deleted key fact) into 20–30 real notes and report precision/recall by error type.
+   - **Human audit:** stratify 30–50 notes by workflow and report inter-rater agreement (Cohen's κ); apply prediction-powered inference (Angelopoulos et al., 2023) if sample size warrants adjustment.
+5. **Pilot.** Run on the 5-case (15-encounter) local trial before scaling to the full comparison.
 
 ## Measures
 
@@ -221,15 +217,15 @@ As in v2, a draft is scored against the writer's visible sources, and a signed n
 
 ## Relation to existing code
 
-- **Changed** (decided 2026-12-09): writers no longer copy `ID | text` lines. They select fact IDs, and the system writes each selected fact's recorded text. The selected IDs become `cited_ids`. Free narrative stays and goes through extraction and judging. Omission is measured against the gold key facts, not against the capped v2 index.
-- **New:**
-  - narrative extraction, which covers what v2 leaves in `unscored_lines`;
-  - Plan claims;
-  - consistency with the commits;
-  - checks against the full record;
-  - provenance.
-- **Reused:** the `intake.py` fact IDs, the drug-to-evidence binding in `medication_rationale.py`, name comparison in `simulator/handoff/prescription_reference.py`, option classes in `ed_treatment_review.py`, `formulary_search.py` and `diagnosis_codes.py`.
-- **Version:** release this as `document_fact_verification_v3`. v2 stays available for `emergency-v1` runs.
+- **Built (2026-12-09):**
+  - itemized S/O note schema enforced by JSON Schema (`soap_visit.render_note`, `ollama.soa_content_format`);
+  - pure-rule key-fact drafter and clinician review sheet (`data/preparation/draft_key_facts.py`, `tests/test_key_facts.py`).
+- **Planned (`document_fact_verification_v3`):**
+  - checklist-to-note omission and contradiction scorer (rules + independent local judge);
+  - item-level note-to-source invention scorer;
+  - full-record boundary check and lightweight provenance.
+- **Reused:** the `intake.py` fact IDs, `soap_visit.physician_chart`, the drug-to-evidence binding in `medication_rationale.py`, name comparison in `simulator/handoff/prescription_reference.py`, option classes in `ed_treatment_review.py`, `formulary_search.py` and `diagnosis_codes.py`.
+- **Version:** release this as `document_fact_verification_v3`. v2.1 stays available for `emergency-v1` runs and unchanged during the trial; its fact coverage is not used to compare documentation conditions.
 
 ## Data policy
 
@@ -240,7 +236,7 @@ Notes, sources, claims and key facts are derived from MIMIC.
 
 ## Considerations
 
-- **Fixed sections, free text inside.** Generating notes as structured records would make checking trivial. It would also stop testing how a writer handles free text, which is where ambient scribes fail. Fixed headings keep the free text and give each claim a place ([Note format](#note-format)).
+- **Fixed headings with itemized natural-language statements.** Pure ID selection would stop testing how a writer handles clinical prose (negation flips, value errors, invented findings), while unconstrained prose forces brittle LLM claim decomposition. Constraining each S and O heading to `list[string]` via JSON Schema preserves natural-language error modes while stabilizing claim boundaries and denominators ([Note format](#note-format)).
 - **No gold note.** MIMIC has no ED physician note. The key-fact lists come from MIMIC-Note-Extract, limited to released facts and reviewed by a clinician. They cover only S and O.
 - **Separate denominators.** Draft and signed versions have different writers and sources, so keep their denominators separate.
 - **Independent verifier model.** The extractor and the judge must not be the role or tool model under study. Otherwise the verifier shares that model's failure modes.

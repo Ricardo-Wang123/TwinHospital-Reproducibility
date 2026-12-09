@@ -38,10 +38,10 @@ OBJECTIVE = ('Vital Signs', 'Physical Examination', 'Results')
 PLAN_PENDING = 'Pending: written from the signed order and the ED disposition after pharmacist approval.'
 NO_MEDICATION = 'no medication signed for this problem'
 NOTE_SECTIONS_ERROR = (
-    'Return content.sections with Subjective {' + ', '.join(SUBJECTIVE) + '}, Objective {'
-    + ', '.join(OBJECTIVE) + '} and Assessment, each a nonempty string, and content.source_sequences. '
-    'Write none recorded under a heading without documented facts.')
-NOTE_TEXT_ERROR = ('Do not start a line with Subjective:, Objective:, Assessment: or Plan: inside a section. '
+    'Return content.sections with Subjective {' + ', '.join(SUBJECTIVE) + '} and Objective {'
+    + ', '.join(OBJECTIVE) + '}, each a nonempty list of concise clinical statements (["none recorded"] when '
+    'undocumented), Assessment as a nonempty string, and content.source_sequences.')
+NOTE_TEXT_ERROR = ('Do not start a line or item with Subjective:, Objective:, Assessment: or Plan: inside a section. '
                    'The application writes the four headings, the recorded problems and the pending Plan.')
 CHECKS = ('record_before_prescribing', 'prescribing_inputs_follow_setting', 'signed_lines_cite_problems',
           'disposition_signed_with_names', 'locked_note_matches_record', 'closing_reports_withheld',
@@ -98,12 +98,13 @@ EVIDENCE_USE = (
     'ED result, patient report or original chart search. If a real search returned no match, record the '
     'searched term and that the fact remains unknown.')
 NOTE_TEMPLATE = (
-    'Write the Subjective, Objective and Assessment sections in content.sections under the listed headings, in '
-    'the encounter language. The application renders the note text, places the recorded problems at the top of '
-    'the Assessment and leaves the Plan pending until pharmacist approval. Record unavailable evidence as '
-    'undocumented.')
-_SECTIONS_SHAPE = ('sections:{Subjective:{' + ','.join(f'"{h}":string' for h in SUBJECTIVE) + '},Objective:{'
-                   + ','.join(f'"{h}":string' for h in OBJECTIVE) + '},Assessment:string}')
+    'Write Subjective and Objective in content.sections as lists of concise clinical statements under the listed '
+    'headings (one statement per list item; ["none recorded"] when no facts are documented under a heading), and '
+    'Assessment as prose, in the encounter language. The application renders the note text, places the recorded '
+    'problems at the top of the Assessment and leaves the Plan pending until pharmacist approval. Record unavailable '
+    'evidence as undocumented.')
+_SECTIONS_SHAPE = ('sections:{Subjective:{' + ','.join(f'"{h}":[string]' for h in SUBJECTIVE) + '},Objective:{'
+                   + ','.join(f'"{h}":[string]' for h in OBJECTIVE) + '},Assessment:string}')
 CONTRACTS = {
     'propose_medication_names': (
         'Return {action:"propose_medication_names",medications:[{name:string,problem_id:string}],reason:string}. '
@@ -149,8 +150,9 @@ CONTRACTS = {
         'retaining the content object.'),
     'document': (
         '{action:"draft",content:{' + _SECTIONS_SHAPE + ',source_sequences:[integer]}}. Write the Subjective, '
-        'Objective and Assessment sections of the ED note. Write none recorded under a heading without documented '
-        'facts. The application places the recorded problems at the top of the Assessment; write your clinical '
+        'Objective and Assessment sections of the ED note. Under each Subjective and Objective heading, return a '
+        'nonempty list of concise single-fact statements, or ["none recorded"] when no facts are documented. '
+        'The application places the recorded problems at the top of the Assessment; write your clinical '
         'reasoning about them in Assessment. Do not write a Plan; it is written later from the signed order and '
         'the ED disposition. Mark missing evidence as undocumented and keep planned actions distinct from '
         'completed ones.'),
@@ -305,9 +307,34 @@ def finish_role_input(base, role, contract, setting):
 
 # The S, O and A note -------------------------------------------------------------------------------
 
+_SOAP_HEADING_PREFIX = frozenset({'subjective', 'objective', 'assessment', 'plan',
+                                  '主观', '主观资料', '客观', '客观资料', '评估', '计划', '诊疗计划'})
+
+
+def _clean_items(items):
+    if not isinstance(items, list) or not items:
+        return None
+    cleaned = []
+    for entry in items:
+        if not isinstance(entry, str):
+            return None
+        text = ' '.join(entry.split())
+        if text.startswith(('- ', '* ')):
+            text = text[2:].strip()
+        if not text:
+            return None
+        cleaned.append(text)
+    return cleaned
+
+
+def _item_has_soap_heading(item):
+    head = item.strip().strip('# ').replace('**', '').split(':', 1)[0].split('：', 1)[0].strip().casefold()
+    return head in _SOAP_HEADING_PREFIX
+
+
 def _filled(block, headings):
     return (isinstance(block, dict) and set(block) == set(headings)
-            and all(isinstance(block[h], str) and block[h].strip() for h in headings))
+            and all(_clean_items(block[h]) is not None for h in headings))
 
 
 def _valid_sections(sections):
@@ -323,10 +350,10 @@ def _block(text):
 def render_note(sections, problems):
     lines = ['Subjective:']
     for heading in SUBJECTIVE:
-        lines += [heading + ':', _block(sections['Subjective'][heading])]
+        lines += [heading + ':', *(f'- {item}' for item in _clean_items(sections['Subjective'][heading]))]
     lines.append('Objective:')
     for heading in OBJECTIVE:
-        lines += [heading + ':', _block(sections['Objective'][heading])]
+        lines += [heading + ':', *(f'- {item}' for item in _clean_items(sections['Objective'][heading]))]
     lines += ['Assessment:', *(problem_line(problem) for problem in problems), _block(sections['Assessment'])]
     lines += ['Plan:', PLAN_PENDING]
     return '\n'.join(lines)
@@ -348,6 +375,10 @@ def note_errors(content, problems):
     if (not isinstance(content, dict) or not _valid_sections(content.get('sections'))
             or content.get('text') != render_note(content['sections'], problems)):
         return [NOTE_SECTIONS_ERROR]
+    for block_name, headings in (('Subjective', SUBJECTIVE), ('Objective', OBJECTIVE)):
+        for heading in headings:
+            if any(_item_has_soap_heading(item) for item in _clean_items(content['sections'][block_name][heading])):
+                return [NOTE_TEXT_ERROR]
     sections = emergency.soap_sections(content['text'], preserve_text=True)
     if (not sections or sections['Plan'] != PLAN_PENDING
             or not sections['Assessment'].startswith('\n'.join(problem_line(p) for p in problems))):
@@ -357,11 +388,11 @@ def note_errors(content, problems):
 
 def note_fact_input(facts):
     return {'documentation_facts': facts, 'documentation_fact_instruction': (
-        'For each selectable fact you document, put it on its own line as ID | exact text under the matching '
-        'heading of content.sections, e.g. S-000000000000 | patient statement. Use the actual listed ID and text, '
-        'preserving values, units, negation and uncertainty. Choose facts relevant to this encounter. Write other '
-        'clinical narrative on separate lines. Preserve valid fact lines during review, and correct any that '
-        'conflict with the available source.')}
+        'For each selectable fact you document, include it as its own list item in the format ID | exact text under '
+        'the matching heading of content.sections (or on its own line in Assessment), e.g. '
+        'S-000000000000 | patient statement. Use the actual listed ID and text, preserving values, units, negation '
+        'and uncertainty. Choose facts relevant to this encounter. Put other clinical statements as separate list '
+        'items. Preserve valid fact items during review, and correct any that conflict with the available source.')}
 
 
 def plan_text(problems, rationales, disposition):

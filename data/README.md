@@ -1,6 +1,6 @@
 # Case data
 
-The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target; `emergency-v2` gives it to the prescriber only under `--prescribing-diagnosis assigned`. The `emergency-v1` evaluation uses the exact drug names in the linked ED order evidence. `emergency-v2` is to score names against a clinician medication form instead; the report does not yet read the form beside the source diagnosis and disposition ([Evaluation references](#evaluation-references-for-emergency-v2)). [Study design](../study/README.md) · [Run instructions](../simulator/README.md)
+The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target; `emergency-v2` gives it to the prescriber only under `--prescribing-diagnosis assigned`. The `emergency-v1` evaluation uses the exact drug names in the linked ED order evidence. `emergency-v2` scores names against a clinician medication form via `--medication-reference` alongside `--reference` for diagnosis and disposition ([Evaluation references](#evaluation-references-for-emergency-v2)). [Study design](../study/README.md) · [Run instructions](../simulator/README.md)
 
 ## Index ED encounter
 
@@ -57,7 +57,7 @@ PYTHONPATH=simulator python -m handoff.physician_sheet \
 
 ## Evaluation references for `emergency-v2`
 
-`emergency-v2` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. The report does not read them beside the source references yet, and the note verifier that uses the key facts is a proposal ([implementation order](../study/SOAP_WORKFLOW.md#implementation-order), steps 3 and 6). [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
+`emergency-v2` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `handoff.run report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v2`'s released sources to build the clinician review sheet; the offline verifier v3 scorer itself is planned ([implementation order](../study/SOAP_WORKFLOW.md#implementation-order), step 7). [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
 
 | Input | Contents | Use |
 | --- | --- | --- |

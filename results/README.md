@@ -26,7 +26,7 @@ With `--medication-names-only`, the configuration of the current ED study, `hand
 
 Closure in `emergency-v2` also requires the separately locked disposition record (`encounter.record_disposition`) and the record check of the locked note (`soap_visit.verified_closure`).
 
-The measures by prescribing setting, the two references, the split by correct diagnosis, the coherence rate and the not-admitted rate are not built yet ([implementation order](../study/SOAP_WORKFLOW.md#implementation-order), step 3).
+For `emergency-v2` runs, `handoff.run report` accepts `--reference` (source diagnosis and disposition) together with `--medication-reference` (clinician medication form, `.xlsx` or `.json`), counts diagnosis-group agreement across ICD-9-CM and ICD-10-CM while keeping exact-code agreement within ICD-10-CM, and adds an `emergency_v2` block with `prescribing_diagnosis`, coherence, not-admitted rate, draft-to-confirmed note edit rate, wrong-diagnosis counts, and medication agreement scored on primary-problem lines (with all signed names reported beside it as a sensitivity analysis), both end-to-end and conditioned on a correct diagnosis for factors B and C only.
 
 **Physician time.** The report charges the `DEFAULT_TIMING` constants. `handoff/timeline.py` rebuilds physician time offline from a batch's traces at measured human speeds and compares workflows within cases ([post-hoc timeline reconstruction](../study/SOAP_WORKFLOW.md#post-hoc-timeline-reconstruction)). For MIMIC runs its output is MIMIC-derived and stays in the authorized environment.
 

@@ -8,7 +8,7 @@ TwinHospital is the software for an ACL submission; the current draft title is *
 
 `emergency-v1` (`DESIGN` in `simulator/sandbox/experiments/linked/emergency.py`) is the default ED design. It crosses three consultation, three prescribing and three documentation conditions, giving 27 workflows per source case. The ED cohort has 100 MIMIC-IV cases, 20 in each of five groups (`type2_diabetes`, `heart_failure`, `copd`, `pneumonia`, `uti`). `--mode comparison` runs every case under all 27 workflows, which is 2,700 encounters. The run size is decided after the 15-encounter trial ([open decisions](study/SOAP_WORKFLOW.md#open-decisions)). Runs use `--medication-names-only --verify-document-facts`.
 
-`emergency-v2` (`DESIGN_V2` in `emergency.py`; the visit in `soap_visit.py`) is the planned successor and the design the study will report ([study/SOAP_WORKFLOW.md](study/SOAP_WORKFLOW.md)). It keeps the 27 workflows and orders the decisions as S/O → Assessment → Plan. Its decision chain is implemented and tested with fictional fixtures. Its report measures, local-model runtime and trial are not built yet.
+`emergency-v2` (`DESIGN_V2` in `emergency.py`; the visit in `soap_visit.py`) is the planned successor and the design the study will report ([study/SOAP_WORKFLOW.md](study/SOAP_WORKFLOW.md)). It keeps the 27 workflows and orders the decisions as S/O → Assessment → Plan. Its decision chain, itemized S/O note format, dual-reference report measures (`--reference` + `--medication-reference`), local vLLM runtime (`local_runtime: "vllm"`) and key-fact checklist drafter (`draft_key_facts.py`) are built and tested with fictional fixtures. The 15-encounter local trial and offline verifier v3 scorer follow.
 
 The README files are the design record: `README.md`, `data/README.md`, `simulator/README.md`, `openhis/README.md`, `study/README.md` and `results/README.md`. When a change alters behavior, update the matching README in the same change.
 
@@ -16,7 +16,7 @@ The README files are the design record: `README.md`, `data/README.md`, `simulato
 
 | Path | Contents |
 | --- | --- |
-| `data/preparation/` | Builds the cohort from local MIMIC (`freeze_ed_protocol.py`, `freeze_single_prescription.py`, `prepare_fixed_allergies.py`, `bind_medication_directory.py`). Trims MIMIC-Note-Extract to the arrival fields that the note verifier uses (`trim_note_extract.py`). |
+| `data/preparation/` | Builds the cohort from local MIMIC (`freeze_ed_protocol.py`, `freeze_single_prescription.py`, `prepare_fixed_allergies.py`, `bind_medication_directory.py`). Trims MIMIC-Note-Extract to arrival fields (`trim_note_extract.py`) and drafts clinician-reviewed key-fact checklists (`draft_key_facts.py`). |
 | `simulator/agents/` | CAMEL roles (`doctor_agent.py`, `patient_agent.py`, `pharmacist_agent.py`), AI tools (`ai_tools.py`) and visit order (`coordinator.py`). |
 | `simulator/sandbox/experiments/linked/` | The encounter engine: stages (`clinical.py`), conditions and execution checks (`scenario_design.py`), ED closure (`emergency.py`), name-based prescribing (`medication_names.py`), the `emergency-v2` visit (`soap_visit.py`), HIS adapters, model transport and verification. |
 | `simulator/sandbox/experiments/visibility.py` | The input boundary shared by execution and the hospital adapter. |
@@ -56,7 +56,7 @@ Below, a bare module name such as `clinical.py` is in `simulator/sandbox/experim
 In `emergency-v2`, `run_visit` hands everything after intake to `soap_visit.run_visit`:
 
 1. `consult()` runs the interview (action `interview`). From its start, every input of the physician, the documentation and prescribing tools and the pharmacist shows the triage vital signs and the released ED results with their values (`soap_visit.release_results`); the intake tool and the patient see none. `end_interview` releases the reassessment wave, and the physician records the diagnosis alone (action `record_diagnosis`).
-2. `document_soa()` drafts S, O and A under the documentation condition, and the physician confirms them.
+2. `document_soa()` drafts S and O as itemized statement lists (`list[string]` per fixed heading) and A as prose under the documentation condition, and the physician confirms them.
 3. `medication_names.sign_and_review()` binds each name to a recorded problem, or to the assigned diagnosis `t1` under `assigned`, and signs the names with the disposition. A name missing from the listed names is accepted if it is an exact catalogue name; any other name is looked up once, and the prescriber decides again. On approval it issues the order and records the disposition (`encounter.record_disposition`).
 4. `lock_note()` writes the Plan from the approved order and the disposition, then locks the note.
 5. `close_ed_encounter()` verifies the result (`soap_visit.verified_closure`).
