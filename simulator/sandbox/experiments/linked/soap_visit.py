@@ -631,21 +631,18 @@ def document_soa(execution, condition, transcript, consultation):
         ex.activity(role, 'documentation')
     writing_source = deepcopy(source)
     if not manual:
+        # The AI writer reads the chart that the C1 physician writer reads, with post_signature_review on as well;
+        # the documentation conditions differ in how the consultation reaches the drafter (decided 2026-12-09).
         writing_source.update(consultation=None, handoff=None)
         writing_source['allowed_source_scope']['consultation_available'] = False
-        if ex.post_signature_review:
-            chart = ex.history.get('initial_view', {})
-            # register() keeps the allergy record of the IPS view in its opening summary.
-            allergies = (chart['allergy_record'] if 'allergy_record' in chart
-                         else chart.get('opening_summary', {}).get('allergies', {}))
-            writing_source['hospital_history'] = {
-                'demographics': chart.get('demographics', {}), 'allergy_record': deepcopy(allergies),
-                'ed_allergy_updates': deepcopy(ex.history.get('ed_allergy_updates', []))}
-            writing_source['documentation_common_fields'] = 'ed_note_clinical_data_v1'
     if brief is not None:
+        # The scribe sees the brief, not the dialogue. It may cite the dialogue turns that the brief cites, as
+        # sources inherited through the brief; any other turn is rejected (clinical._response_shape_errors).
+        inherited = [n for n in dict.fromkeys(brief.get('source_sequences') or []) if type(n) is int and n in sequences]
         writing_source.update(transcript=[], clinical_brief=deepcopy(brief),
                               input_mode='physician_dictation_and_clinical_records')
-        writing_source['allowed_source_scope'].update(source_sequences=[], full_transcript_available=False)
+        writing_source['allowed_source_scope'].update(source_sequences=inherited, full_transcript_available=False,
+                                                      source_sequences_inherited_from='clinical_brief')
     elif addendum is not None:
         writing_source['input_mode'] = 'encounter_transcript_and_physician_addendum'
         writing_source['allowed_source_scope']['full_transcript_available'] = True
@@ -1048,15 +1045,16 @@ def execution_checks(run):
                 and not _mentions(viewers, story + records) and not _mentions(events, records))
 
     def objective_record_shown():
-        # Every physician, scribe and AI-tool input after a release carries its results and the triage
-        # measurements; no patient input carries them. The release follows the readback of OpenHIS.
+        # Every input of the physician, the documentation tool and the prescribing tool after a release carries
+        # its results and the triage measurements; no patient input carries them. Each block is read back with
+        # history.query before its release.
         released = [e for e in events if e.get('event') == 'ed_results_released']
         stages = [e.get('stage') for e in released]
         waves = [e for e in events if e.get('event') == 'reassessment_wave_released']
         panels = [e for e in events if e.get('event') == 'current_measurement_panel_read']
         blocks = artifacts['ed_results']
         measurements = artifacts['current_encounter_measurements']
-        # The opening IPS reading at registration precedes the consultation.
+        # Report reading (the opening IPS before the consultation, the intake report under A2 and A3) is exempt.
         doctors = [c for c in calls if c.get('role') == 'doctor'
                    and (c.get('observation') or {}).get('action') not in REPORT_READING_ACTIONS]
         if (stages not in (['presentation'], ['presentation', 'reassessment']) or len(waves) != 1

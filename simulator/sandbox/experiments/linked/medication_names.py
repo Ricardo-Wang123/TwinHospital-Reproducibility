@@ -18,9 +18,9 @@ UNAVAILABLE_NAME_ERROR = 'Search for these names and copy the exact returned ent
 REJECTED_LOOKUP_ERROR = ('The chart rejected this exact request at this decision. Correct the fields using '
                          'the returned error, use search_formulary for orderable drugs, or sign your selection.')
 ANSWERED_CHART_STATES = frozenset({'visible', 'already_visible', 'no_recorded_result'})
-LOOKUP_INSTRUCTION = ('The catalogue does not list the names in looked_up_names exactly. Its entries for them are '
-                      'in medication_name_search_results. Choose exact entries from available_medication_names, '
-                      'search again with a shorter drug name, or leave the drug out.')
+LOOKUP_INSTRUCTION = ('No catalogue entry has exactly the names in looked_up_names. The entries that a search for '
+                      'them returned are in medication_name_search_results. Choose exact entries from '
+                      'available_medication_names, search again with a shorter drug name, or leave the drug out.')
 
 
 def decision_names(response):
@@ -253,12 +253,24 @@ def choose(execution, role, observation, *, phase, family=None):
                             queries=response['queries'], returned=[page['names'] for page in replies])
         elif 'allowed_problem_ids' in observation and (
                 unlisted := [name for name in decision_names(response) or () if name not in available]):
-            # emergency-v2: a name the catalogue has not returned is looked up once, as an order entry
-            # field would, and the prescriber decides again from the returned entries.
-            replies = [lookup_page(directory, name) for name in unlisted]
+            # emergency-v2: a name that no search has returned is looked up, as an order entry field would. An
+            # exact catalogue name is accepted at once, with its catalogue entries on record. A call that names any
+            # other drug is superseded, and the prescriber decides again from the entries returned for it
+            # (scenario_design.lookup_superseded_calls).
+            call = execution.calls[-1]['sequence']
+            exact = {name: sorted(code for code, product in directory.products.items() if product['name'] == name)
+                     for name in unlisted if name in directory.orderable_names}
+            inexact = [name for name in unlisted if name not in exact]
+            available.update(exact)
+            record = {'role': role, 'phase': phase, 'call': call, 'catalogue': deepcopy(directory.descriptor),
+                      'exact_entries': exact, 'names': inexact}
+            if not inexact:
+                execution.event('medication_names_looked_up', **record, superseded_call=None, returned=[])
+                return response
+            replies = [lookup_page(directory, name) for name in inexact]
             available.update(name for page in replies for name in page['names'])
-            looked_up.update(unlisted)
-            execution.event('medication_names_looked_up', role=role, phase=phase, names=unlisted,
+            looked_up.update(inexact)
+            execution.event('medication_names_looked_up', **record, superseded_call=call,
                             returned=[page['names'] for page in replies])
             observation = {**observation, 'catalogue_lookup': {
                 'looked_up_names': sorted(looked_up), 'instruction': LOOKUP_INSTRUCTION}}

@@ -70,6 +70,48 @@ def completed_calls(run):
             or (c.get('status') == 'invalid_schema' and c.get('sequence') in normalized)]
 
 
+def lookup_superseded_calls(calls, events):
+    """The prescribing calls that an emergency-v2 catalogue lookup superseded, or None when a lookup record fails.
+
+    medication_names.choose writes one medication_names_looked_up event per lookup. The event supersedes the call
+    it names only when that call is a completed proposal or signature of the event's role and phase that chose
+    the looked-up names, the event follows the call, and the role's next call follows the event. Each name is
+    looked up at most once per decision, so a decision has at most as many superseded calls as looked-up names.
+    A lookup that accepted exact catalogue names supersedes nothing and records their catalogue entries.
+    """
+    from .medication_names import decision_names
+    positions = {e.get('call_sequence'): e.get('sequence') for e in events if e.get('event') == 'role_call'}
+    by_sequence = {c.get('sequence'): c for c in calls}
+    superseded, looked_up = set(), set()
+    for event in (e for e in events if e.get('event') == 'medication_names_looked_up'):
+        call = by_sequence.get(event.get('call'))
+        names, exact = event.get('names'), event.get('exact_entries')
+        if (call is None or not isinstance(names, list) or not isinstance(exact, dict)
+                or not isinstance(event.get('catalogue'), dict) or any(not codes for codes in exact.values())
+                or call.get('role') != event.get('role') or call.get('phase') != event.get('phase')
+                or call['observation'].get('action') not in ('propose_medication_names', 'sign_medication_names')
+                or call['response'].get('action') != call['observation']['action']
+                or type(positions.get(call['sequence'])) is not int or type(event.get('sequence')) is not int
+                or not positions[call['sequence']] < event['sequence']
+                or not set(names) | set(exact) <= set(decision_names(call['response']) or ())):
+            return None
+        if event.get('superseded_call') is None:
+            if names:
+                return None
+            continue
+        key = (call['role'], call['phase'])
+        later = sorted((c for c in calls if c.get('role') == call['role'] and c['sequence'] > call['sequence']),
+                       key=lambda c: c['sequence'])
+        if (event['superseded_call'] != call['sequence'] or not names or call['sequence'] in superseded
+                or any((key, name) in looked_up for name in names) or not later
+                or type(positions.get(later[0]['sequence'])) is not int
+                or not positions[later[0]['sequence']] > event['sequence']):
+            return None
+        superseded.add(call['sequence'])
+        looked_up.update((key, name) for name in names)
+    return superseded
+
+
 def deferred_ed_proposal(attempt):
     if attempt.get('physician_finalization', {}).get('decision') == 'defer':
         suggestion = attempt.get('ai_response', {})
@@ -409,15 +451,20 @@ def execution_checks(run, profile, models):
         and all(c['observation']['action'] == ai_action and c.get('model_family') == rx['model_family']
                 for c in ai_calls))
     if name_list:
+        # A proposal or signature that a catalogue lookup superseded was an order-entry attempt (emergency-v2).
+        superseded = lookup_superseded_calls(calls, events)
         plans = actions('doctor', 'propose_medication_names')
         suggestions = actions('rx_ai', 'propose_medication_names')
         signatures = actions('doctor', 'sign_medication_names')
-        proposals = [c for c in plans + suggestions if c['response'].get('action') == 'propose_medication_names']
-        signed = [c for c in signatures if c['response'].get('action') == 'sign_medication_names']
+        proposals = [c for c in plans + suggestions if c['response'].get('action') == 'propose_medication_names'
+                     and c['sequence'] not in (superseded or ())]
+        signed = [c for c in signatures if c['response'].get('action') == 'sign_medication_names'
+                  and c['sequence'] not in (superseded or ())]
         roles = {'physician_prescribing': [], 'ai_first_prescribing': ['rx_ai'],
                  'physician_first_prescribing': ['doctor', 'rx_ai']}[rx['workflow']]
         route = sorted(proposals, key=lambda call: call['sequence'])
-        rx_ok = (signed_names_verified and bool(signed) and [c['role'] for c in route] == roles
+        rx_ok = (superseded is not None and signed_names_verified and bool(signed)
+                 and [c['role'] for c in route] == roles
                  and all(c['sequence'] < signed[0]['sequence'] for c in route))
         if len(route) == 2:
             rx_ok = rx_ok and (route[1]['observation'].get('physician_initial_medication_names')

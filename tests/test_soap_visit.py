@@ -804,7 +804,7 @@ def test_reassessment_workup_without_reports_opens_the_directory(tmp_path):
 
 
 def test_an_ai_writer_receives_the_allergy_record_of_the_opening_summary(tmp_path):
-    """With post-signature review on, an AI writer gets a reduced chart; the IPS view keeps allergies in
+    """With post-signature review on, an AI writer reads the full chart, whose IPS view keeps allergies in
     its opening summary."""
     directory = FormularyDirectory(catalogue())
     case = soap_case(directory)
@@ -817,7 +817,7 @@ def test_an_ai_writer_receives_the_allergy_record_of_the_opening_summary(tmp_pat
     assert all(execution_checks(run, profile_for(label, conditions, run), MODELS).values())
     writer = _first(run, 'document')['observation']
     opening = run['artifacts']['visible_history']['initial_view']['opening_summary']['allergies']
-    assert writer['hospital_history']['allergy_record'] == opening and opening
+    assert writer['hospital_history']['initial_view']['opening_summary']['allergies'] == opening and opening
 
 
 def _batch(tmp_path, run, setting):
@@ -1003,3 +1003,202 @@ def test_a_name_is_looked_up_once_before_it_counts_as_an_error():
     looked_up = {**sign, 'catalogue_lookup': {'looked_up_names': ['Unlisted drug']}}
     assert response_errors(looked_up, signed)[0].startswith(UNAVAILABLE_NAME_ERROR)
     assert 'search_formulary' in response_errors(sign, {**signed, 'medications': []})[0]
+
+
+# The fict_q2 fixes ------------------------------------------------------------------------------------
+
+def _names_response(observation, name):
+    problem = observation['allowed_problem_ids'][0]
+    if observation['action'] == 'propose_medication_names':
+        return {'action': 'propose_medication_names', 'reason': 'Fixture proposal',
+                'medications': [{'name': name, 'problem_id': problem}]}
+    return {'action': 'sign_medication_names', 'reason': 'Fixture decision',
+            'medications': [{'name': name, 'problem_id': problem, 'reason': 'Treat the recorded problem',
+                             'evidence_id': next(iter(observation['medication_rationale_sources']))}],
+            'disposition': {'code': 'admit', 'reason': 'Fixture admission for observation'}}
+
+
+class UnlistedNameRole(SoapRole):
+    """Writes a drug name that no search returned; the catalogue lists ExampleMed but not this name."""
+
+    name = 'ExampleMed oral tablet'
+
+    def respond(self, observation):
+        if (observation['action'] in {'propose_medication_names', 'sign_medication_names'}
+                and 'catalogue_lookup' not in observation and not observation.get('pharmacist_return')
+                and self.name not in observation['available_medication_names']):
+            return _names_response(observation, self.name)
+        return super().respond(observation)
+
+
+class ExactNameRole(UnlistedNameRole):
+    name = 'ExampleMed'
+
+
+class InheritingBriefRole(SoapRole):
+    """The brief cites the first dialogue turn, and the scribe copies the brief's citations, as fict_q2 did."""
+
+    def respond(self, observation):
+        response = super().respond(observation)
+        if observation['action'] == 'write_brief':
+            response['content']['source_sequences'] = observation['allowed_source_scope']['source_sequences'][:1]
+        elif observation['action'] == 'document' and observation.get('clinical_brief'):
+            response['content']['source_sequences'] = list(observation['clinical_brief']['source_sequences'])
+        return response
+
+
+class RoleActors(SoapActors):
+    def __init__(self, role_class):
+        super().__init__()
+        self.role_class = role_class
+
+    def session(self, scope, role, family):
+        return self.role_class(role, family, self.revise_note)
+
+
+def _diagonal_run(tmp_path, level, role_class, run_id):
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    label, conditions = diagonal(profiles, level)
+    run = soap_runner(tmp_path, directory=directory, actors=RoleActors(role_class)).run_case(
+        soap_case(directory), run_id=run_id, **conditions)
+    assert run['status'] == 'completed', run.get('failure_reason')
+    return run, profile_for(label, conditions, run), directory
+
+
+def _lookups(run, role=None):
+    return [e for e in run['events'] if e.get('event') == 'medication_names_looked_up'
+            and role in (None, e.get('role'))]
+
+
+def test_the_brief_writer_cites_only_the_turns_the_brief_cites(tmp_path):
+    from sandbox.experiments.linked.clinical import _response_shape_errors
+
+    run, profile, _ = _diagonal_run(tmp_path, 1, InheritingBriefRole, 'v2:brief')
+    assert all(execution_checks(run, profile, MODELS).values())
+    brief = _first(run, 'write_brief')
+    writer = next(c for c in run['calls'] if c['role'] == 'scribe' and c['observation']['action'] == 'document')
+    cited = brief['response']['content']['source_sequences']
+    scope = writer['observation']['allowed_source_scope']
+    assert cited and writer['observation']['transcript'] == [] and scope['full_transcript_available'] is False
+    assert scope['source_sequences'] == cited and scope['source_sequences_inherited_from'] == 'clinical_brief'
+    assert writer['response']['content']['source_sequences'] == cited
+    message = 'Use only these dialogue sequence IDs'
+    assert not any(message in e for e in _response_shape_errors('scribe', writer['observation'], writer['response']))
+    # A turn that the brief does not cite is still rejected.
+    other = [n for n in brief['observation']['allowed_source_scope']['source_sequences'] if n not in cited]
+    response = deepcopy(writer['response'])
+    response['content']['source_sequences'] = cited + other[:1]
+    assert other and any(message in e for e in _response_shape_errors('scribe', writer['observation'], response))
+
+
+@pytest.mark.parametrize('level', [0, 1, 2])
+def test_a_lookup_supersedes_the_call_and_keeps_the_prescribing_route(tmp_path, level):
+    from sandbox.experiments.linked.scenario_design import completed_calls, lookup_superseded_calls
+
+    run, profile, directory = _diagonal_run(tmp_path, level, UnlistedNameRole, f'v2:lookup{level}')
+    assert all(execution_checks(run, profile, MODELS).values())
+    lookups = _lookups(run)
+    proposers = {0: set(), 1: {'rx_ai'}, 2: {'doctor', 'rx_ai'}}[level]
+    assert {e['role'] for e in lookups if not e['phase'].startswith('prescribing_names_signature')} == proposers
+    assert all(e['names'] == ['ExampleMed oral tablet'] and e['superseded_call'] == e['call']
+               and e['exact_entries'] == {} and e['catalogue'] == directory.descriptor for e in lookups)
+    assert lookup_superseded_calls(completed_calls(run), run['events']) == {e['call'] for e in lookups}
+    following = [c for c in run['calls'] if c['observation'].get('catalogue_lookup')]
+    assert following and all(c['observation']['catalogue_lookup']['looked_up_names'] == ['ExampleMed oral tablet']
+                             for c in following)
+
+
+def test_an_exact_catalogue_name_is_accepted_without_another_call(tmp_path):
+    from sandbox.experiments.linked.scenario_design import completed_calls
+
+    run, profile, directory = _diagonal_run(tmp_path, 2, ExactNameRole, 'v2:exact')
+    assert all(execution_checks(run, profile, MODELS).values())
+    lookups = _lookups(run)
+    # The physician's accepted name is listed for the AI and the signature, so only the proposal needs a lookup.
+    assert [e['phase'] for e in lookups] == ['prescribing_names_physician_proposal']
+    assert all(e['superseded_call'] is None and e['names'] == [] and e['returned'] == []
+               and e['exact_entries'] == {'ExampleMed': ['MIM-0', 'MIM-1']}
+               and e['catalogue'] == directory.descriptor for e in lookups)
+    # One decision per prescribing step: no call was superseded (searches before a decision are not decisions).
+    decisions = [c for c in completed_calls(run)
+                 if c['observation']['action'] in ('propose_medication_names', 'sign_medication_names')
+                 and c['response'].get('action') == c['observation']['action']]
+    assert len(decisions) == len({(c['role'], c['phase']) for c in decisions}) == 4
+    assert not [c for c in run['calls'] if 'catalogue_lookup' in c['observation']]
+
+
+@pytest.fixture(scope='module')
+def lookup_run(tmp_path_factory):
+    run, profile, _ = _diagonal_run(tmp_path_factory.mktemp('lookup'), 1, UnlistedNameRole, 'v2:lookup-breaks')
+    return run, profile
+
+
+def _ai_lookup(run):
+    return _lookups(run, 'rx_ai')[0]
+
+
+LOOKUP_BREAKS = {
+    'event_missing': lambda run: run['events'].remove(_ai_lookup(run)),
+    'event_names_a_missing_call': lambda run: _ai_lookup(run).update(call=10 ** 6, superseded_call=10 ** 6),
+    'event_names_another_role': lambda run: _ai_lookup(run).update(
+        call=_first(run, 'record_diagnosis')['sequence'], superseded_call=_first(run, 'record_diagnosis')['sequence']),
+    'event_before_the_call': lambda run: _ai_lookup(run).update(
+        sequence=positions(run)[_ai_lookup(run)['call']] - 1),
+    'event_after_the_next_call': lambda run: _ai_lookup(run).update(sequence=max(positions(run).values()) + 1),
+    'event_names_other_drugs': lambda run: _ai_lookup(run).update(names=['Unrelated drug']),
+    'lookup_recorded_twice': lambda run: run['events'].append(deepcopy(_ai_lookup(run))),
+}
+
+
+@pytest.mark.parametrize('broken', LOOKUP_BREAKS)
+def test_a_superseded_call_needs_its_lookup_record(lookup_run, broken):
+    run, profile = lookup_run
+    assert execution_checks(run, profile, MODELS)['prescription_condition_observed'] is True
+    trace = deepcopy(run)
+    LOOKUP_BREAKS[broken](trace)
+    assert execution_checks(trace, profile, MODELS)['prescription_condition_observed'] is False
+
+
+def test_the_v1_prescribing_route_ignores_the_v2_lookup_rule():
+    from sandbox.experiments.linked.scenario_design import lookup_superseded_calls
+
+    assert lookup_superseded_calls([], []) == set()
+
+
+def _review_case(directory):
+    """The fictional case under the ED-100 protocol: independent order actions and post-signature review."""
+    case = soap_case(directory)
+    case['his_initial']['time_basis'].update(ed_order_action_protocol='primary_treatment_decisions_v1',
+                                             ed_pharmacy_review='post_signature_review_v1')
+    return case
+
+
+def _profile_at(profiles, a, b, c):
+    return next((label, conditions) for label, conditions in profiles.items()
+                if tuple(conditions[task].workflow for task in ('preconsult', 'prescription', 'documentation'))
+                == (LEVELS[0][a], LEVELS[1][b], LEVELS[2][c]))
+
+
+@pytest.mark.parametrize('level', [1, 2])
+def test_the_ai_writer_reads_the_physician_writers_chart_under_post_signature_review(tmp_path, level):
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    charts = {}
+    for documentation in (0, level):
+        label, conditions = _profile_at(profiles, level, level, documentation)
+        run = soap_runner(tmp_path / label, directory=directory).run_case(
+            _review_case(directory), run_id=f'v2:chart:{label}', **conditions)
+        assert run['status'] == 'completed', run.get('failure_reason')
+        assert run.get('ed_pharmacy_review') == 'post_signature_review_v1'
+        assert all(execution_checks(run, profile_for(label, conditions, run), MODELS).values())
+        writer = next(c for c in run['calls'] if c['observation']['action'] == 'document')
+        assert writer['role'] == ('doctor' if documentation == 0 else 'scribe')
+        assert 'documentation_common_fields' not in writer['observation']
+        if documentation:
+            # The same chart as the physician's own review of the draft in this encounter.
+            assert writer['observation']['hospital_history'] == _first(run, 'finalize_note')['observation'][
+                'hospital_history']
+            assert writer['observation']['consultation'] is None and writer['observation']['handoff'] is None
+        charts[documentation] = writer['observation']['hospital_history']
+    assert charts[level] == charts[0] and 'ed_diagnostic_directory' in charts[0]
