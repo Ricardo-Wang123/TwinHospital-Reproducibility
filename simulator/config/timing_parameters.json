@@ -1,0 +1,46 @@
+{
+  "version": "timing_parameters_v1",
+  "description": "Human speeds for the post-hoc timeline reconstruction (handoff/timeline.py). Each parameter has a central value and a range; draws use a triangular distribution over the range with the value as its mode. See study/SOAP_WORKFLOW.md#post-hoc-timeline-reconstruction.",
+  "parameters": {
+    "dialogue_seconds_per_word": {
+      "value": 0.263, "low": 0.237, "high": 0.289, "status": "measured",
+      "source": "PriMock57 words-and-turns model, both speakers; bootstrap 95% interval over 57 consultations (simulator/tools/primock57_timing.py)"
+    },
+    "dialogue_seconds_per_turn": {
+      "value": 1.64, "low": 1.29, "high": 2.03, "status": "measured",
+      "source": "PriMock57 words-and-turns model; bootstrap 95% interval"
+    },
+    "monologue_words_per_minute": {
+      "value": 172, "low": 163, "high": 185, "status": "measured",
+      "source": "PriMock57 physician speaking rate, median and IQR over consultations; no dictation data yet"
+    },
+    "prose_reading_words_per_minute": {
+      "value": 238, "low": 175, "high": 300, "status": "literature",
+      "source": "Brysbaert 2019, silent reading of non-fiction"
+    },
+    "chart_reading_words_per_minute": {
+      "value": 238, "low": 175, "high": 600, "status": "calibration_pending",
+      "source": "Physicians skim structured chart rows; calibrate on A1-B1-C1 to record review time, median 1.05 min per encounter (Iscoe et al. 2024)"
+    },
+    "writing_words_per_minute": {
+      "value": 60, "low": 30, "high": 150, "status": "calibration_pending",
+      "source": "Effective rate with templates and copied text; calibrate on A1-B1-C1 to documentation time, median 3.72 min per encounter (Iscoe et al. 2024). Typing speed is the lower bound."
+    },
+    "lookup_seconds": {
+      "value": 10, "low": 5, "high": 30, "status": "assumed",
+      "source": "One chart query or formulary search, excluding reading what it returns"
+    },
+    "entry_seconds": {
+      "value": 15, "low": 5, "high": 36, "status": "assumed",
+      "source": "Selecting one structured entry: a diagnosis or a medication line. Upper end from order entry, median 0.60 min per encounter (Iscoe et al. 2024)"
+    },
+    "decision_seconds": {
+      "value": 5, "low": 1.35, "high": 30, "status": "assumed",
+      "source": "One deliberate action by a physician or pharmacist; lower bound is the mental operator of the keystroke-level model"
+    },
+    "ai_latency_seconds": {
+      "value": 10, "low": 2, "high": 30, "status": "assumed",
+      "source": "Time from request to a deployed AI tool's answer; the physician waits for prescribing and documentation tools"
+    }
+  }
+}
