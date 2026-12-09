@@ -260,3 +260,62 @@ def test_emergency_v2_report_scores_dual_references_primary_lines_and_decision_m
     assert all_signed['end_to_end']['overall']['exact_matches'] == 0
     assert all_signed['end_to_end']['overall']['categories']['additional_only'] == 2
     assert all_signed['end_to_end']['overall']['categories']['omission_and_additional'] == 1
+    assert v2['paired_contrasts']['contrasts'] == []  # diagonal runs share no two-factor block
+
+
+def test_name_based_paired_contrasts_match_within_case_and_bootstrap_across_cases():
+    from handoff.ed_metrics import medication_name_paired_contrasts
+    from sandbox.experiments.linked.linked_acceptance import linked_profiles
+    from test_medication_names import MODELS
+
+    profiles_map, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles = {}
+    for label, conds in profiles_map.items():
+        cid = f'cfg:{label}'
+        profiles[cid] = {'label': label, 'config_id': cid,
+                         'conditions': {task: c.to_dict() for task, c in conds.items()}}
+
+    rows = []
+    for case_idx, (case_id, group) in enumerate((('c1', 'copd'), ('c2', 'copd'), ('c3', 'pneumonia'), ('c4', 'pneumonia'))):
+        for cfg_id, prof in profiles.items():
+            c = prof['conditions']
+            a = c['preconsult']['workflow']
+            b = c['prescription']['workflow']
+            doc = c['documentation']['workflow']
+            # Construct known effects: A2 improves diagnosis by +0.5 over A1; B2 improves primary exact match by +0.5
+            # over B1 when diagnosis is right; C2 increases unchanged drafts by +0.5 over C1.
+            dx_right = True if a == 'report_before_consultation' else (case_idx % 2 == 0)
+            exact = True if (dx_right and b == 'ai_first_prescribing') else (dx_right and case_idx % 2 == 0)
+            unchanged = True if doc == 'brief_to_note' else (case_idx % 2 == 0)
+            rows.append({
+                'case_id': case_id, 'group': group, 'config_id': cfg_id, 'status': 'completed',
+                'initial_ed_diagnosis': {'status': 'scored', 'group_match': dx_right, 'exact_code_match': dx_right},
+                'final_disposition': {'observed': 'admit', 'reference': 'admit', 'match': True},
+                'coherence': {'primary_problem_covered': True, 'all_lines_bound': True},
+                'pharmacy_returns': 0,
+                'note_edits': {'draft_confirmed_unchanged': unchanged, 'note_revision_count': 0 if unchanged else 1},
+                'work_and_time': {'physician_actions': 5, 'pharmacist_actions': 1, 'patient_reply_turns': 3},
+                'primary_problem_comparison': {'exact_match': exact, 'recall': 1.0 if exact else 0.0,
+                                               'precision': 1.0 if exact else 0.0, 'additional': []},
+                'comparison': {'exact_match': exact, 'recall': 1.0 if exact else 0.0,
+                               'precision': 1.0 if exact else 0.0, 'additional': []},
+            })
+
+    result = medication_name_paired_contrasts(rows, profiles)
+    by_key = {(item['task'], item['comparator'], item['condition']): item for item in result['contrasts']}
+
+    a_contrast = by_key['preconsult', 'direct_consultation', 'report_before_consultation']
+    dx_metric = a_contrast['metrics']['initial_diagnosis_group_match']
+    assert dx_metric['mean_difference'] == pytest.approx(0.5)
+    assert dx_metric['status'] == 'estimated' and dx_metric['eligible_patients'] == 4
+    assert 'primary_exact_match_given_correct_diagnosis' not in a_contrast['metrics']
+
+    b_contrast = by_key['prescription', 'physician_prescribing', 'ai_first_prescribing']
+    rx_metric = b_contrast['metrics']['primary_exact_match_given_correct_diagnosis']
+    assert rx_metric['mean_difference'] == pytest.approx(0.5)
+    assert rx_metric['status'] == 'estimated'
+
+    c_contrast = by_key['documentation', 'manual_documentation', 'brief_to_note']
+    edit_metric = c_contrast['metrics']['draft_confirmed_unchanged']
+    assert edit_metric['mean_difference'] == pytest.approx(0.5)
+    assert edit_metric['status'] == 'estimated'

@@ -13,9 +13,10 @@ from sandbox.experiments.linked.scenario_design import EMERGENCY_V2, execution_c
 from sandbox.experiments.linked.workflow_events import HALT_CATEGORIES, HALT_CODES
 
 from .ed_metrics import (coherence_measures, coherence_summary, compare_ed_disposition, compare_initial_ed_diagnosis,
-                         disposition_summary, initial_ed_diagnosis_summary, medication_name_process_measures,
-                         medication_name_process_summary, not_admitted_summary, note_comparisons, note_edit_measures,
-                         note_edit_summary, operation_breakdown, paper_work_measures, paper_work_summary)
+                         disposition_summary, initial_ed_diagnosis_summary, medication_name_paired_contrasts,
+                         medication_name_process_measures, medication_name_process_summary, not_admitted_summary,
+                         note_comparisons, note_edit_measures, note_edit_summary, operation_breakdown,
+                         paper_work_measures, paper_work_summary)
 from .emergency_results import PRIMARY_SCOPE, primary_regimen, product_ingredients, recorded_runs
 from .physician_sheet import read_answers
 from .prescription_reference import PrescriptionReference, SCORING_RULE, catalogue_keys
@@ -366,6 +367,7 @@ def _emergency_v2_summary(rows, profiles, spec):
         },
         'primary_problem_medication_agreement': _v2_agreement_block(rows, profiles, 'primary_problem_comparison'),
         'all_signed_medication_agreement': _v2_agreement_block(rows, profiles, 'comparison'),
+        'paired_contrasts': medication_name_paired_contrasts(rows, profiles),
     }
 
 

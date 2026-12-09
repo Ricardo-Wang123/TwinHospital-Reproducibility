@@ -663,3 +663,101 @@ def paired_contrasts(rows, settings, *, with_reference):
             outputs.append({'task': task, 'comparator': comparator, 'condition': condition, 'planned_blocks': len(pairs),
                             'metrics': estimates})
     return {'bootstrap': plan['bootstrap'], 'contrasts': outputs}
+
+
+def _name_contrast_measures(row):
+    """Numeric/binary outcomes extracted from one name-based assignment row for paired contrasts."""
+    dx = row.get('initial_ed_diagnosis') or {}
+    dx_group = dx.get('group_match') if dx.get('status') in ('scored', 'different_icd_system') else None
+    disp = (row.get('final_disposition') or {}).get('observed')
+    work = row.get('work_and_time') or {}
+    coherence = row.get('coherence') or {}
+    edits = row.get('note_edits') or {}
+
+    def comp_fields(comp, prefix):
+        if not comp or comp.get('exact_match') is None:
+            return {f'{prefix}_exact_match': None, f'{prefix}_recall': None,
+                    f'{prefix}_precision': None, f'{prefix}_has_additional': None}
+        return {
+            f'{prefix}_exact_match': float(comp['exact_match']),
+            f'{prefix}_recall': comp.get('recall'),
+            f'{prefix}_precision': comp.get('precision'),
+            f'{prefix}_has_additional': float(bool(comp.get('additional'))),
+        }
+
+    primary = comp_fields(row.get('primary_problem_comparison'), 'primary')
+    all_signed = comp_fields(row.get('comparison'), 'all_signed')
+    correct = dx_group is True
+    return {
+        'verified_closure': float(row.get('status') == 'completed'),
+        'initial_diagnosis_group_match': float(dx_group) if dx_group is not None else None,
+        'not_admitted': float(disp != 'admit') if disp is not None else None,
+        'primary_problem_covered': (float(coherence['primary_problem_covered'])
+                                    if 'primary_problem_covered' in coherence else None),
+        'pharmacy_returns': row.get('pharmacy_returns'),
+        'draft_confirmed_unchanged': (float(edits['draft_confirmed_unchanged'])
+                                      if 'draft_confirmed_unchanged' in edits else None),
+        'note_revision_count': edits.get('note_revision_count'),
+        'physician_actions': work.get('physician_actions'),
+        'pharmacist_actions': work.get('pharmacist_actions'),
+        'patient_reply_turns': work.get('patient_reply_turns'),
+        **primary,
+        **all_signed,
+        'primary_exact_match_given_correct_diagnosis': primary['primary_exact_match'] if correct else None,
+        'primary_recall_given_correct_diagnosis': primary['primary_recall'] if correct else None,
+        'primary_precision_given_correct_diagnosis': primary['primary_precision'] if correct else None,
+        'all_signed_exact_match_given_correct_diagnosis': all_signed['all_signed_exact_match'] if correct else None,
+    }
+
+
+def medication_name_paired_contrasts(rows, profiles):
+    """Within-case paired contrasts for name-based emergency-v2 batches, holding the other two stages fixed."""
+    plan = heldout_effort_plan()
+    groups = {row['case_id']: row['group'] for row in rows}
+    common = (
+        'verified_closure', 'not_admitted', 'primary_problem_covered', 'pharmacy_returns',
+        'primary_exact_match', 'primary_recall', 'primary_precision', 'primary_has_additional',
+        'all_signed_exact_match', 'physician_actions', 'pharmacist_actions', 'patient_reply_turns',
+    )
+    task_metrics = {
+        'preconsult': ('initial_diagnosis_group_match',),
+        'prescription': (
+            'primary_exact_match_given_correct_diagnosis', 'primary_recall_given_correct_diagnosis',
+            'primary_precision_given_correct_diagnosis', 'all_signed_exact_match_given_correct_diagnosis',
+        ),
+        'documentation': (
+            'draft_confirmed_unchanged', 'note_revision_count',
+            'primary_exact_match_given_correct_diagnosis', 'primary_recall_given_correct_diagnosis',
+            'primary_precision_given_correct_diagnosis', 'all_signed_exact_match_given_correct_diagnosis',
+        ),
+    }
+    outputs = []
+    for task, workflows in scenario_design.WORKFLOWS.items():
+        blocks = defaultdict(dict)
+        for row in rows:
+            conditions = profiles[row['config_id']]['conditions']
+            other = tuple(conditions[t]['workflow'] for t in scenario_design.WORKFLOWS if t != task)
+            blocks[row['case_id'], other][conditions[task]['workflow']] = _name_contrast_measures(row)
+        for comparator, condition in combinations(workflows, 2):
+            pairs = [(case_id, block[comparator], block[condition]) for (case_id, _), block in blocks.items()
+                     if comparator in block and condition in block]
+            if not pairs:
+                continue
+            estimates = {}
+            for metric in (*common, *task_metrics[task]):
+                differences = defaultdict(list)
+                for case_id, before, after in pairs:
+                    a, b = before.get(metric), after.get(metric)
+                    if a is None or b is None:
+                        continue
+                    differences[case_id].append(b - a)
+                means = {case_id: fmean(values) for case_id, values in differences.items()}
+                estimate = fmean(means.values()) if means else None
+                matched = sum(map(len, differences.values()))
+                interval = matched_effort_interval(means, groups, plan)
+                estimates[metric] = {'mean_difference': estimate, 'eligible_patients': len(means),
+                                     'matched_blocks': matched, 'missing_blocks': len(pairs) - matched,
+                                     **interval}
+            outputs.append({'task': task, 'comparator': comparator, 'condition': condition,
+                            'planned_blocks': len(pairs), 'metrics': estimates})
+    return {'bootstrap': plan['bootstrap'], 'contrasts': outputs}
