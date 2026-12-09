@@ -1,6 +1,6 @@
 # Proposal: structured note verification (`document_fact_verification_v3`)
 
-**Status:** proposal, not implemented (2026-12-08). The key-fact lists are drafted from MIMIC-Note-Extract ([Gold key facts](#gold-key-facts)). Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
+**Status:** proposal (2026-12-08). The [note format](#note-format) was built on 2026-12-09 (`soap_visit.render_note`); the rest of verifier v3 is not built. The key-fact lists are drafted from MIMIC-Note-Extract ([Gold key facts](#gold-key-facts)). Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
 
 Companion proposal: [SOAP-ordered ED workflow](SOAP_WORKFLOW.md).
 
@@ -17,10 +17,14 @@ With `--verify-document-facts`, v2 works in five steps:
 4. **Count every other line** as `unscored_lines`, without checking its content.
 5. **Check the Plan** only through two system-format lines: the final ED orders and the disposition.
 
-So v2 measures whether cited lines were copied correctly. It has three gaps:
+So v2 measures whether cited lines were copied correctly. It has five gaps:
 - it does not check free narrative, which is where omissions, negation flips and invented findings appear;
 - it does not compare the note with the decisions;
-- it does not check unsupported content against the full record.
+- it does not check unsupported content against the full record;
+- the index keeps only the first 12 facts of each section in source order, so a writer cannot cite later sources, and fact coverage is computed over the shortened index. In the first complete fictional `emergency-v2` note, twelve reassessment results were written as uncited lines;
+- it scores only writers that follow the `ID | exact text` format. In the fictional runs of 2026-12-09 the AI writers in C2 and C3 cited no facts, so their notes scored fact coverage 0, while the physician's C1 note scored 1.0.
+
+The last two are known gaps, and the code does not change for now (decided 2026-12-09). Fact coverage under v2.1 is therefore not used to compare the documentation conditions. v3 replaces copied lines with selected fact IDs ([Relation to existing code](#relation-to-existing-code)).
 
 ## Goals
 
@@ -31,7 +35,7 @@ So v2 measures whether cited lines were copied correctly. It has three gaps:
 
 ## Note format
 
-The note has fixed sections with free text inside. It keeps the four SOAP headings (`emergency.NOTE_HEADINGS`) and adds fixed headings inside S and O, one for each key-fact type.
+The note has fixed sections with free text inside. It keeps the four SOAP headings (`emergency.NOTE_HEADINGS`) and adds fixed headings inside S and O. The headings and the [key-fact types](#gold-key-facts) overlap but do not map one to one: History of Present Illness has no key-fact type, and past and family history spans two headings.
 
 | Section | Headings |
 | --- | --- |
@@ -77,7 +81,7 @@ Evidence covers everything a role could see or cite in one encounter.
 
 ### Commits
 
-Commits are the diagnosis and plan records defined in [SOAP_WORKFLOW.md](SOAP_WORKFLOW.md#commit-records); the plan holds the order and the disposition.
+Commits are the recorded diagnosis, the confirmed S/O/A note and the signed plan ([SOAP_WORKFLOW.md](SOAP_WORKFLOW.md#commit-records)); the plan holds the order and the disposition.
 
 ### Claims
 
@@ -97,7 +101,7 @@ Claims are atomic statements extracted from one note version. One claim is one c
   - ED notes add **Results** for laboratory and imaging findings, which QNOTE lacks.
   - Follow-up Information holds the disposition.
 - **`polarity`, `certainty`, `experiencer` and `time`** are matched separately. "Denies chest pain" therefore differs from "chest pain", and "mother has diabetes" differs from "has diabetes". Latif et al. found that substitution errors such as negation flips propagate most when the conversation does not repeat the information.
-- **`cited_ids`** keeps any `ID | text` citation the writer gave. Citations narrow the search but are not trusted; v2 already counts citation mismatches.
+- **`cited_ids`** keeps the fact IDs the writer selected, or the `ID | text` citations of a v2 note. Citations narrow the search but are not trusted; v2 already counts citation mismatches.
 
 ### Verdicts
 
@@ -217,7 +221,7 @@ As in v2, a draft is scored against the writer's visible sources, and a signed n
 
 ## Relation to existing code
 
-- **Kept:** the v2 `ID | text` citations; they become `cited_ids`.
+- **Changed** (decided 2026-12-09): writers no longer copy `ID | text` lines. They select fact IDs, and the system writes each selected fact's recorded text. The selected IDs become `cited_ids`. Free narrative stays and goes through extraction and judging. Omission is measured against the gold key facts, not against the capped v2 index.
 - **New:**
   - narrative extraction, which covers what v2 leaves in `unscored_lines`;
   - Plan claims;

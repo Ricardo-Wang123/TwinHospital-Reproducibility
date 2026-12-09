@@ -29,13 +29,13 @@ The selected workflow controls when the physician sees each tool's output. [AI t
 | Stage | Action |
 | --- | --- |
 | Registration and intake | Create a patient and encounter. The assigned intake condition determines when the physician can read an AI report. |
-| Consultation and prescribing | The physician assesses the main problem and reads the eligible chart evidence. Comorbidities, allergies, and prior medication inform selection. The physician then signs a nonempty prescription using the shared formulary. Before every signature, the simulator returns duplicate regimen lines to the original physician for merging with their reasons. The pharmacist reviews the signed version. The physician addresses each returned concern and re-signs the revised prescription at the same decision. |
+| Consultation and prescribing | The physician assesses the main problem and reads the eligible chart evidence. Comorbidities, allergies, and prior medication inform selection. The physician then signs a nonempty prescription using the shared formulary. On the structured-order path, the simulator returns duplicate regimen lines to the original physician for merging with their reasons before every signature; a name-based signature that repeats a name gets a format error instead. The pharmacist reviews the signed version. The physician addresses each returned concern and re-signs the revised prescription at the same decision. |
 | Documentation | Each writer receives the original ED reports the treating physician has reviewed. C2 adds the physician’s dictation. C3 adds the encounter dialogue and the physician’s addendum. The treating physician reviews and signs the note. |
-| ED disposition and closure | The physician chooses the destination before reviewing the note. Match the signed prescription and locked document to the current patient and encounter and recover the disposition from the signed content. |
+| ED disposition and closure | The physician chooses the destination after the first complete draft, with the draft in view, and then reviews and signs the note. Match the signed prescription and locked document to the current patient and encounter and recover the disposition from the signed content. |
 
-During consultation, the physician can inspect dated results, ask the patient about symptoms and medication use, and retrieve historical records. The physician reads the verified opening summary and searches dated chart evidence by keyword when additional information is needed. OpenHIS retains prior signed versions, records inactive withdrawn lines, and identifies the current version. The episode uses the final approved version. The historical medication reference is reserved for scoring.
+During consultation, the physician can inspect dated results, ask the patient about symptoms and medication use, and retrieve historical records. The physician reads the verified opening summary and searches dated chart evidence by keyword when additional information is needed. On the structured-order path, OpenHIS retains prior signed versions, records inactive withdrawn lines, and identifies the current version; name-based runs write only the approved list, and returned versions stay in the trace. The episode uses the final approved version. The historical medication reference is reserved for scoring.
 
-`emergency-v2` changes this sequence. The physician records the diagnosis after the interview, and the S, O and A note is written and confirmed before prescribing. The names and the disposition are signed together, and the system writes the Plan after pharmacist approval. From the consultation start, the physician, the scribe and the AI tools see the triage vital signs and the released ED results with their values. [Changes by condition](../study/README.md#emergency-v2)
+`emergency-v2` changes this sequence. The physician records the diagnosis after the interview, and the S, O and A note is written and confirmed before prescribing. The names and the disposition are signed together, and the system writes the Plan after pharmacist approval. From the consultation start, every input of the physician, the documentation and prescribing tools and the pharmacist shows the triage vital signs and the released ED results with their values. [Changes by condition](../study/README.md#emergency-v2)
 
 ## Source
 
@@ -98,7 +98,7 @@ cp -n config/provider.custom.example.json "$PROVIDER"
 | `generation_policy.models` | Provide one entry for each model. Set its supported token-limit field, context and completion sizes, and request parameters. |
 | `pricing_cny_per_million_tokens`, `pricing_evidence` | Set the input and output rates, including billed reasoning, and record their source. The template's zero rates are for a no-charge local endpoint. |
 
-The API must return assistant JSON, the model identifier, completion status and token counts. The [Ollama profile](config/provider.ollama.example.json) uses Gemma 4 26B for clinical roles and Gemma 4 12B for AI tools, with 262,144 context tokens and a 32,768-token completion ceiling. Install the specified model variants before using this profile. For restricted datasets, set `ED_DATA_POLICY` to the endpoint's processing record. [Processing record template](config/data_policy.example.json)
+The API must return assistant JSON, the model identifier, completion status and token counts. The [Ollama profile](config/provider.ollama.example.json) uses Gemma 4 26B for clinical roles and Gemma 4 12B for AI tools, with 262,144 context tokens and a 32,768-token completion ceiling. Install the specified model variants before using this profile. Real cases of the `emergency-v2` study are planned on Qwen3.8-27B-FP8, served by vLLM and reached at a loopback address; its profile is not built yet ([models and data handling](../study/SOAP_WORKFLOW.md#models-and-data-handling)). For restricted datasets, set `ED_DATA_POLICY` to the endpoint's processing record. [Processing record template](config/data_policy.example.json)
 
 ### Run the comparison
 
@@ -122,11 +122,66 @@ RUN="$WORK/ed_01/run.local.json"
 
 Enter the API key at the hidden prompt. A loopback endpoint without authentication accepts a local placeholder. Keep OpenHIS running through the state audit, which reads each signed order, locked note and disposition record back from OpenHIS. The ED summary and private encounter comparisons appear under `$WORK/ed_01/ed_results/`. [Report contents and denominators](../results/README.md)
 
-The flag `--verify-document-facts` enables source citations at drafting and review, preserves a receipt for the assisted intake report, and scores the first note and native locked note separately. It requires `--medication-names-only`. The citation instructions change the draft text, and the physician sees the first complete draft when choosing the disposition. All reports and traces containing source text remain within the authorized data environment. [Verification and denominators](../results/README.md#document-fact-verification)
+The report charges fixed seconds per activity. To rebuild physician time from the traces at measured human speeds, run `.venv/bin/python -m handoff.timeline "$WORK/ed_01" --output "$WORK/ed_01/timeline.json"` after the audit. Its parameters are in [config/timing_parameters.json](config/timing_parameters.json), and it compares workflows within cases. Keep its output with the run outputs. [Post-hoc timeline reconstruction](../study/SOAP_WORKFLOW.md#post-hoc-timeline-reconstruction)
+
+The flag `--verify-document-facts` enables source citations at drafting and review, preserves a receipt for the assisted intake report, and scores the first note and native locked note separately. It requires `--medication-names-only`. The citation instructions change the draft text. In `emergency-v1` the physician sees the first complete draft when choosing the disposition. All reports and traces containing source text remain within the authorized data environment. [Verification and denominators](../results/README.md#document-fact-verification)
 
 To run the SOAP-ordered design, pass `--scenario-design emergency-v2` with `--medication-names-only`. Name-only runs of either design need `--his-interface native` or `fhir-r4`, because the WS/T 846.8 order message needs a dose. `--prescribing-diagnosis` chooses what the prescriber treats: `own_assessment`, the default, uses the physician's recorded diagnoses, and `assigned` uses the assigned ED diagnosis. `configure` writes the setting into `run.local.json`. The runner records it in the run specification and in every result, and refuses it for other designs. [Visit order and checks](../study/SOAP_WORKFLOW.md#implementation)
 
 The separate nine-condition medication/disposition protocol remains available through `handoff.rx_study` and `handoff.rx_batch`. Its assignments and results belong to that protocol.
+
+### Recover an interrupted comparison
+
+A comparison can end early in two ways:
+- **Stop.** A frozen model service, the budget, an operator stop file or a workflow halt ends the runner normally, and the runner writes the batch summary.
+- **Runner exit.** A power loss, crash or kill leaves the batch without a summary and its OpenHIS observation session open.
+
+```sh
+# After a runner exit only:
+.venv/bin/python -m handoff.run --config "$RUN" close
+# After any early end:
+.venv/bin/python -m handoff.run --config "$RUN" plan-recovery --batch ed_01_r1 --output "$WORK/ed_01_r1"
+RUN_R1="$WORK/ed_01_r1/run.local.json"
+.venv/bin/python -m handoff.run --config "$RUN_R1" check
+.venv/bin/python -m handoff.run --config "$RUN_R1" run --execute
+.venv/bin/python -m handoff.run --config "$RUN_R1" audit --observe-native
+.venv/bin/python -m handoff.run --config "$RUN_R1" report --reference "$ED_COHORT/reference.private.json"
+```
+
+**`close`**
+- It writes the summary of an exited runner. It dispatches nothing.
+- It refuses a batch that a live runner still holds.
+- An attempt that saved its result before the exit is recorded from that result, as the runner would have recorded it.
+- An assignment that was in flight is recorded as `interrupted_process_exit`. It is never continued, because its hospital effects are unknown.
+- It ends the observation session only if no OpenHIS request was in flight. Otherwise the instance stays quarantined until the write is reconciled, and `plan-recovery` refuses.
+
+**`plan-recovery`**
+- It writes a new run configuration.
+- The configuration reuses the source configuration's inputs, provider profile, key file, OpenHIS instance and budget ledger. The cost cap therefore covers the whole chain, and a recovery after a budget stop does not launch until the ledger is reviewed.
+- It gets its own batch, model-call log and launcher state, and a fresh dispatch window of the same length.
+- The output directory must lie outside the checkout or in a Git-ignored path.
+- Do not run `provision` again.
+
+The recovery batch reruns, as new encounters, only assignments without a final result:
+
+| Source status | Rerun |
+| --- | --- |
+| `not_run_*`: never started | Yes |
+| `interrupted_process_exit`, `interrupted_requires_audit`, `waiting_retry`, `stopped_provider` or `stopped_budget`, or a failure from `ProviderUnavailable` or `BudgetExceeded` | Yes |
+| A technical failure within the retry limit whose fresh retry did not finish, or was never queued because the batch ended first | Yes |
+| `completed`, `failed`, `incomplete_clinical_decision`, `driver_error`, or `waiting_retry` at its retry limit | No |
+
+An assignment with a final result is never rerun, including a failed one. Choosing reruns by outcome would bias the comparison.
+
+**Running the recovery batch**
+- It copies the source batch's frozen intake reports, so all workflows of a case keep one shared report.
+- The runner refuses a recovery batch whose specification differs from the source in anything other than the batch name and the dispatch window. That includes the code hashes, so do not change the code between a batch and its recovery. [Module](sandbox/experiments/linked/batch_recovery.py)
+
+**Reports and audits**
+- `report` on the recovery configuration merges the chain. Each assignment's row comes from the last batch that ran it.
+- The summary's `interruption_recovery` lists the batches and what each recovery batch reran.
+- A recovery batch can itself be closed and recovered.
+- Audit each batch with its own configuration. `audit --observe-native` checks only that batch's encounters.
 
 ### Baseline visits and alternative references
 
@@ -146,7 +201,7 @@ compares the active ingredients in the documented primary regimen with those of 
 catalogue products. It reports coverage gaps separately for literal names and active ingredients.
 Agreement at the ingredient level does not establish agreement on dose, route or formulation.
 
-Adding `--quick` to `handoff.inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. Set `--workers` at configuration time to select parallelism. [Workflow definitions](../study/README.md)
+Adding `--quick` to `handoff.inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. Set `--workers` at configuration time to select parallelism. With more than five workers, a remote endpoint must space request starts at least one second apart. A loopback endpoint, such as local Ollama or an SSH tunnel to a vLLM server, is not paced. [Workflow definitions](../study/README.md)
 
 To run one baseline visit per case, choose `--mode linked` with its own batch name and output directory. Use `provision`, `set-key`, `run --execute`, `status` and `audit --observe-native`. The batch directory includes `batch_summary.json` and an index to each encounter's `run.json`.
 
@@ -162,3 +217,15 @@ From the simulator directory, after installing the runtime, generate and freeze 
 ```
 
 These commands check case preparation and input packing without model calls. The outpatient fixture uses the built-in simulated formulary.
+
+A fictional ED case tries either ED design on any endpoint, because it holds no credentialed data. It has the same layout as a prepared ED case: a patient story that the chart repeats, three report waves and one prescribing checkpoint at ED departure. Its formulary uses generic names (`FICT-` codes), and its diagnosis list uses public ICD-10-CM titles. Its reference is a plausible answer for the invented case, not a clinician judgement.
+
+```sh
+.venv/bin/python -m handoff.prepare_synthetic_ed --output "$WORK/fict-ed"
+.venv/bin/python -m handoff.inputs pack \
+  --manifest "$WORK/fict-ed/manifest.json" --assets "$OPENHIS" --output "$WORK/fict-ed-inputs" \
+  --diagnosis-catalog "$WORK/fict-ed/diagnosis_mapping.json" --catalog "$WORK/fict-ed/catalog.json" \
+  --fixture "$WORK/fict-ed/products.sql" --fixture "$WORK/fict-ed/conditions.sql"
+```
+
+Configure it as in [Run the comparison](#run-the-comparison), without `--data-policy`, and pass `--reference "$WORK/fict-ed/reference.fictional.json"` to `report`. The report requires MIMIC directory products only for batches with MIMIC cases.

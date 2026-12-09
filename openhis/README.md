@@ -2,7 +2,7 @@
 
 The three-stage ED study registers the visit, verifies its final pharmacy-approved medication names, and reads back the physician-signed, locked ED note and disposition. [Current study](../study/README.md)
 
-TwinHospital uses OpenHIS 2.0.5 to register outpatient visits, store signed orders and notes, and record simulated cash payments. The `outpatient-v2` run guide uses the TwinHospital FHIR R4 operation bridge. The bridge translates each request into an OpenHIS business operation and returns the recorded state.
+TwinHospital uses OpenHIS 2.0.5 to register visits and store signed orders and notes. The legacy `outpatient-v2` workflow also records simulated cash payments. The run guide uses the TwinHospital FHIR R4 operation bridge. The bridge translates each request into an OpenHIS business operation and returns the recorded state.
 
 The native registration service creates an ambulatory OpenHIS registration for the simulated ED encounter. This registration links the approved order, the locked note and ED disposition to the same patient and visit.
 
@@ -36,11 +36,11 @@ export TH_OPENHIS_PORT=28082
 
 ## Database and clinical dictionaries
 
-The startup database uses the matching OpenHIS schema, software terminology, frequencies, access roles, and settings. The virtual institution, registration service, self-pay contract, document type, and pharmacy routing are defined in [reader-bootstrap.sql](../simulator/deploy/openhis-experiment/reader-bootstrap.sql). Provisioning adds local role accounts, a rolling schedule, and the simulated formulary. Patients, encounters, prescriptions, notes, and transactions start empty. [Schedule](../simulator/deploy/openhis-experiment/reader-schedule.sql) · [Formulary fixture](../simulator/deploy/openhis-experiment/experiment-fixtures.sql)
+The startup database uses the matching OpenHIS schema, software terminology, frequencies, access roles, and settings. The virtual institution, registration service, self-pay contract, document type, and pharmacy routing are defined in [reader-bootstrap.sql](../simulator/deploy/openhis-experiment/reader-bootstrap.sql). Provisioning adds local role accounts, a rolling schedule, and the simulated formulary. It also registers the ED disposition form type (`TH_ED_DISPOSITION`) when the seed lacks it. OpenHIS creates documents of an unregistered type but shows them without a type name. Patients, encounters, prescriptions, notes, and transactions start empty. [Schedule](../simulator/deploy/openhis-experiment/reader-schedule.sql) · [Formulary fixture](../simulator/deploy/openhis-experiment/experiment-fixtures.sql)
 
 The reader runtime includes five simulated products and a diagnosis catalogue. Product entries distinguish dose units from dispensing units. Prices and stock belong to the simulated institution. Inputs that add products or diagnoses also supply matching catalogue entries and provisioning fixtures. [Product mappings](../simulator/deploy/openhis-experiment/catalog_mapping.json) · [Diagnosis mappings](../simulator/deploy/openhis-experiment/diagnosis_mapping.json)
 
-OpenHIS creates new patient and encounter identifiers for each assignment. [Encounter records and read-back](#encounter-records) · [OpenHIS connector](../simulator/sandbox/experiments/linked/native_his.py)
+OpenHIS creates new patient and encounter identifiers for each assignment. [Encounter records and read-back](#records-supported-across-protocols) · [OpenHIS connector](../simulator/sandbox/experiments/linked/native_his.py)
 
 ## Hospital interfaces
 
@@ -48,7 +48,7 @@ TwinHospital maintains the queue, imported chart, dialogue, handoff, and review 
 
 Each assignment starts from a frozen case with a fresh agent context and fresh identifiers for the patient, encounter, and business records. The trace connects the retrieved handoff to the consultation, review or encoding feedback to prescription revisions, and the signed order to the charges used in simulated settlement. [Case format](../data/README.md)
 
-The run guide sets `--his-interface fhir-r4` for `outpatient-v2`. Choose `--his-interface wst-846` when configuring a batch to use the SOAP profile. ED runs with `--medication-names-only` cannot use `wst-846` or `fhir-r4+wst-8468`, because their order message needs a dose and its unit. [Batch configuration](../simulator/README.md#run-an-experiment)
+The run guide sets `--his-interface fhir-r4` for the ED comparison. Choose `--his-interface wst-846` when configuring a batch to use the WS/T service profile over SOAP 1.2. ED runs with `--medication-names-only` cannot use `wst-846` or `fhir-r4+wst-8468`, because their order message needs a dose and its unit. [Batch configuration](../simulator/README.md#run-an-experiment)
 
 ### FHIR R4 workflow operations
 
@@ -79,7 +79,7 @@ The batch specification freezes the profile. Wire records identify the national 
 
 ### Paired interface comparisons
 
-The main comparison uses FHIR R4. For an optional transport comparison, run WS/T on the same cases, dictionaries, clinical configurations, and model settings. Give each transport its own batch, ledger, model evidence, and OpenHIS records. Match by source case and clinical configuration and report the assigned encounters and verified payments for each transport. [Paired protocol analysis](../simulator/tools/compare_protocol_runs.py)
+The main comparison uses FHIR R4. The WS/T order message needs a dose, so a transport comparison applies to `outpatient-v2` and other structured-order runs, not to the name-based ED designs. For an optional transport comparison, run WS/T on the same cases, dictionaries, clinical configurations, and model settings. Give each transport its own batch, ledger, model evidence, and OpenHIS records. Match by source case and clinical configuration and report the assigned encounters and verified payments for each transport. [Paired protocol analysis](../simulator/tools/compare_protocol_runs.py)
 
 ### Records supported across protocols
 
@@ -87,8 +87,8 @@ The main comparison uses FHIR R4. For an optional transport comparison, run WS/T
 | --- | --- |
 | Registration | OpenHIS returns the patient and encounter identifiers. TwinHospital records the queue entry against that encounter. |
 | Consultation | The adapter confirms the attending physician and reception state. The physician selects diagnoses from the available catalogue. |
-| Prescribing | The physician signs a nonempty, deduplicated prescription. The ED protocol sends each version for review and permits physician revisions within the decision. The adapter reads back the superseded and current versions, the states of withdrawn medication lines, and the linked pharmacy reviews. |
-| Documentation | The physician submits the final note. The adapter retrieves the locked version and checks its encounter binding. |
+| Prescribing | The physician signs a nonempty, deduplicated prescription. The ED protocol sends each version for review and permits physician revisions within the decision. On the structured-order path the adapter reads back the superseded and current versions, the states of withdrawn medication lines, and the linked pharmacy reviews. In name-based runs, which both ED designs use, only the approved name list reaches OpenHIS; returned versions and pharmacist reviews stay in the trace. |
+| Documentation | The physician submits the final note. In `emergency-v2` the system writes the Plan and locks the note under the physician's account, without a further physician call. The adapter retrieves the locked version and checks its encounter binding. |
 | Settlement | The cashier operation retrieves the medication charges attached to the signed order, records local cash settlement, and checks the payment and amount. |
 
 ## Build the backend from source

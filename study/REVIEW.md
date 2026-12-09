@@ -2,14 +2,17 @@
 
 ## Review the study path
 
-1. Read [the nine workflow conditions](README.md), [the ED case inputs](../data/README.md) and [the outcome definitions](../results/README.md).
-2. Follow the [encounter runner](../simulator/sandbox/experiments/linked/clinical.py) from the verified opening IPS through intake, targeted chart search, the single prescription decision, pharmacy review and note signature. The physician uses verified IPS entries directly and searches by keyword when a decision requires additional evidence. The rationale identifies its factual sources. A search with no match leaves the fact unknown. Check the [response contracts](../simulator/sandbox/experiments/linked/response_contracts.py) and [model routing](../simulator/sandbox/experiments/linked/actors.py).
-3. Inspect the [prescription encoding](../simulator/sandbox/experiments/linked/order_encoding.py) and [OpenHIS port](../simulator/sandbox/experiments/linked/native_his.py). Before signature, identical regimen lines are returned to the same physician. Explicit pharmacy returns produce revisions within the same decision. Approval can carry monitoring advice. The superseded version and withdrawn lines remain in the native history. In name-based runs only the approved name list reaches OpenHIS, and returned versions remain in the trace.
-4. Check the [closure verifier](../simulator/sandbox/experiments/linked/emergency.py) and measurement code ([name-based runs](../simulator/handoff/medication_name_results.py) · [product-code runs](../simulator/handoff/emergency_results.py)) for native read-backs and evaluation scope. Confirm that the reference and agent inputs are separate.
-5. Inspect the [document verifier](../simulator/sandbox/experiments/linked/document_fact_verification.py). Check the frozen intake report against the elicited facts, the first note against the writer’s evidence, and the locked note against the treating physician’s evidence. Separate the authored Plan from the order appended by OpenHIS.
-6. Run the [fictional input check](../simulator/README.md#fictional-example) and the focused tests. Run a live test in a separate local OpenHIS instance with a fresh experiment name.
+The study reports `emergency-v2`. `emergency-v1` stays in the code for earlier runs.
 
-From the repository root, use Python 3.12 with the simulator dependencies and pytest:
+1. Read [the workflow conditions](README.md), [the SOAP-ordered design](SOAP_WORKFLOW.md), [the ED case inputs](../data/README.md) and [the outcome definitions](../results/README.md).
+2. Follow the [visit order](../simulator/agents/coordinator.py) into the [`emergency-v2` visit](../simulator/sandbox/experiments/linked/soap_visit.py). The physician interviews the patient. The reassessment results are then released, and the physician records the diagnosis alone. The S, O and A sections are written and confirmed. The names are signed with the disposition. The system then writes the Plan and locks the note. The physician reads the opening summary and searches dated chart evidence by keyword. A search with no match leaves the fact unknown. Check the [response contracts](../simulator/sandbox/experiments/linked/response_contracts.py) and the [model routing](../simulator/sandbox/experiments/linked/actors.py).
+3. Inspect [name-based prescribing](../simulator/sandbox/experiments/linked/medication_names.py) and the [drug-to-evidence binding](../simulator/sandbox/experiments/linked/medication_rationale.py). Each signed name cites a recorded problem and the evidence the prescriber saw. The pharmacist reviews every signed version and returns concerns to the same physician. Only the approved name list reaches OpenHIS. Returned versions remain in the trace.
+4. Check the [execution checks](../simulator/sandbox/experiments/linked/scenario_design.py) and `soap_visit.CHECKS`, which prove from the trace that the assigned workflow happened. Check the closure verifier (`soap_visit.verified_closure`), which proves completion by OpenHIS readback. Confirm that the evaluator references never reach a role or tool input ([input boundary](../simulator/sandbox/experiments/visibility.py)).
+5. Inspect the [document verifier](../simulator/sandbox/experiments/linked/document_fact_verification.py) and the [name-based report](../simulator/handoff/medication_name_results.py). The verifier scores the intake report against the elicited facts and each note version against the evidence available to its author.
+6. Inspect [interruption recovery](../simulator/sandbox/experiments/linked/batch_recovery.py). A recovery batch reruns only assignments without a final result, and the report merges the batches ([procedure](../simulator/README.md#recover-an-interrupted-comparison)).
+7. Run the [fictional input check](../simulator/README.md#fictional-example) and the tests. Run a live test in a separate local OpenHIS instance with a fresh batch name.
+
+From the repository root, use Python 3.12 with the simulator dependencies and pytest, on macOS or Linux. On Windows, use WSL.
 
 ```sh
 PYTHONPATH=simulator python -m pytest -q tests
@@ -17,8 +20,10 @@ PYTHONPATH=simulator python -m pytest -q tests
 
 ## Clinician assessment
 
-Within the authorized data environment, run `python -m handoff.clinician_review` from the simulator directory with the prepared cohort, a fresh output directory and a private path for tabular inputs. The review pages show the principal-condition stratum, preprescription clinical evidence, medication history and the fixed allergy record. Tabular inputs list the same orderable products as the simulator.
+The `emergency-v2` medication reference is a clinician form with one answer per case ([evaluation references](../data/README.md#evaluation-references-for-emergency-v2)).
 
-The opening medication section lists documented entries. An undocumented opening list is labeled `No medication record`. The opening status and the results of any targeted medication queries are preserved separately. Medication records released later become queryable at their recorded availability time.
+To collect further judgments within the authorized data environment, run `python -m handoff.clinician_review` from the simulator directory. Give it `--cohort`, a fresh `--output` directory and a private `--sheet-inputs` path. The review pages show the principal-condition stratum, the clinical evidence before prescribing, the medication history and the fixed allergy record. The tabular inputs list the same orderable products as the simulator.
 
-Reviewers independently enter whether medication is indicated, the indicated formulary names, complete reasonable alternatives, and the clinical basis or missing information. Preserve independent judgments for adjudication. Historical regimen agreement remains available as a separate outcome. Individual case packets and reviewer annotations use the same credentialed-data environment as the cohort.
+The opening medication section lists documented entries. An undocumented opening list is labeled `No medication record`. Medication records released later become queryable at their recorded availability time.
+
+Reviewers independently enter whether medication is indicated, the indicated formulary names, complete reasonable alternatives, and the clinical basis or missing information. Preserve independent judgments for adjudication. Case packets and reviewer annotations stay in the same credentialed-data environment as the cohort.

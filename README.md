@@ -20,17 +20,25 @@ TwinHospital is a hospital simulation framework that combines virtual hospital m
 
 ## Emergency department visit
 
-1. Select the index ED visit and freeze three separate views. The patient view contains source-reported facts, the physician starts with prior history and triage, and the evaluator holds the documented primary-condition regimen and disposition. During consultation, the physician can request recorded results from the same ED stay.
-2. Register the encounter. Cross the three consultation conditions with the three prescribing and three documentation conditions. Each configuration gets its own encounter and role memory.
-3. After reviewing the eligible chart evidence, the treating physician signs one nonempty prescription selected from the hospital formulary. The pharmacist reviews it. An approval can carry monitoring advice. An explicit return goes to the same physician for revision within the same decision.
-4. The same physician chooses the ED disposition, reviews the clinical note and signs it. Completion requires matching readbacks of the prescription and locked note, including the disposition, for this encounter.
-5. After closure, verify the facts reported at intake and in each SOAP version against the sources available to its author. Compare the medication names in the final pharmacy-approved order with the documented names for the primary ED condition. Compare the signed disposition with the source disposition. Report encounter completion and historical agreement separately.
+The study reports the SOAP-ordered design, `emergency-v2`. Its decisions run S/O → Assessment → Plan.
+
+1. Select the index ED visit and freeze separate views. The patient view contains source-reported facts, and the physician starts with prior history and triage. The evaluator-only references stay outside every input: the source ED diagnosis and disposition, a clinician medication form, and arrival key facts from MIMIC-Note-Extract. The one exception is the control setting `--prescribing-diagnosis assigned`, which gives the prescribing steps the source ED diagnosis.
+2. Register the encounter. Cross the three consultation, documentation and prescribing conditions. Each configuration gets its own encounter and role memory.
+3. The treating physician interviews the patient and reads the results released when the consultation opens. The later results are then released, and the physician records the diagnosis.
+4. The S, O and A sections of the note are written under the documentation condition, and the physician confirms them.
+5. The physician selects medication names for the recorded problems under the prescribing condition and signs them with the decision to admit or discharge. The pharmacist reviews them. A return goes to the same physician.
+6. After approval, the system writes the Plan from the approved order and the disposition, and the note is locked. Completion requires matching readbacks of the order, the locked note and the disposition for this encounter.
+7. With `--verify-document-facts`, the facts in the intake report and the note are checked during the visit against the sources available to each author. After closure, the report compares the diagnosis with the source ED diagnosis, the signed names with a reference and the disposition with the source disposition, and reports encounter completion and agreement separately. Scoring the names against the clinician form in the same report as the source diagnosis and disposition is not built yet ([implementation order](study/SOAP_WORKFLOW.md#implementation-order), step 3).
+
+`emergency-v1`, the design of the earlier runs, signs the medications before the note is written and prescribes for an assigned diagnosis. [Why the order changed](study/SOAP_WORKFLOW.md#why-change-the-order)
+
+The code still runs `emergency-v1` unless a run selects `--scenario-design emergency-v2`. The `emergency-v2` report measures, the local-model runtime and the 15-encounter trial are not built yet ([implementation order](study/SOAP_WORKFLOW.md#implementation-order)).
 
 [Document verification and denominators](results/README.md#document-fact-verification) · [Data and source boundaries](data/README.md) · [Workflow conditions](study/README.md) · [Run the ED comparison](simulator/README.md#run-an-experiment) · [Outcomes](results/README.md)
 
 ## Workflow comparison
 
-The `emergency-v1` design crosses three choices at each of the consultation, prescribing, and documentation stages. The full comparison assigns **27 encounters per source case**. For a given case, the encounters share its starting inputs and model settings. Each encounter has fresh agent contexts and separate OpenHIS records.
+Both ED designs cross three choices at each of the consultation, prescribing, and documentation stages. The full comparison assigns **27 encounters per source case**. For a given case, the encounters share its starting inputs and model settings. Each encounter has fresh agent contexts and separate OpenHIS records.
 
 | Stage | Conditions |
 | --- | --- |
@@ -38,7 +46,7 @@ The `emergency-v1` design crosses three choices at each of the consultation, pre
 | Prescribing | Physician decision, AI proposal for physician review, or physician proposal with AI feedback. |
 | Documentation | Physician-written note, AI draft from physician dictation, or AI draft from the encounter dialogue and physician addendum. |
 
-To compare a choice at one stage, pair encounters from the same case with the other two stages held fixed. The comparison examines recorded clinical artifacts, modeled workload, and verified encounter completion.
+To compare a choice at one stage, pair encounters from the same case with the other two stages held fixed. The comparison examines recorded clinical artifacts, modeled workload, and verified encounter completion. The name-based report, which both ED designs use, does not compute these paired contrasts yet; `simulator/handoff/timeline.py` computes them for physician time ([post-hoc timeline reconstruction](study/SOAP_WORKFLOW.md#post-hoc-timeline-reconstruction)).
 
 ## Prepare your own dataset
 
@@ -52,6 +60,6 @@ The [case preparation guide](data/README.md#index-ed-encounter) describes the ho
 
 ## Reproducibility and review
 
-The software archive contains the simulator, OpenHIS deployment assets, case preparation, reporting and review tooling. Use the fictional example for an initial installation check. For a credentialed study, obtain the source data through PhysioNet and prepare the cohort in the authorized environment. The primary-condition prescription and disposition in the source serve as historical comparisons. Clinical judgments about alternatives can be collected independently using the clinician review protocol.
+The software archive contains the simulator, OpenHIS deployment assets, case preparation, reporting and review tooling. Use the fictional example for an initial installation check. For a credentialed study, obtain the source data through PhysioNet and prepare the cohort in the authorized environment. The source ED diagnosis and disposition serve as historical comparisons. The medication reference is a clinician form, answered for each case's principal disease before seeing the source prescriptions.
 
 [Run the fictional example](simulator/README.md#fictional-example) · [Review the implementation](study/REVIEW.md) · [Data access](data/README.md)

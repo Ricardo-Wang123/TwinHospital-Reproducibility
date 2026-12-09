@@ -1,6 +1,6 @@
 # Proposal: SOAP-ordered ED workflow (`emergency-v2`)
 
-**Status:** plan agreed on 2026-12-08. The evaluation references, a clinician medication form and MIMIC-Note-Extract, were added the same day ([References](#references)). The same day the physician's chart lost the patient's own sentences ([Rules](#rules)), and the scoring scope of the clinician form was deferred ([Open decisions](#open-decisions)). Step 2, the decision chain with execution checks 1–6 and 8–10, was implemented on 2026-12-09 in `soap_visit.py` and tested with fictional fixtures ([Implementation](#implementation)). A code review the same day made the checks and the response validation stricter ([Execution checks](#execution-checks)). After the first fictional run, also on 2026-12-09, the physician, the scribe and the AI tools see the released ED results with their values (execution check 11), and a medication name missing from the listed catalogue names is looked up once before it counts as an error ([Rules](#rules)). Its acceptance run on the OpenAI profile, the report, the local model and a 15-encounter trial follow ([Implementation order](#implementation-order)). Line numbers refer to commit `3f1a2b3`; functions added since then are named without line numbers. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. `emergency-v1` stays unchanged in the code; this design runs as a new design version. The study reports `emergency-v2` alone ([No comparison with `emergency-v1`](#no-comparison-with-emergency-v1)).
+**Status:** plan agreed on 2026-12-08. The evaluation references, a clinician medication form and MIMIC-Note-Extract, were added the same day ([References](#references)). The same day the physician's chart lost the patient's own sentences ([Rules](#rules)), and the scoring scope of the clinician form was deferred ([Open decisions](#open-decisions)). Step 2, the decision chain with execution checks 1–6 and 8–10, was implemented on 2026-12-09 in `soap_visit.py` and tested with fictional fixtures ([Implementation](#implementation)). A code review the same day made the checks and the response validation stricter ([Execution checks](#execution-checks)). After the first fictional run, also on 2026-12-09, the physician, the documentation and prescribing tools and the pharmacist see the released ED results with their values (execution check 11), and a medication name missing from the listed catalogue names is looked up once before it counts as an error ([Rules](#rules)). Its acceptance run on the OpenAI profile, the report, the local model and a 15-encounter trial follow ([Implementation order](#implementation-order)). Line numbers refer to commit `3f1a2b3`; functions added since then are named without line numbers. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. `emergency-v1` stays unchanged in the code; this design runs as a new design version. The study reports `emergency-v2` alone ([No comparison with `emergency-v1`](#no-comparison-with-emergency-v1)).
 
 Companion proposal: [structured note verification](NOTE_VERIFIER.md).
 
@@ -46,8 +46,8 @@ The `emergency-v1` note does not follow SOAP. The order treats the assigned diag
 ## Principles
 
 1. **Record before orders.** As in a hospital information system, the physician records the diagnosis and confirms the S, O and A sections of the note before choosing any medication. The medications and the disposition are then decided together, and the Plan section is written from them.
-2. **Commits.** The diagnosis, the confirmed S/O/A note and the signed plan are commits: versioned, structured records that cite evidence IDs. A step reads only commits made before it.
-3. **Ownership.** The treating physician owns every commit. AI tools and the pharmacist propose or object; only the physician commits. Each actor writes to OpenHIS under its own account ([Hospital accounts](#hospital-accounts)).
+2. **Commits.** The diagnosis, the confirmed S/O/A note and the signed plan are commits: versioned, structured records. Each signed plan line cites the evidence the prescriber saw; the diagnosis and the note carry no evidence IDs ([Commit records](#commit-records)). A step reads only commits made before it.
+3. **Ownership.** The treating physician owns every commit. AI tools and the pharmacist propose or object; only the physician commits. In phase 2 each actor writes to OpenHIS under its own account; until then every write uses the `emergency-v1` accounts ([Hospital accounts](#hospital-accounts)).
 4. **One pass.** Each encounter has one diagnosis and one confirmed S/O/A note. A pharmacist return leads to a new signature of the names and the disposition; the diagnosis and the note stay.
 5. **Information parity.** An AI tool sees the same evidence as the physician at the same step. A factor contrast then does not mix in a difference in information. `emergency-v1` breaks parity in two places when `post_signature_review` is on. AI tool calls retrieve up to two admission histories of other MIMIC patients (`historical_examples`, `clinical.py:737-748`). The physician's `assess` call receives the option guide for the five study groups (`clinical_guidance`, `clinical.py:749-753`), which turns the assessment into a choice among the study's groups. `emergency-v2` gives no role retrieved histories and keeps the guide out of the assessment.
 6. **Two release times.** Evidence is released at the same two points in every workflow: the first wave when the consultation opens, the reassessment wave after the consultation and before the diagnosis ([Release timing](#release-timing)). Reports without provable availability before ED departure are not shown.
@@ -88,30 +88,30 @@ flowchart TD
 | 3 | O, A | Read the reassessment results, released now in every workflow. Record the diagnosis. Chart queries are allowed; patient questions are not. | Physician alone | — | OpenHIS diagnoses (`consultation.save`) |
 | 4 | S, O, A | Write the S, O and A sections. The physician reviews and confirms them. | Physician or documentation tool | C1, C2, C3 | OpenHIS note version |
 | 5 | P | Select medication names for the recorded problems. | Physician, with or without the prescribing tool | B1, B2, B3 | Proposals, advice |
-| 6 | P | Sign the names and the admission decision, admit or not, together. The pharmacist reviews the names against the record. Returns go to the same physician. The patient is still in the ED: "admit" is the decision to admit, not the stay. | Physician, pharmacist | — | OpenHIS order, pharmacist review, admission decision |
-| 7 | Record | Before the patient leaves the ED, the system writes the approved names and the disposition into the Plan. The physician signs, and the note is locked. | System, physician | — | OpenHIS locked note |
+| 6 | P | Sign the names and the admission decision, admit or not, together. The pharmacist reviews the names against the record. Returns go to the same physician. The patient is still in the ED: "admit" is the decision to admit, not the stay. | Physician, pharmacist | — | OpenHIS order and disposition record; pharmacist reviews in the trace (in OpenHIS in phase 2) |
+| 7 | Record | Before the patient leaves the ED, the system writes the approved names and the disposition into the Plan. The system locks the note under the physician's account; the physician makes no further call. | System | — | OpenHIS locked note |
 | 8 | | Read back the order, the note and the disposition. | System | — | Closure |
 
 **S and O inside step 2.** The design does not separate S from O inside step 2. ED physicians see triage vital signs first, then alternate between questions and results. The boundary that matters is the diagnosis in step 3.
 
-**Decisions, note and sources.** Every source case was admitted. The physician makes two decisions, whether to admit and which medications to give, and writes the ED note: S, O and A in step 4, the Plan in step 7. The discharge summary supplies the patient's presentation, released at the start. The note is verified against the released sources, and its S and O key facts come from MIMIC-Note-Extract. Clinicians answered the medication reference for each case's principal disease ([References](#references)). The ward stay is not simulated.
+**Decisions, note and sources.** Every source case was admitted. The physician makes two decisions, whether to admit and which medications to give, and writes the ED note: S, O and A in step 4, the Plan in step 7. The discharge summary supplies the patient's presentation, released at the start. The note is verified against the released sources, and its S and O key facts are to come from MIMIC-Note-Extract. Clinicians answered the medication reference for each case's principal disease ([References](#references)). The ward stay is not simulated.
 
 **No departure loop.** `emergency-v1` reviews `ed_closing_reports` before the disposition (`prepare_ed_closing_evidence`). This design drops that loop. The reports lack provable availability before ED departure, and every case in the cohort was admitted, so the disposition gains little from them.
 
 ### Rules
 
 - **Hidden inputs.** No step sees retrieved histories of other patients, and step 3 does not see the study's option guide. Under the default setting, steps 5 and 6 do not see `ed_prescribing_target`; the target stays evaluator-only. The [assigned-diagnosis control](#assigned-diagnosis-control) is the only exception.
-- **Patient story.** In `emergency-v1`, each present-illness sentence of the patient view is also a first-wave chart row of kind `ed_collateral_history` (`simulator/handoff/mimic_ed_note.py:192`), and the physician's referral-record query returns these rows (`clinical.py:1968-1972`). The physician can read the story without asking, which weakens the consultation contrast (A1–A3). `emergency-v2` leaves every chart row that repeats a patient fact out of the physician's and the tools' views (decided on 2026-12-08). The story then reaches the physician only through the patient or the intake report.
-- **Results shown.** In `ips_on_demand` cases, which include the ED-100 cohort and the fictional case, the opening view gives only the number of current observations and the names of the tests. The `emergency-v1` physician reads a value only through a `read_history` search with a term, and in the first fictional run of `emergency-v2` (2026-12-09) the physician read no result value. `emergency-v2` therefore loads the triage measurement panel (`current_encounter_measurements`) when the consultation opens. It shows the released ED results with their values (`ed_results`, read back from OpenHIS) in every physician, scribe and AI-tool input that follows: the presentation block (`ed_workup` without the story rows, and `ed_diagnostic_reports`) from the consultation start, and the reassessment block (`ed_reassessment_workup`, `ed_reassessment_reports`) from its release. The presentation block also holds the home medication history, the triage reason and the repeat vital signs of `ed_workup`. Closing reports stay withheld, and no patient input holds the results. The writer's fact index lists them as Objective facts, and each row is an evidence source for the medication rationale.
-- **Catalogue names.** A proposed or signed medication name that `available_medication_names` lacks is looked up once in the catalogue, and the prescriber chooses again from the returned entries. A name that was looked up before is an error. Searching first with `search_formulary` remains possible.
+- **Patient story.** In `emergency-v1`, each present-illness sentence of the patient view is also a first-wave chart row of kind `ed_collateral_history` (`simulator/handoff/mimic_ed_note.py:192`), and the physician's referral-record query returns these rows (`clinical.py:1968-1972`). The physician can read the story without asking, which weakens the consultation contrast (A1–A3). `emergency-v2` leaves these rows out of the physician's and the tools' views (decided on 2026-12-08): every `ed_collateral_history` row that shares a source with a patient fact (`soap_visit.physician_chart`). The story then reaches the physician only through the patient or the intake report. The home-medication rows from which the patient's medication facts are built (`patient_medications.py`) stay in the chart.
+- **Results shown.** In `ips_on_demand` cases, which include the ED-100 cohort and the fictional case, the opening view gives only the number of current observations and the names of the tests. The `emergency-v1` physician reads a value only through a `read_history` search with a term, and in the first fictional run of `emergency-v2` (2026-12-09) the physician read no result value. `emergency-v2` therefore loads the triage measurement panel (`current_encounter_measurements`) when the consultation opens. It shows the released ED results with their values (`ed_results`, read back with `history.query` from the chart imported at registration) in every later input of the physician, the documentation and prescribing tools and the pharmacist: the presentation block (`ed_workup` without the story rows, and `ed_diagnostic_reports`) from the consultation start, and the reassessment block (`ed_reassessment_workup`, `ed_reassessment_reports`) from its release. The presentation block also holds the home medication history, the triage reason and the repeat vital signs of `ed_workup`. Closing reports stay withheld, and neither the patient nor the intake tool receives the results. The writer's fact index lists them as Objective facts, and each row is an evidence source for the medication rationale.
+- **Catalogue names.** A proposed or signed medication name that `available_medication_names` lacks is looked up in the catalogue. That list holds the names proposed earlier in the decision and the names that searches returned. An exact catalogue name is accepted at once, and the lookup records its catalogue entries. For any other name the call is superseded, and the prescriber chooses again from the entries returned for it. A name that was looked up before is an error. Searching first with `search_formulary` remains possible.
 - **Prescriber inputs.** Steps 5 and 6 receive the recorded diagnoses, the confirmed S/O/A note and the chart. An error in the note that the physician did not correct can therefore reach the order. The design intends this, and the verifier traces it ([error provenance](NOTE_VERIFIER.md#error-provenance)).
-- **Writer inputs.** In step 4, every writer receives the recorded diagnoses, and the A section restates them. C1–C3 differ in who drafts and in how S and O information reaches the drafter: the physician's own writing, physician dictation, or the full dialogue with a physician addendum.
+- **Writer inputs.** In step 4, every writer receives the recorded diagnoses, and the A section restates them. Every writer reads the same chart as the C1 physician writer, also with `post_signature_review` on, where `emergency-v1` narrows an AI writer's chart to the demographics and the allergy record. C1–C3 differ in who drafts and in how S and O information reaches the drafter: the physician's own writing, physician dictation, or the full dialogue with a physician addendum.
 - **Plan.** The Plan section comes from the approved order and the disposition. It is written after approval, because a pharmacist return can change the names. No factor varies it.
 - **Fixed order after approval.** After approval the order is fixed: there is one prescribing decision per encounter, as in `emergency-v1`.
 
 ### Release timing
 
-- **First wave.** The first ED results are released when the consultation opens, as in `emergency-v1`. In `emergency-v2` every later physician, scribe and AI-tool input shows them with their values ([Rules](#rules)), and so does the reassessment wave once released.
+- **First wave.** The first ED results are released when the consultation opens, as in `emergency-v1`. In `emergency-v2` every later input of the physician, the documentation and prescribing tools and the pharmacist shows them with their values ([Rules](#rules)), and so does the reassessment wave once released.
 - **Reassessment wave.** It is released after the consultation and before the diagnosis.
   - In `emergency-v1` it arrived with the prescribing decision (`prepare_ed_prescribing`, `clinical.py:3586-3595`). In the ED-100 cohort that decision coincides with ED departure in all 100 cases.
   - Released before the diagnosis, it gives the diagnosis, the note and the order the same evidence: what was known at departure. The factor A interview runs on the first wave.
@@ -119,15 +119,15 @@ flowchart TD
 
 ### Implementation
 
-`soap_visit.run_visit` runs steps 2–8 after registration and intake (`simulator/agents/coordinator.py`). `--scenario-design emergency-v2` requires `--medication-names-only`, and `--prescribing-diagnosis` sets the [prescribing setting](#assigned-diagnosis-control), default `own_assessment`. Name-only runs need `--his-interface native` or `fhir-r4`, because the WS/T 846.8 order message needs a dose. In `emergency-v2` the system prompts of the physician and the documentation tool list the actions `interview` and `record_diagnosis` and give the S/O/A note order (`SOAP_NOTE_ORDER`, `agents/base_agent.py`); the `emergency-v1` prompts are unchanged. A role input that holds `ed_prescribing_target` stops the visit, unless it is a prescribing input under `assigned` (`soap_visit.finish_role_input`).
+`soap_visit.run_visit` runs steps 2–8 after registration and intake (`simulator/agents/coordinator.py`). `--scenario-design emergency-v2` requires `--medication-names-only`, and `--prescribing-diagnosis` sets the [prescribing setting](#assigned-diagnosis-control), default `own_assessment`. Name-only runs need `--his-interface native` or `fhir-r4`, because the WS/T 846.8 order message needs a dose. In `emergency-v2` the physician's system prompt also lists the actions `interview` and `record_diagnosis` (`response_contracts.DESIGN_ROLE_ACTIONS`), and the system prompts of the physician and the documentation tool give the S/O/A note order (`SOAP_NOTE_ORDER`, `agents/base_agent.py`); the `emergency-v1` prompts are unchanged. A role input that holds `ed_prescribing_target` stops the visit, unless it is a prescribing input under `assigned` (`soap_visit.finish_role_input`).
 
 | Step | Code | Physician response |
 | --- | --- | --- |
 | 0 | `register()` imports the chart from `soap_visit.physician_chart`, without the rows that repeat a patient fact and without the closing sections. | — |
 | 2 | `soap_visit.consult`, action `interview`. The consultation opens with the triage measurement panel and the presentation results (`soap_visit.release_results`). | `ask` with `recipient: patient`, `read_history` or `end_interview` |
 | 3 | `_Execution.release_reassessment_wave` releases the reassessment reports and workup and adds them to `ed_results`, then the action `record_diagnosis`. `soap_visit.record_diagnosis` saves the diagnoses. The problems are the saved diagnoses that the hospital catalogue maps, numbered `p1`…`pn`, primary first; a save without readback stops the visit. | `read_history` or `assessment_complete` |
-| 4 | `soap_visit.document_soa`. The writer returns `content.sections` with `content.source_sequences`, and its fact index lists the released results as Objective facts and the recorded problems as Assessment facts. The application renders the note with the fixed headings, the problem lines at the top of A and a pending Plan. | `finalize_note`: accept, or revise the sections |
-| 5–6 | `medication_names.sign_and_review`. Each name cites a `problem_id` from `allowed_problem_ids`; under `assigned`, the only problem is `t1`, the assigned diagnosis. On approval, the disposition becomes its own locked record (`encounter.record_disposition`). A format correction keeps each name's `problem_id` and the signed disposition. A name that `available_medication_names` lacks is looked up once (`medication_names.lookup_page`), and the next input lists the returned entries with `catalogue_lookup`. | Names with `problem_id`, reason and evidence, and `disposition: {code: admit or discharge, reason}` |
+| 4 | `soap_visit.document_soa`. The writer returns `content.sections` with `content.source_sequences`, and its fact index lists the released results as Objective facts and the recorded problems as Assessment facts. Under C2 the writer sees the brief instead of the dialogue, and `content.source_sequences` may cite only the dialogue turns that the brief cites (`allowed_source_scope.source_sequences_inherited_from: clinical_brief`). The application renders the note with the fixed headings, the problem lines at the top of A and a pending Plan. | `finalize_note`: accept, or revise the sections |
+| 5–6 | `medication_names.sign_and_review`. Each name cites a `problem_id` from `allowed_problem_ids`; under `assigned`, the only problem is `t1`, the assigned diagnosis. On approval, the disposition becomes its own locked record (`encounter.record_disposition`). A format correction keeps each name's `problem_id` and the signed disposition. A name that `available_medication_names` lacks is accepted if it is an exact catalogue name. Any other name is looked up once (`medication_names.lookup_page`), and the next input lists the returned entries with `catalogue_lookup`. Each lookup is recorded as `medication_names_looked_up`. | Names with `problem_id`, reason and evidence, and `disposition: {code: admit or discharge, reason}` |
 | 7 | `soap_visit.lock_note`. The system writes the Plan as a new note version and attests the note under the doctor account. The attestation counts as documentation work. | None |
 | 8 | `soap_visit.verified_closure`. | — |
 
@@ -176,6 +176,8 @@ Plan (step 6). Medication lines extend the existing drug-to-evidence binding (`m
 
 A pharmacist return produces `plan:v2`, which supersedes `plan:v1`. Under the `assigned` setting, the prescribing input names the target as problem `t1`, and each line cites `t1`.
 
+The built records differ from these sketches. A recorded problem holds `problem_id`, `code`, `display`, `system`, `certainty` and `primary` (`soap_visit.problem_list`), with no label or evidence IDs. A plan version is `<prefix>:medication-names:N`. Each signed line cites one evidence item (`medication_rationale.py`), and the prescribing input binds the version to the recorded diagnoses and the confirmed note by their hashes (`soap_visit.record_hashes`), not by `based_on`.
+
 ## Evaluation
 
 The evaluation has three layers: decisions, the note and the process. It uses three evaluator-only references and no practice norms. It reports `emergency-v2` alone.
@@ -186,11 +188,11 @@ The evaluation has three layers: decisions, the note and the process. It uses th
 | --- | --- | --- |
 | Source ED diagnosis and disposition | `reference.private.json`: the first-ranked ED diagnosis (`ed_primary_icd`) and the ED disposition | Diagnosis agreement; the not-admitted rate |
 | Clinician medication form | One answer per case: the drugs a clinician would give for the named principal disease at the prescribing time, chosen before seeing the source prescriptions. An answer is a list or an expression such as `a and (b or c)` over catalogue names (`physician_sheet.read_answers`). | Name agreement |
-| Arrival key facts | MIMIC-Note-Extract 1.0, trimmed to the fields that describe the patient on arrival (`data/preparation/trim_note_extract.py`), limited to released facts and reviewed by a clinician | Note omission ([NOTE_VERIFIER.md](NOTE_VERIFIER.md#gold-key-facts)) |
+| Arrival key facts | MIMIC-Note-Extract 1.0, trimmed to the fields that describe the patient on arrival (`data/preparation/trim_note_extract.py`). Limiting them to released facts and a clinician's review are planned with the verifier. | Note omission ([NOTE_VERIFIER.md](NOTE_VERIFIER.md#gold-key-facts)) |
 
 - **The source's ED medications are not a scoring reference.** They stay in `reference.private.json`. They mix drugs for every problem treated in the ED, while the form answers for the principal disease. The two references agree exactly in 8 of the 100 cases and share no name in 30.
 - **The form resolves against the catalogue.** One answer named a drug outside the frozen catalogue. A working copy corrects its spelling, all 100 answers then resolve, and the original stays beside it ([data/README.md](../data/README.md#evaluation-references-for-emergency-v2)).
-- **The references stay outside the input bundle.** Only the report and the verifier read them. No role or tool input contains them.
+- **The references stay outside the input bundle.** Only the report and the verifier are to read them; neither reads them yet (steps 3 and 7 of the [implementation order](#implementation-order)). No role or tool input contains them.
 
 ### Decisions
 
@@ -199,18 +201,25 @@ The evaluation has three layers: decisions, the note and the process. It uses th
 | Diagnosis agreement | All | Does the consultation condition change the diagnosis? | Factor A |
 | Name agreement given a correct diagnosis | Correct diagnoses | Once the diagnosis is right, are the right medications chosen? | Factors B and C |
 | End-to-end name agreement | All | Is the final order right? | All factors together |
-| Coherence | All | Does every signed line cite a recorded problem, and does the primary problem have a line or a stated reason for none? | Execution check 3, also reported as a rate |
+| Coherence | All | Does every signed line cite a recorded problem, and does the primary problem have a line? A problem without a line gets the fixed Plan text "no medication signed for this problem"; no reason is recorded. | Execution check 3, also reported as a rate |
 | Not admitted | All | How often does the physician not admit? Every source case was admitted. | Safety, by workflow; not accuracy |
 
 - **Correct diagnosis** means group agreement: the physician's primary code falls in the same study group as the source ED diagnosis (`diagnosis_group` in `simulator/handoff/ed_metrics.py`). Exact-code agreement is reported beside it.
-- **ICD versions.** The diagnosis catalogue is ICD-10-CM, and 11 of the 100 source diagnoses are ICD-9-CM. `ed_metrics.DIAGNOSIS_GROUPS` maps both systems, so group agreement can cross them. Exact-code agreement covers the 89 ICD-10-CM references only.
+- **ICD versions.** The diagnosis catalogue is ICD-10-CM, and 11 of the 100 source diagnoses are ICD-9-CM. `ed_metrics.DIAGNOSIS_GROUPS` maps both systems, but `score_primary_diagnosis` marks a cross-system pair `different_icd_system` and leaves it out of the rates, so the 11 ICD-9-CM references drop out of group agreement as well. Counting group agreement across systems is a planned change (the `ed_metrics.py` row of [Code changes](#code-changes)). Exact-code agreement covers the 89 ICD-10-CM references only.
 - **Why the split serves B and C only.** The diagnosis is recorded in step 3, before documentation (step 4) and prescribing (step 5), so neither factor can change it. A B or C contrast within correct diagnoses therefore conditions on something the factor cannot affect. Factor A does change the diagnosis, so A is compared on diagnosis agreement and end-to-end agreement, never within the split.
 - **Wrong diagnoses** are counted by workflow and not scored further. In this cohort a wrong group rarely leaves a right order. Across groups, the source medications share only two antibiotics, ceftriaxone and azithromycin, and only 5 of the 100 source ED stays code a second study-group condition.
-- **Name measures** are the existing ones (`compare_names` in `simulator/handoff/medication_name_results.py`): exact agreement, omission only, addition only, both, recall and precision. The reference is the clinician form. Which signed lines it scores is an open decision ([Open decisions](#open-decisions)).
+- **Name measures** are the existing ones (`compare_names` in `simulator/handoff/medication_name_results.py`): exact agreement, omission only, addition only, both, and the matched, missing and additional names. `PrescriptionReference` also computes recall and precision, but the name-based report does not show them yet. The reference is the clinician form. Which signed lines it scores is an open decision ([Open decisions](#open-decisions)).
 
 ### Note
 
 The verifier checks the confirmed S/O/A note and the locked note against the released sources and the commits ([NOTE_VERIFIER.md](NOTE_VERIFIER.md)). It reports source-cited support and coverage of atomic facts, omission of the arrival key facts, and drift from the recorded diagnosis, the approved order and the disposition.
+
+**Known gaps (decided on 2026-12-09).** The study does not use the fact coverage of `document_fact_verification_v2.1` to compare the documentation conditions, because of two gaps:
+
+- The writer's fact index keeps at most 12 facts per section (`document_fact_verification.MAX_FACTS_PER_SECTION`), in source order. With the released results shown, the Objective candidates often exceed 12, and the later ones, such as the reassessment reports, are left out of the index. The writer still sees those results, but a line that states one carries no fact ID and is not scored, and coverage counts only the indexed facts.
+- No check requires a writer to cite fact IDs. In the fictional runs of 2026-12-09 the C2 and C3 AI writers cited none, while the C1 physician writer cited them, so coverage across C1–C3 measured format compliance.
+
+The code stays as it is until the verifier step (step 7 of the [implementation order](#implementation-order)). That step changes the format: the model selects fact IDs, and the system writes out each fact's recorded text. Verifier v3 checks the free narrative ([NOTE_VERIFIER.md](NOTE_VERIFIER.md)).
 
 ### Process
 
@@ -240,17 +249,17 @@ Add to `scenario_design.execution_checks()` (`scenario_design.py:310`):
 2. Under `own_assessment`, no prescribing input contains `ed_prescribing_target`; under `assigned`, every prescribing input contains it. Each prescribing input carries the hashes of the recorded diagnoses and of the confirmed note version.
 3. Each signed line has a `problem_id` in the recorded diagnoses, or `t1` under `assigned`.
 4. The disposition is signed with the approved names, before the note is locked.
-5. The locked Plan matches the approved order and the disposition, and the locked A section matches the recorded diagnoses. Drift is recorded for every note. Missing evidence counts as a failure, not a pass.
+5. The locked Plan matches the approved order and the disposition, and the locked A section matches the recorded diagnoses. A mismatch fails the check; a drift measure for every note comes with the verifier. Missing evidence counts as a failure, not a pass.
 6. No call input contains a report from `ed_closing_reports`.
 7. Each OpenHIS write is made under the account of the actor that the trace records. No tool account signs, attests, reviews or locks. This check comes with the [hospital accounts](#hospital-accounts), in phase 2.
 8. The reassessment wave is released after the last consultation turn and before the diagnosis call. No patient question follows it.
 9. No role input contains retrieved histories of other patients, and the diagnosis call contains no option guide.
-10. No physician or tool input contains a chart row that repeats a patient fact.
-11. Every physician, scribe and AI-tool input from the consultation on shows the triage measurements and exactly the result blocks released before it, as read back from OpenHIS. No patient input contains them.
+10. No physician or tool input contains an `ed_collateral_history` row that shares a source with a patient fact.
+11. From the consultation on, every input of the physician and the documentation and prescribing tools shows the triage measurements and exactly the result blocks released before it, as read back with `history.query`. No patient input contains them.
 
 The checks are `soap_visit.CHECKS`: 1 `record_before_prescribing`, 2 `prescribing_inputs_follow_setting`, 3 `signed_lines_cite_problems`, 4 `disposition_signed_with_names`, 5 `locked_note_matches_record`, 6 `closing_reports_withheld`, 8 `reassessment_released_before_diagnosis`, 9 `information_parity`, 10 `patient_story_withheld`, 11 `objective_record_shown`. `scenario_design.execution_checks()` adds them for every `emergency-v2` run, and `soap_visit.documentation_observed` replaces the documentation check. Chart pages omit source references (`chart_projection.py`). Checks 6 and 10 therefore search role inputs and trace events for the chart record references that the withheld rows would carry (`HistoryChart.record_refs`), as well as for their source references. A test imports a chart that keeps the story rows and confirms that check 10 fails.
 
-The checks read every journaled call, including responses that failed validation. Check 9 requires one call record per journaled call, with the observation hash taken at the call, and missing evidence fails every check. Check 1 orders the completed diagnosis call, the saved diagnoses, the writer's completed call, the first saved note version, the confirmation and the first prescribing call. Check 4 requires the same disposition in each signed version, its signature event and the pharmacist's input, and one approval, order save, order attestation, disposition record and note lock, in that order. Check 5 also requires the Plan revision of the confirmed note version, with the locked content, before the lock. Check 8 requires the reassessment directory to open exactly when the case has reassessment reports or workup. `soap_visit.documentation_observed` requires the dictation or addendum in the writer's input to equal the physician's response. Check 11 requires one release event per block, carrying the hash of the block shown, with the presentation block after the measurement panel and before the first consultation call, and the reassessment block after the last interview turn and before the diagnosis call. The opening summary read at registration is exempt. Each check fails on a deliberately broken trace in `tests/test_soap_visit.py`.
+The checks read every journaled call, including responses that failed validation. Check 9 requires one call record per journaled call, with the observation hash taken at the call, and missing evidence fails every check. Check 1 orders the completed diagnosis call, the saved diagnoses, the writer's completed call, the first saved note version, the confirmation and the first prescribing call. Check 4 requires the same disposition in each signed version, its signature event and the pharmacist's input, and one approval, order save, order attestation, disposition record and note lock, in that order. Check 5 also requires the Plan revision of the confirmed note version, with the locked content, before the lock. Check 8 requires the reassessment directory to open exactly when the case has reassessment reports or workup. `soap_visit.documentation_observed` requires the dictation or addendum in the writer's input to equal the physician's response. Check 11 requires one release event per block, carrying the hash of the block shown, with the presentation block after the measurement panel and before the first consultation call, and the reassessment block after the last interview turn and before the diagnosis call. The physician's report-reading calls are exempt: `prepare_consultation`, which reads the opening summary before the consultation and the intake report under A2 and A3, and `request_ed_source_inventory`. The prescribing-condition check of `scenario_design.execution_checks` counts a proposal or signature only if no catalogue lookup superseded it (`scenario_design.lookup_superseded_calls`). A superseded call needs its lookup record: the record names the call, matches its role and phase, follows it and precedes the role's next call, and no name is looked up twice in one decision. A missing or mismatched record fails the check. Each check fails on a deliberately broken trace in `tests/test_soap_visit.py`.
 
 ## Hospital accounts
 
@@ -259,7 +268,7 @@ OpenHIS requires two different people for some paired steps: preparing and issui
 | Step | Actor | `emergency-v1` | `emergency-v2` |
 | --- | --- | --- | --- |
 | Registration, payment | System | Cashier and doctor accounts | Unchanged |
-| Intake report (A2, A3) | Intake tool | Trace only; the bridge has no operation for it | A document under the tool's account |
+| Intake report (A2, A3) | Intake tool | Saved and read through `handoff.save` and `handoff.read` in the runtime sidecar store, outside OpenHIS | A document under the tool's account |
 | Diagnosis; order and note signatures; note lock | Physician | Doctor account | Unchanged |
 | Note draft (C2, C3) | Documentation tool | Saved under the doctor account (`native_his.py:605`); only the trace records the author | A draft under the tool's account, confirmed under the doctor account |
 | Prescribing advice (B2, B3) | Prescribing tool | Trace only | Unchanged; advice is not a hospital record |
@@ -289,7 +298,7 @@ Step 2 made these changes on 2026-12-09, except the rows for the report (`ed_met
 | `clinical.py` `documentation` (4833) | Split it into two phases: S, O and A before prescribing; Plan, signature and lock after approval. Remove the draft-time disposition (4956-4957). Built as `soap_visit.document_soa` and `soap_visit.lock_note`; `documentation` keeps the `emergency-v1` behavior. |
 | `clinical.py` `role_response` (737-753) | Information parity: no retrieved histories for any role, and no `clinical_guidance` for `assess`. |
 | `clinical.py` chart views of `ed_collateral_history` (1968-1972, 3152) | Leave out the rows that repeat a patient fact ([Rules](#rules)). |
-| `clinical.py` `open_consultation`, `release_reassessment_wave` | Show the triage measurement panel and the released ED results, with values, in every later physician, scribe and AI-tool input. Built as `soap_visit.release_results`, after the first fictional run. |
+| `clinical.py` `open_consultation`, `release_reassessment_wave` | Show the triage measurement panel and the released ED results, with values, in every later input of the physician, the documentation and prescribing tools and the pharmacist. Built as `soap_visit.release_results`, after the first fictional run. |
 | `medication_names.py:188-211` | Under `own_assessment`, replace the target and scope text with the recorded diagnoses and the confirmed note; under `assigned`, keep the target. Require `problem_id` in proposals and advice. |
 | `medication_names.py` `sign_and_review` | Sign the disposition with the names. Give the pharmacist the record. |
 | `medication_names.py` `choose` | Look up once a proposed or signed name that the listed catalogue names lack, and ask again (`lookup_page`). |
@@ -311,7 +320,7 @@ Step 2 made these changes on 2026-12-09, except the rows for the report (`ed_met
 
 ## Workload and human–AI attribution
 
-`emergency-v1` charges a fixed number of seconds per activity (`clinical.DEFAULT_TIMING`, timing source `constructed_uncalibrated`, charged in `_Execution.activity()`). A note review therefore costs 35 seconds whatever the length of the draft. The physician and the AI tools may also be the same model; they differ only in role, information and authority. As a result, efficiency claims rest on assumptions rather than measured human behavior.
+Both ED designs charge a fixed number of seconds per activity (`clinical.DEFAULT_TIMING`, timing source `constructed_uncalibrated`, charged in `_Execution.activity()`). The table has been in the code since the first commit and cites no source. A note review therefore costs 35 seconds whatever the length of the draft. The physician and the AI tools may also be the same model; they differ only in role, information and authority. As a result, efficiency claims rest on assumptions rather than measured human behavior.
 
 The plan separates three questions.
 
@@ -319,29 +328,169 @@ The plan separates three questions.
    - **Same model** for roles and tools: remaining differences come from the workflow structure.
    - **Swapped models:** exchange the role and tool models.
    - **Null tool:** the tool step runs but returns neutral content, which separates the effect of an extra step from the effect of AI content.
-   - **Error injection:** put known errors in tool outputs (a wrong drug, an allergy conflict, an invented finding) and measure detection, correction and false alarms. Because the errors are known, scoring is automatic.
-2. **How much physician work does a workflow need?** Replace the constants with costs computed from the trace after the run:
-   - reading time from words read;
-   - writing time from words written;
-   - review time from draft length and edits;
-   - costs for lookups and dialogue turns.
-
-   Take parameter ranges from time-motion studies and calibrate them with clinicians. Because these costs are computed after the run, they can be revised without rerunning encounters. Report intervals, not single values.
-3. **What happens over a shift?** Feed the per-encounter work into a discrete-event model of an ED shift, with arrivals drawn from MIMIC-IV-ED times.
+2. **How much physician work does a workflow need?** Rebuild each encounter's timeline from its trace after the run, at measured human speeds ([Post-hoc timeline reconstruction](#post-hoc-timeline-reconstruction)). The reconstruction ignores `active_seconds`. Report intervals, not single values.
+3. **What happens over a shift?** Feed the reconstructed timelines into a discrete-event model of an ED shift, with arrivals drawn from MIMIC-IV-ED times.
    - Model fatigue as a time-on-shift multiplier on durations and a decline in error detection.
    - Take parameters from the literature and run a sensitivity analysis.
    - Do not prompt the physician agent to act tired. The prompt would then set the outcome, and the argument would be circular.
 
-A small clinician arm gives the strongest evidence: three to five ED physicians, ten to twenty encounters each, a few conditions, with timing and error-injection detection. The source-blinded sheet in `simulator/handoff/clinician_review.py` is a starting point.
+A small clinician arm gives the strongest evidence: three to five ED physicians, ten to twenty encounters each, a few conditions, with timing. The source-blinded sheet in `simulator/handoff/clinician_review.py` is a starting point.
 
 Report workflow effects measured in the simulation separately from projected efficiency, which depends on the stated assumptions.
+
+### Post-hoc timeline reconstruction
+
+Decided on 2026-12-09. The simulation runs as fast as the model allows and never paces itself to human speed. Measured `wall_seconds` reflect GPU load and up to 32 concurrent workers, so they are not human time. Instead, each encounter's trace is rebuilt after the run into a timeline at human speeds. Parameters can change without rerunning encounters.
+
+**Input.** The trace already holds what the reconstruction needs:
+- every model call with its full input (`observation`), its output (`response`), `status`, `schema_correction_attempt` and `replayed_from_checkpoint` (`clinical.py` `role_response`);
+- the dialogue (`transcript`), each utterance with its speaker and text. Its `available_at_ms` only orders utterances; it is not speaking time (`clinical.py` `say`);
+- numbered events.
+
+**Rules.**
+
+1. **Human actions only.** Drop calls that did not complete: responses that failed validation and were corrected, failed and interrupted calls. They are model artifacts. A completed correction is the action and counts once. A call replayed on resume stands for an action taken before the interruption and also counts once.
+2. **Reading counts new content.** A model call receives its whole context every time, while a person reads each item once. Split each role input into units: a line of free text, or a record of short fields such as a result row. Count a unit the first time that role receives it, by normalized text. A role's own earlier words and the dialogue it took part in are already known. Observation keys fall into five classes:
+   - protocol: instructions, response contracts, budgets and identifiers; never read;
+   - interface: pick lists and search indexes such as the diagnosis catalogue and the drug-name list; using them is a look-up, not reading;
+   - dialogue: read only by a role that did not take part, for example the intake transcript shown to the physician;
+   - prose: reports, drafts, advice and returns, at the prose reading rate;
+   - chart: chart views, records and result tables, at the chart reading rate. A result table is read as one record per row, with the fields its rows share.
+
+   Inside a record, only content fields are read; codes, references, time qualifiers and reading guidance are not. A key or a prose field outside these lists is counted and reported, never dropped.
+3. **Each event is charged to an actor.**
+
+   | Event | Physician | Patient | Pharmacist |
+   | --- | --- | --- | --- |
+   | AI intake (A2, A3) | — | Speaking and listening | — |
+   | Consultation | Asking and listening | Listening and answering | — |
+   | A report, chart rows, a draft or advice | Reading | — | — |
+   | Pharmacist review | — (the physician can see another patient) | — | Reading and deciding |
+
+   The main outcome is physician busy time per encounter, split into talking, reading prose, reading the chart, writing, dictating, editing, looking up, entering and deciding. Patient time and elapsed time are secondary.
+4. **Durations.**
+
+   | Action | Duration | Parameter |
+   | --- | --- | --- |
+   | Consultation and AI intake dialogue | 0.263 s per content word of both speakers + 1.64 s per turn. Turn-taking, pauses and overlap are included. | Fitted on PriMock57 and checked by leave-one-out ([Validation](#validation-on-real-consultations)) |
+   | Monologue: C2 dictation, C3 addendum | Words ÷ physician speaking rate | Measured from consultation recordings; no dictation data yet |
+   | Read prose: reports, drafts, advice, returns | New words ÷ prose reading rate | Literature |
+   | Read the chart: views, records, result tables | New words ÷ chart reading rate | Calibrated to ED record review time |
+   | Write: C1 note, edits to a draft | Words ÷ effective writing rate | Calibrated to ED documentation time |
+   | Look up: chart, formulary, catalogue | Fixed time per query; the returned rows count as chart reading | Assumed range |
+   | Enter: a diagnosis, a drug line | Fixed time per entry | Assumed range; upper end from ED order-entry time |
+   | Decide: each completed physician or pharmacist call | Constant | Sensitivity range; no text measures it. Lower bound 1.35 s, the mental operator of the keystroke-level model. |
+   | AI generation | Deployment latency | Parameter |
+   | Wait for results | Not charged | The same in all 27 workflows of a case, so it cancels in within-case contrasts |
+
+**Real-data sources.**
+
+| Quantity | Real value | Source | Use |
+| --- | --- | --- | --- |
+| Silent reading | 238 words/min; most adults 175–300 | Brysbaert 2019, meta-analysis of 190 studies | Reading rate |
+| Conversational speech | 196 words/min overall; 111–291 by conversation | Yuan, Liberman and Cieri 2006, 2,438 Switchboard telephone conversations | Upper reference for speaking |
+| Consultation speech | Dialogue: 158 words per minute of consultation (IQR 147–173). Physician: 172 words/min of own speech (IQR 163–185). Patient: 144 (IQR 136–153). Per turn: physician median 12 words (IQR 7–22), patient 6 (IQR 2–16). About 49 turns per speaker; consultations last a median 9.3 min (IQR 7.6–10.3). | PriMock57: 57 mock primary-care consultations, audio plus one Praat TextGrid per speaker with utterance start and end times, CC BY 4.0 | Dialogue and speaking rates; reference lengths for the model's questions and answers |
+| Consultation speech, second corpus | Not yet measured; the transcripts have no utterance times | Fareez et al. 2022: 272 simulated interviews, mostly respiratory, audio and transcripts | Cross-check after alignment |
+| Typing | To be measured | Dhakal et al. 2018: 136 million keystrokes from 168,000 typists, free for research | Lower bound of the writing rate |
+| ED attending EHR time per encounter | Median 6.82 min (IQR 3.70–11.25): documentation 3.72 (2.15–5.88), record review 1.05 (0.28–2.45), order entry 0.60 (0.00–1.97). Admission adds 0.52 min over discharge. | Iscoe et al. 2024: audit logs, 3 EDs, 79 attendings, 35,187 encounters | Calibration target |
+| ED physician time at the computer | Median 29.8 min per scheduled hour | Henreid et al. 2024 (preprint): time-motion, 20 physicians | Shift check |
+| Direct patient care | About 25% of working time; 31% documenting | Danish ED time-motion study, 2013 | Consultation check |
+| ED throughput | 2.2–3.0 new patients in the first hour of a shift, fewer after | Joseph et al. 2018: 3 EDs, 64 physicians, 9,822 shifts | Shift model |
+| Ambient AI documentation | Time in note −9.5% with one product, no significant change with another | UCLA randomized trial, NEJM AI 2025 | Direction check for C2 and C3 |
+| LLM-drafted documents | Editing an LLM draft took no significantly different time from writing from scratch; quality was higher with the clinician editing | Kyoto University Hospital pilot randomized trial, 2025 (preprint) | Direction check for C2 and C3 |
+| AI-drafted patient message replies | Read time rose, reply time did not change, and replies grew longer | Tai-Seale et al. 2024: 122 physicians, quality-improvement study | Evidence that review cost grows with draft length |
+
+The PriMock57 rates were computed on 2026-12-09 from its 57 transcript pairs.
+- Words exclude fillers (um, uh, er, hmm, mhm) and transcriber tags. Fillers are 3% of physician words and 7% of patient words. Model text has no fillers, so the rates count content words only.
+- Utterances marked unintelligible are left out of the speaker rates.
+- The dialogue rate divides both speakers' words by the time from the first utterance to the last. It therefore includes pauses and overlap: 44% of turn changes overlap, and the median gap is 0.1 s.
+- The consultations are online UK primary care, with staff acting as patients. The rates are a reference, not ED values.
+- `simulator/tools/primock57_timing.py` computes the rates and the validation below. Its docstring gives the commands that fetch the transcripts; the audio is not needed. The transcripts are not stored in this repository.
+
+**Calibration.**
+- Calibrate on the unassisted workflow, A1–B1–C1, which is closest to current practice. Its reconstructed EHR time, made up of reading, writing, look-ups and order entry, should fall within the audit-log distribution. Every source case was admitted, so expect it above the median.
+- Physicians write with templates and copied text. The effective writing rate therefore comes from the documentation time; typing speed is only a lower bound.
+- Audit logs miss time away from the computer, such as talking with the patient. Face-to-face time is checked separately, against the direct-care share and the throughput.
+- The AI workflows are then predictions. Check their direction and size against clinical trials of the same kind of tool, such as ambient scribes for C2 and C3.
+
+**Known bias.** The reconstruction inherits the model's verbosity. If the model writes a longer note or asks longer questions than a physician would, writing and talking times grow with it. MIMIC-IV-Note has no ED physician note to compare lengths against. Report the words spoken, written and read per encounter beside the times. For dialogue, compare the model's turn lengths with the PriMock57 turn lengths.
+
+**Writing, entries and decisions.**
+- Writing counts text that reaches a record: the C1 note, edits to a draft, the assessment, plan and reconciliation notes entered with the diagnosis, the disposition reason and the pharmacist's reason. Per-drug rationales are a study construct that no hospital record keeps, so they are not charged.
+- A C2 brief or C3 addendum is dictation, at the physician speaking rate.
+- Each diagnosis and each signed drug line is one structured entry. Each chart query or formulary search is one look-up.
+- A propose or sign call that a catalogue lookup superseded is an order-entry attempt, not a signature. Each name that its lookup added counts as one look-up, and the call that follows carries the entries and the disposition reason.
+- Each completed physician or pharmacist call is one decision, in the manner of the keystroke-level model's mental operator.
+- The note lock in step 7 makes no physician call, so it is not charged. It is the same in every workflow; `DEFAULT_TIMING` charges it as a 10 s attestation.
+- An AI tool's answer costs the deployment latency. The physician waits for the prescribing and documentation tools; that wait is reported apart from active time.
+
+**Output.** `simulator/handoff/timeline.py`; parameters in `simulator/config/timing_parameters.json`.
+
+    python -m handoff.timeline RUNS... --parameters config/timing_parameters.json --output timeline.json
+
+- Per encounter: a timeline (kind, actor, action, start, end, quantities) and a summary: physician active seconds by kind, waiting for AI, patient seconds, pharmacist seconds, elapsed seconds, the quantities behind them, and the `DEFAULT_TIMING` seconds of the same run.
+- Elapsed time places the actions in call order without overlap. Each dialogue phase is placed before the first call made in it.
+- Audit-log categories for calibration: documentation is writing and editing; record review is reading and look-ups; order entry is structured entries. The report sets the A1–B1–C1 medians beside the audit-log medians.
+- Contrasts: for each factor and pair of levels, the difference in physician active time between runs of one case that share the other two factors. Cases weigh equally. Each of the draws takes one parameter set for every run, so shared uncertainty cancels. When every disease group holds at least two contributing cases, each draw also resamples cases within groups, as the study's stratified bootstrap does; otherwise the interval covers parameter uncertainty only. The report gives the central difference, a 95% interval, the share of draws with the same sign, and whether the sign agrees with `DEFAULT_TIMING`.
+- Parameters have a central value and a range, drawn from a triangular distribution. The dialogue coefficients are drawn independently, which widens their interval slightly.
+- The reconstruction is an offline step over traces and does not change the simulation. Its tests use fictional fixtures only (`tests/test_timeline.py`).
+- Timelines of MIMIC cases are MIMIC-derived data. They stay in the authorized environment.
+
+Sources: [Brysbaert 2019](https://reader.ku.edu/sites/reader/files/2024-01/How%20many%20words%20do%20we%20read%20per%20minute%20(1).pdf) · [Yuan, Liberman and Cieri 2006](https://www.ldc.upenn.edu/sites/default/files/interspeech2006-towards-integrated-understanding.pdf) · [PriMock57](https://github.com/savkov/primock57) · [Fareez et al. 2022](https://www.pubmed.gov/35710769/) · [Dhakal et al. 2018](https://userinterfaces.aalto.fi/136Mkeystrokes/) · [Iscoe et al. 2024](https://jamanetwork.com/journals/jamanetworkopen/fullarticle/2822299) · [Henreid et al. 2024](https://www.medrxiv.org/content/10.1101/2024.11.27.24318109.full.pdf) · [Danish ED time-motion study](https://pubmed.ncbi.nlm.nih.gov/23340186/) · [Joseph et al. 2018](https://emj.bmj.com/content/35/5/317.info) · [UCLA ambient scribe trial](https://pubmed.ncbi.nlm.nih.gov/41497288/) · [Kyoto LLM documentation pilot trial](https://www.medrxiv.org/content/10.1101/2025.10.06.25337211.full.pdf) · [Tai-Seale et al. 2024](https://pubmed.ncbi.nlm.nih.gov/38619840/) · [Keystroke-level model](https://en.wikipedia.org/wiki/Keystroke-level_model) · [EDSim preprint](https://www.researchsquare.com/article/rs-8960989/v1) · [EDSim code](https://github.com/denoslab/EDSim)
+
+#### Validation on real consultations
+
+Each model predicts a consultation's duration from its transcript alone. Each consultation is predicted from a model fitted on the other 56. "Pairs ordered" is the share of the 1,596 consultation pairs whose longer member the model also predicts as longer. Within-case contrasts depend on that ordering.
+
+| Model | Fitted on all 57 | Absolute error, median (IQR) | Mean signed error | Pairs ordered |
+| --- | --- | --- | --- | --- |
+| Fixed 30 s per patient answer, as in `DEFAULT_TIMING` | Not fitted | 166% (134–207) | +176% | 66.8% |
+| Fixed cost per turn, fitted | 5.5 s per turn | 13.5% (6.0–21.9) | +1.9% | 67.8% |
+| One dialogue rate | 0.368 s per word | 7.9% (4.5–12.5) | −2.1% | 87.9% |
+| Separate physician and patient rates | 0.396 and 0.327 s per word | 8.1% (3.2–13.1) | −1.4% | 87.3% |
+| Words and turns | 0.263 s per word + 1.64 s per turn | 5.6% (2.1–8.8) | +0.4% | 89.2% |
+
+- The `DEFAULT_TIMING` constants overstate consultation time about 2.7-fold. Even fitted to the data, a fixed cost per turn orders only two pairs in three correctly.
+- Counting words and turns cuts the median error of a fitted per-turn cost from 13.5% to 5.6% and orders nine pairs in ten correctly. The reconstruction uses this model.
+
+### Claim and precision
+
+**Claim to test.** How a simulation charges time decides its efficiency conclusions. Fixed per-activity costs, which `DEFAULT_TIMING` charges in both ED designs, misstate time and misorder encounters. Content-based timing calibrated on real data orders them correctly most of the time. For dialogue the evidence is above. The reconstruction is an operator model in the manner of the keystroke-level model (Card, Moran and Newell 1980), at the level of clinical actions, with the operator sequence read from the trace. Like that model, it times skilled, uninterrupted work. The study tests the claim on the 27 workflows:
+- For every factor contrast, report the difference in physician time under the `DEFAULT_TIMING` constants and under the reconstruction.
+- Report the share of parameter draws in which the reconstruction's sign holds.
+- A contrast whose sign differs between the two timings shows that the fixed costs would have given the wrong conclusion.
+
+**Closest prior work.** EDSim (Wu et al., 2026 preprint) runs LLM agents for patients, triage and bedside nurses and physicians in a replica of a Canadian ED. It times work differently:
+
+| | EDSim | This study |
+| --- | --- | --- |
+| Source of time | Fixed process times from aggregate data of one Level-1 trauma centre, for example 4.5 or 15 min of physician treatment and 20 min of consultation. The clock advances a fixed number of seconds per step. | Rebuilt after the run from the content of each action, with parameters measured on real recordings and audit logs |
+| Effect of model runtime | The authors report that LLM calls and tile-by-tile movement put a floor under processing time. Simulated CTAS-1 patients wait longer than the historical median of about 8 min. | None: the run is not paced, and time is computed afterwards |
+| Validation of time | Wait-time distributions by triage level against aggregate data | Each consultation's duration from its transcript, by leave-one-out on PriMock57; baseline EHR time against audit logs |
+| AI assistance | None compared | 27 workflows of consultation, prescribing and documentation assistance |
+| Clinical correctness | Not scored | Diagnosis and medication agreement against references; note verification |
+| Hospital record | None | OpenHIS with read-back |
+
+EDSim studies flow and crowding; this study studies physician work and its accuracy within one encounter. The two are complementary: reconstructed per-encounter times could serve as service times in a flow model such as EDSim.
+
+**Precision.**
+
+| Lever | Method | Status |
+| --- | --- | --- |
+| Validated models | Where real recordings exist, choose the text-to-time model by leave-one-out error, as for dialogue above. | Built for dialogue (`tools/primock57_timing.py`) |
+| Calibration to aggregates | Where only aggregates exist, as for EHR time, fit the parameter on A1–B1–C1 against the audit-log distribution. | The report sets the baseline beside the audit logs; the fit needs the trial's traces |
+| Propagated uncertainty | Draw each parameter over its range, centred on the measured or literature value. One draw serves all 27 workflows of a case, so shared uncertainty cancels in within-case contrasts. | Built (`handoff/timeline.py`) |
+| Contrast report | For each contrast, report the central difference, an interval over parameter draws and, with enough cases, over cases, and the share of draws in which the sign holds. | Built |
+| Deciding parameter | Vary one parameter at a time across its range, and name the parameter that can flip each contrast. A real pilot then knows what to measure. | Planned |
+| Length check | Rescale the model's text to human reference lengths as a sensitivity analysis: PriMock57 turn lengths for dialogue, and note lengths once a reference exists. | Planned; word counts are already reported |
+| External checks | Compare the baseline's EHR time with the audit logs, and the C2 and C3 savings with the trials of ambient scribes and LLM-drafted documents. | Needs runs |
 
 ## Scope
 
 The study ends when the ED note is locked and the admission decision is recorded. An admitted patient then gets ward records: an admission note, progress notes and a discharge summary. These are not simulated. The discharge summary is still a source: it supplies the presentation and, through MIMIC-Note-Extract, the arrival key facts.
 
 - **Source timing.** MIMIC-IV-Note holds only discharge summaries and radiology reports; there is no ED physician note. A discharge summary belongs to a hospital admission and is written when the patient leaves the hospital. Patient facts come from its history of present illness (`original_note_findings`, `simulator/handoff/mimic_ed_note.py:94-141`), released at the start of the encounter by design. Only what was known in the ED may enter a role input.
-  - The history is cut at the first phrase of ED activity, and one following sentence that reports or denies symptoms is kept as reported on arrival. The cut phrases include "in the ICU", "on the floor" and "on the ward", so that kept sentence can describe the ward stage.
+  - The history is cut at the first phrase of ED activity, and one following sentence that reports or denies symptoms is kept as reported on arrival. The cut phrases include "in the intensive care unit", "on the floor" and "on the ward", so that kept sentence can describe the ward stage.
   - The selected findings also include the admission exam, which the admitting team may have done after the ED.
 
   Count the affected facts in the frozen cases before re-freezing. In the ED-100 cohort, 1,024 of the 1,166 history facts come from the retrospectively documented admission history.
@@ -349,35 +498,39 @@ The study ends when the ED note is locked and the admission decision is recorded
 
 ## Open decisions
 
-- **Run size.** Decide after the trial, from its time and cost per encounter. All 27 workflows for all 100 cases is 2,700 encounters. A full factorial for only three cases gives no interval: the stratified bootstrap needs at least two cases per group (`simulator/results/summarize_paid_runs.py:39-42`). A middle option is two cases per group for the full factorial (270 encounters; `linked_acceptance.py` already supports it) and B1–B3 with A1 and C1 fixed for the other 90 cases (270). The assigned-diagnosis subset is chosen with the run size.
+- **Run size.** Decide after the trial, from its time and cost per encounter. All 27 workflows for all 100 cases is 2,700 encounters. Any interval needs at least two cases per group, because the stratified bootstrap resamples cases within groups (`simulator/results/summarize_paid_runs.py:39-42`). The assigned-diagnosis subset is chosen with the run size.
 - **Hospital accounts.** Adopt them after the trial? They need the cross-account lock test first ([Hospital accounts](#hospital-accounts)).
 - **Which signed lines the form scores** (deferred on 2026-12-08). The form answers for the principal disease only, while the physician prescribes for every recorded problem, each line with a `problem_id`. Options: score the lines bound to the primary problem, with all signed names as a sensitivity analysis; or score all signed names, which counts drugs for other problems as additions. Until this is settled, the report scores all signed names, as `compare_names` does now.
 
 ## Models and data handling
 
 - **Real cases go only to a locally served model.**
-  - The model is Gemma 4 26B-A4B-it, the model of the repository's local profile (`simulator/config/prescribing.gemma.json`).
+  - The model is Qwen3.8-27B-FP8 (ModelScope `Qwen/Qwen3.8-27B-FP8`), chosen on 2026-12-09 in place of Gemma 4 26B-A4B-it. It is a dense 27B model with FP8 weights (31 GB), so one H100 holds it.
+  - Qwen3.8 thinks by default. Every role and tool runs with thinking off (`chat_template_kwargs: {"enable_thinking": false}`), as the Ollama profile already does for Gemma.
   - vLLM serves it on the lab GPU server. The simulator reaches it through an SSH tunnel at a loopback address.
   - This follows PhysioNet's guidance: a locally deployed model, or a service with verified zero retention, no training and no human review ([PhysioNet, 2025](https://physionet.org/news/post/llm-responsible-use/)).
 - **The server does not keep data.**
   - It listens only on its own loopback interface, requires an API key and logs no request content.
   - Prompts reach it only in memory. Cases and traces stay on the authorized machine.
 - **Data policy.** The run's data policy is `user_attested` with `processing_conditions`, and it names the tunnel endpoint (`provider.py` `check_data_policy`).
-- **Fictional cases** may use the OpenAI profile (gpt-4.1 for roles, gpt-4.1-mini for tools) to test code.
-- **Weights.** vLLM serves the full-precision weights, while the Ollama profile serves a quantized build of the same model. Label runs by the served weights, and do not pool the two.
+- **Fictional cases** may use an OpenAI provider profile, kept outside the repository (gpt-4.1 for roles, gpt-4.1-mini for tools), to test code.
+- **Weights.** vLLM serves the published FP8 weights. The repository's Ollama profile serves a quantized Gemma 4 build, a different model. Label runs by the served model and weights, and do not pool runs across them.
+- **Concurrency.** A loopback endpoint is not paced (`run_batch.shared_api_pacing`), so a run may use up to 32 workers, and vLLM batches their requests.
+- **Interruptions.** Runs execute on an always-on host inside the authorized environment. A batch cut short by a lost tunnel, a power loss or a crash is closed and finished by a recovery batch that reruns only the assignments without a final result ([recovery](../simulator/README.md#recover-an-interrupted-comparison)).
 - **Evaluation references.** The clinician form and the trimmed MIMIC-Note-Extract file stay in the authorized environment, outside the input bundle. MIMIC-Note-Extract is PhysioNet credentialed data, so the verifier processes it only on the local model.
 
 ## Implementation order
 
-Steps 1–3 are built and tested with fictional fixtures and fake clients. Real cases reach only the local model from step 4.
+Steps 1 and 2 are built and tested with fictional fixtures and fake clients. Real cases reach only the local model from step 4.
 
 | Step | Work | Done when |
 | --- | --- | --- |
 | 1. Design version | Register `emergency-v2` and make every ED check accept it. | The existing tests pass unchanged. |
-| 2. Decision chain | The changes in the code-change table above, except phase 2, and execution checks 1–6 and 8–11. | Fake-client tests pass, and each execution check fails when its rule is broken on purpose. On the OpenAI profile, one fictional case completes all 27 workflows under `own_assessment` and the three diagonal workflows under `assigned`. |
+| 2. Decision chain | The code changes that step 2 made ([Code changes](#code-changes)), and execution checks 1–6 and 8–11. | Fake-client tests pass, and each execution check fails when its rule is broken on purpose. On the OpenAI profile, one fictional case completes all 27 workflows under `own_assessment` and the three diagonal workflows under `assigned`. |
 | 3. Report | The decision measures, by workflow and by setting, in the name-based report, with names scored against the clinician form. | The report runs on fictional traces and leaves the existing name-based measures unchanged. |
-| 4. Local model | vLLM serving Gemma 4 26B-A4B-it on GPUs the user has allocated, the `vllm` runtime and profile, and the data policy for the loopback endpoint. | The provider probe passes on the local endpoint with schema-constrained output. |
-| 5. Trial | Five ED-100 cases, one per group, in the three diagonal workflows: 15 encounters under `own_assessment` on the local model (`handoff.inputs configure --mode comparison --quick --patients-per-disease 1`). Then `audit` and `report`. | Every encounter closes, or stops with a recorded reason. Execution checks pass. Time and cost per encounter are known. |
-| 6. Verifier v3 | The evidence registry, rule checks and commit drift first; key-fact omission against the reviewed lists; model extraction and entailment with a local model second ([NOTE_VERIFIER.md](NOTE_VERIFIER.md)). | Injected note errors are detected by type. |
-| 7. Formal runs | Paired within-case contrasts in the name-based report, by generalizing `ed_metrics.paired_contrasts`. Then the run size chosen from the trial, with the assigned-diagnosis subset. | The report gives intervals for every factor contrast. |
-| 8. Phase 2 | Hospital accounts and stored pharmacist reviews, if adopted. Then the efficiency work: null-tool and error-injection controls, workload from the trace, and the shift model ([Workload and human–AI attribution](#workload-and-humanai-attribution)). | As stated in that section. |
+| 4. Local model | vLLM serving Qwen3.8-27B-FP8, thinking off, on GPUs the user has allocated, the `vllm` runtime and profile, and the data policy for the loopback endpoint. | The provider probe passes on the local endpoint with schema-constrained output. |
+| 5. Trial | Five ED-100 cases, one per group, in the three diagonal workflows: 15 encounters under `own_assessment` on the local model (`handoff.inputs configure --scenario-design emergency-v2 --medication-names-only --verify-document-facts --mode comparison --quick --patients-per-disease 1`). Then `audit` and `report`. | Every encounter closes, or stops with a recorded reason. Execution checks pass. Time and cost per encounter are known. |
+| 6. Refactor | The harness, model-precision, software-engineering and visualization work of [ENGINEERING.md](ENGINEERING.md), after the chain runs end to end in steps 2 and 5. | Each refactor leaves the trace checks and the report unchanged on the same frozen inputs, or states what it changes. |
+| 7. Verifier v3 | The evidence registry, rule checks and commit drift first; key-fact omission against the reviewed lists; model extraction and entailment with a local model second ([NOTE_VERIFIER.md](NOTE_VERIFIER.md)). | Injected note errors are detected by type. |
+| 8. Formal runs | Paired within-case contrasts in the name-based report, by generalizing `ed_metrics.paired_contrasts`. Then the run size chosen from the trial, with the assigned-diagnosis subset. | The report gives intervals for every factor contrast. |
+| 9. Phase 2 | Hospital accounts and stored pharmacist reviews, if adopted. Then the efficiency work: the same-model, swapped-model and null-tool controls and the shift model ([Workload and human–AI attribution](#workload-and-humanai-attribution)). The post-hoc timeline reconstruction is already built (`handoff/timeline.py`); its two calibration-pending parameters are fitted on the trial's A1–B1–C1 runs. | As stated in that section. |

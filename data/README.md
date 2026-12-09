@@ -1,6 +1,6 @@
 # Case data
 
-The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target. The active evaluation uses the exact drug names in the linked ED order evidence. `emergency-v2` scores names against a clinician medication form instead ([Evaluation references](#evaluation-references-for-emergency-v2)). [Study design](../study/README.md) · [Run instructions](../simulator/README.md)
+The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target; `emergency-v2` gives it to the prescriber only under `--prescribing-diagnosis assigned`. The `emergency-v1` evaluation uses the exact drug names in the linked ED order evidence. `emergency-v2` is to score names against a clinician medication form instead; the report does not yet read the form beside the source diagnosis and disposition ([Evaluation references](#evaluation-references-for-emergency-v2)). [Study design](../study/README.md) · [Run instructions](../simulator/README.md)
 
 ## Index ED encounter
 
@@ -17,7 +17,7 @@ Each source patient contributes one emergency department (ED) stay. Link `ed.eds
 
 The aligned cohort contains 100 encounters and 169 patient–reference-name pairs. Every historical name in all 100 encounters is available in the shared v3 directory. Each simulation has one prescribing decision using the available ED evidence. [Single-prescription case preparation](preparation/freeze_single_prescription.py)
 
-The longitudinal archive is retrospective. The MAS opens the case-specific runtime view for the selected visit. The study compares the issued medication names with the documented principal-condition regimen. [Medication scoring](../simulator/handoff/medication_name_results.py) · [Nine-condition protocol scoring](../simulator/handoff/rx_scores.py)
+The longitudinal archive is retrospective. The MAS opens the case-specific runtime view for the selected visit. The `emergency-v1` report compares the issued medication names with the documented principal-condition regimen. [Medication scoring](../simulator/handoff/medication_name_results.py) · [Nine-condition protocol scoring](../simulator/handoff/rx_scores.py)
 
 ### Prepare the local study package
 
@@ -25,7 +25,7 @@ Obtain MIMIC-IV, MIMIC-IV-ED and MIMIC-IV-Note through PhysioNet. Keep the nativ
 
 Build the time-linked cohort with [source preparation](preparation/freeze_ed_protocol.py) and apply [single-prescription preparation](preparation/freeze_single_prescription.py). The source input to these programs is a locally indexed native archive with linked stay IDs. The reviewed cohort selection and patient-level linkage remain subject to the source access requirements. Use the resulting manifest and the corresponding reference for the experiment.
 
-For source-aligned ED replay, enable `--align-source-notes` during single-prescription preparation. Review the selected patient history and admission findings against the indexed MIMIC note before running. Dated records follow the source table order within the appropriate review phase. Undated admission findings follow their document order after the timed records and before prescribing. The physician receives the first ED diagnosis as the prescribing target and reads the findings as ordinary chart content. Original treatment and disposition remain on the evaluation side. Generate the clinician review materials from the same local cohort.
+For source-aligned ED replay, enable `--align-source-notes` during single-prescription preparation. Review the selected patient history and admission findings against the indexed MIMIC note before running. Dated records follow the source table order within the appropriate review phase. Undated admission findings follow their document order after the timed records and before prescribing. In `emergency-v1`, and in `emergency-v2` under `--prescribing-diagnosis assigned`, the physician receives the first ED diagnosis as the prescribing target. The physician reads the findings as ordinary chart content. Original treatment and disposition remain on the evaluation side. Generate the clinician review materials from the same local cohort.
 
 | Path within the local package | Contents |
 | --- | --- |
@@ -34,8 +34,8 @@ For source-aligned ED replay, enable `--align-source-notes` during single-prescr
 | `patients/<case_id>/开诊摘要.json` | The opening complaint and triage observations, the physician's runtime IPS-based summary, and dated historical evidence. |
 | `manifest.json` · `cases/<case_id>.json` | Selected cases and their time-restricted MAS inputs. |
 | `formulary_directory.json` · `catalog.json` · `products.sql` | Shared literal names, native product IDs and private OpenHIS fixture. Fully specified presentations retain their original fields. Additional names come from eligible MIMIC-FHIR medication terms and product-coded MIMIC eMAR detail rows. |
-| `history.private.sqlite` | Optional index of other patients available to the three-stage ED protocol. Cohort preparation excludes the study patients. The private input bundle records its checksum. |
-| `reference.private.json` | Evaluator-only primary-condition ingredients, continuation/addition status, medication evidence, ED disposition and visit linkage. |
+| `history.private.sqlite` | Index of other patients' admission histories. Cohort preparation excludes the study patients. `handoff.inputs pack` includes it when it lies beside the manifest, or when `--historical-examples` names it, and checks it against `history_library_sha256` in `病例核验.json` when that file exists. A prepared single-prescription MIMIC cohort cannot be packed or run without it; other cohorts can. The private input bundle records its checksum. `emergency-v1` gives retrieved histories to AI tool calls when `post_signature_review` is on; `emergency-v2` gives them to no role. |
+| `reference.private.json` | Evaluator-only primary-condition ingredients, continuation/addition status, medication evidence, the first-ranked ED diagnosis (`ed_primary_icd`), ED disposition and visit linkage. |
 
 Use the aligned directory as the input to `handoff.inputs pack`. The bundle records the case files and the shared formulary by checksum. The evaluator reference stays outside the bundle; `handoff.run report --reference` reads it after the run. The nine-condition planner (`handoff.rx_study plan`) also binds the historical reference by checksum. [Freeze the cases](../simulator/README.md#run-an-experiment)
 
@@ -57,12 +57,12 @@ PYTHONPATH=simulator python -m handoff.physician_sheet \
 
 ## Evaluation references for `emergency-v2`
 
-`emergency-v2` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
+`emergency-v2` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. The report does not read them beside the source references yet, and the note verifier that uses the key facts is a proposal ([implementation order](../study/SOAP_WORKFLOW.md#implementation-order), steps 3 and 6). [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
 
 | Input | Contents | Use |
 | --- | --- | --- |
 | Clinician medication form | A workbook with sheet `最终用药` and columns `序号`, `病例编号`, `疾病分组`, `最终用药（填写）` and `最终用药（中文对照）`. Each answer gives the drugs a clinician would give for the named principal disease at the prescribing time, as a list or an `and`/`or` expression of catalogue names. | Medication reference. `physician_sheet.read_answers` reads it. The report refuses a name outside the frozen catalogue. |
-| MIMIC-IV-Ext MIMIC-Note-Extract 1.0 | A language model's structuring of each MIMIC-IV discharge summary into tables keyed by admission, under the PhysioNet credentialed health data license. [Dataset](https://physionet.org/content/mimic-iv-ext-note-extract/1.0/) | Draft key facts for the note verifier, after trimming. |
+| MIMIC-IV-Ext MIMIC-Note-Extract 1.0 | A language model's structuring of each MIMIC-IV discharge summary into tables keyed by admission, under the PhysioNet credentialed health data license. [Dataset](https://physionet.org/content/mimic-iv-ext-note-extract/1.0/) | Draft key facts for the planned note verifier, after trimming. |
 
 - **Form corrections.** Keep the received workbook unchanged. Correct a working copy, and record each change with the checksums of both files.
 - **Archive check.** Verify the Note-Extract archive against its `SHA256SUMS.txt` before use.
@@ -74,7 +74,7 @@ PYTHONPATH=simulator python -m handoff.physician_sheet \
 | Kept | Chief complaint; past medical and family history; allergies; medications on admission; vital signs and examination with timepoint `ADMISSION`; procedures from earlier admissions; the types of pertinent results. |
 | Dropped | The discharge tables; the verbatim sections, which include the hospital course; vital signs and examination at other timepoints; this admission's procedures; the result passages, which have no time. |
 
-The output is one evaluator-only JSON file. It records the archive and reference checksums and the kept and dropped tables, and lists the cases the extract does not cover. The script refuses a table that lacks a kept column and prints counts only. In the ED-100 cohort the extract covers 95 of the 100 index admissions.
+The output is one evaluator-only JSON file. It records the archive and reference checksums and the kept and dropped tables, and lists the cases the extract does not cover. The script refuses a table that lacks a kept column and prints counts only. In the ED-100 cohort the extract covers 95 of the 100 index admissions. None of the 95 lists a procedure from an earlier admission, so the procedures table stays empty for this cohort.
 
 ```sh
 python data/preparation/trim_note_extract.py --archive "$NOTE_EXTRACT_ZIP" \
