@@ -4,7 +4,7 @@ from ..visibility import assert_visible
 
 PRIMARY_DIAGNOSIS_ERROR = 'Return exactly one primary diagnosis and mark each diagnosis as working or confirmed.'
 
-POLICY = {"version": "role_action_contracts_v39_soap_ed_visit", "max_schema_corrections": 1,
+POLICY = {"version": "role_action_contracts_v38_intake_followup", "max_schema_corrections": 1,
     "max_syntax_corrections": 1,
     "note_finalization": "same_physician_reviews_current_note_and_authorizes_signed_text",
     "lossless_structure_normalization": "reversible_role_fields_v3",
@@ -47,8 +47,15 @@ ROLE_ACTIONS = {
 ROLE_ACTIONS['doctor'] += ('propose_medication_names', 'sign_medication_names', 'choose_ed_destination')
 ROLE_ACTIONS['rx_ai'] += ('propose_medication_names',)
 ROLE_ACTIONS['pharmacist'] += ('review_medication_names',)
-# emergency-v2 splits the ED consultation into the interview and the diagnosis (soap_visit.py).
-ROLE_ACTIONS['doctor'] += ('interview', 'record_diagnosis')
+# emergency-v2 splits the ED consultation into the interview and the diagnosis (soap_visit.py). Only the
+# emergency-v2 role sessions list these actions, so the emergency-v1 system prompts stay as they were.
+DESIGN_ROLE_ACTIONS = {'emergency-v2': {'doctor': ('interview', 'record_diagnosis')}}
+
+
+def role_actions(role, design=None):
+    return ROLE_ACTIONS[role] + DESIGN_ROLE_ACTIONS.get(design, {}).get(role, ())
+
+
 CONTRACTS = {
     'choose_ed_destination': {'response_actions': ['ed_disposition', 'read_history'],
         'required_response': 'Choose the ED destination now: {action:"ed_disposition",code:"admit"|"discharge"}. '
@@ -186,7 +193,8 @@ CONTRACTS.update({
 
 
 def contract_for(role, action):
-    if action not in ROLE_ACTIONS.get(role, ()):
+    if role not in ROLE_ACTIONS or not any(action in role_actions(role, design)
+                                           for design in (None, *DESIGN_ROLE_ACTIONS)):
         raise ValueError("action is not assigned to role: " + str(role) + "/" + str(action))
     return {"policy_version": POLICY["version"], "request_action": action, **deepcopy(CONTRACTS[action])}
 
@@ -282,9 +290,14 @@ def shape_errors(role, action, response, *, fixed_allergy_history=False):
             errors.append('Coding resolution requires a reason')
     if response_action == 'end_interview' and not text_field(response, 'reason'):
         errors.append('end_interview requires the reason the interview can end')
-    if (action == 'record_diagnosis' and response_action == 'assessment_complete'
-            and (not isinstance(response.get('diagnoses'), list) or not response['diagnoses'])):
-        errors.append('Record at least one diagnosis from the catalogue, with exactly one primary.')
+    if action == 'record_diagnosis' and response_action == 'assessment_complete':
+        # Each recorded diagnosis becomes a numbered problem, which needs its code, display and system.
+        diagnoses = response.get('diagnoses')
+        if (not isinstance(diagnoses, list) or not diagnoses or any(
+                not isinstance(d, dict) or not all(text_field(d, k) for k in ('code', 'display', 'system'))
+                for d in diagnoses)):
+            errors.append('Record at least one diagnosis from the catalogue, each with its code, display and '
+                          'system, and exactly one primary.')
     if action == "answer" and not text_field(response, "text"):
         errors.append("answer requires nonempty text")
     if response_action == "ask" and not text_field(response, "question"):

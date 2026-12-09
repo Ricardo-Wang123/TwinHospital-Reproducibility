@@ -1,6 +1,7 @@
 """Treating physician for consultation, prescribing and documentation."""
 
-from .base_agent import BaseAgent, DOSE_HISTORY, HISTORY_SUMMARY, NOTE_EVIDENCE, PRESCRIPTION_REVIEW
+from .base_agent import (BaseAgent, DOSE_HISTORY, EMERGENCY_V2, HISTORY_SUMMARY, NOTE_EVIDENCE,
+                         PRESCRIPTION_REVIEW, SOAP_NOTE_ORDER)
 
 PHYSICIAN_DECISIONS = (
     "A direct consultation has no preconsultation handoff. For prepare_consultation, read the supplied "
@@ -131,3 +132,4 @@ class DoctorAgent(BaseAgent):
         HISTORY_SUMMARY + DOSE_HISTORY + PHYSICIAN_DECISIONS
         + PRESCRIPTION_REVIEW + PENDING_CARE + NOTE_EVIDENCE
     )
+    design_instructions = {EMERGENCY_V2: SOAP_NOTE_ORDER}

@@ -16,6 +16,7 @@ from copy import deepcopy
 from . import document_fact_verification as document_facts, ed_destination, emergency, medication_rationale
 from .chart import HistoryChart
 from .contracts import WorkflowFailure, digest
+from .diagnosis_codes import all_mapped
 from .ed_order_history import document_body
 from .emergency import receipt, require
 from .technical_attempts import TechnicalWorkflowFailure
@@ -45,6 +46,7 @@ CHECKS = ('record_before_prescribing', 'prescribing_inputs_follow_setting', 'sig
           'disposition_signed_with_names', 'locked_note_matches_record', 'closing_reports_withheld',
           'reassessment_released_before_diagnosis', 'information_parity', 'patient_story_withheld')
 VIEWER_ROLES = frozenset({'doctor', 'rx_ai', 'pharmacist', 'scribe', 'preconsult_ai'})
+PRESCRIBING_ACTIONS = frozenset({'propose_medication_names', 'sign_medication_names', 'review_medication_names'})
 
 INTERVIEW_SCOPE = (
     'Interview the patient and review the released chart. Ask a focused question when the answer could '
@@ -249,13 +251,18 @@ def prescribing_inputs(execution):
     return inputs
 
 
-def finish_role_input(base, role, contract):
+def finish_role_input(base, role, contract, setting):
     """Apply the emergency-v2 texts to a role input that the emergency-v1 engine has built.
 
     The engine appends instructions to the contract text, so the contract is replaced in place.
-    After the interview no role can question the patient.
+    After the interview no role can question the patient. The assigned ED diagnosis may reach only the
+    prescribing inputs of the assigned setting; any other input that holds it stops the visit before
+    the call (execution check 2).
     """
     action = base['action']
+    if _contains_key(base, 'ed_prescribing_target') and not (setting == 'assigned'
+                                                            and action in PRESCRIBING_ACTIONS):
+        raise WorkflowFailure(f'The assigned ED diagnosis reached the {role} input for {action}.')
     shape = base['required_response']
     if action in CONTRACTS:
         shape['shape_description'] = shape['shape_description'].replace(contract['required_response'],
@@ -308,13 +315,13 @@ def render_note(sections, problems):
 def normalized_note_content(content, problems):
     """Render the structured sections into the note text. A supplied text must equal the rendering."""
     if (set(content) - {'sections', 'source_sequences', 'text'} or 'sections' not in content
-            or not _valid_sections(content['sections'])):
+            or not _valid_sections(content['sections']) or not isinstance(content.get('source_sequences'), list)):
         raise ValueError(NOTE_SECTIONS_ERROR)
     text = render_note(content['sections'], problems)
     if 'text' in content and content['text'] != text:
         raise ValueError('Return content.sections and content.source_sequences only. The application renders the text.')
     return {'text': text, 'sections': deepcopy(content['sections']),
-            'source_sequences': deepcopy(content.get('source_sequences', []))}
+            'source_sequences': deepcopy(content['source_sequences'])}
 
 
 def note_errors(content, problems):
@@ -467,10 +474,21 @@ def consult(execution):
 
 
 def record_diagnosis(execution, response):
-    """Save the physician's diagnoses through the existing consultation record and number the problems."""
+    """Save the physician's diagnoses through the existing consultation record and number the problems.
+
+    Only the diagnoses that OpenHIS records become problems that a medication can cite. A names-only run
+    keeps a secondary diagnosis without a hospital code as text in the consultation record
+    (complete_consultation), so it is not a problem.
+    """
     recorded = execution.complete_consultation(
         {**response, 'action': 'consultation_complete', 'prescription': {'items': []}})
-    problems = problem_list(execution.consultation_record.get('diagnoses') or [])
+    if not any(e.get('event') == 'business_operation' and e.get('operation') == 'consultation.save'
+               and (e.get('response') or {}).get('readback_verified') is True for e in execution.events):
+        raise WorkflowFailure('OpenHIS holds no record of the physician diagnosis.')
+    diagnoses = execution.consultation_record.get('diagnoses') or []
+    if execution.diagnosis_catalogue:
+        diagnoses = [row for row in diagnoses if all_mapped([row], execution.diagnosis_catalogue)]
+    problems = problem_list(diagnoses)
     if not problems:
         raise WorkflowFailure('The physician recorded no diagnosis.')
     execution.result['artifacts']['recorded_problems'] = problems
@@ -555,8 +573,11 @@ def document_soa(execution, condition, transcript, consultation):
         writing_source['allowed_source_scope']['consultation_available'] = False
         if ex.post_signature_review:
             chart = ex.history.get('initial_view', {})
+            # register() keeps the allergy record of the IPS view in its opening summary.
+            allergies = (chart['allergy_record'] if 'allergy_record' in chart
+                         else chart.get('opening_summary', {}).get('allergies', {}))
             writing_source['hospital_history'] = {
-                'demographics': chart.get('demographics', {}), 'allergy_record': chart.get('allergy_record', {}),
+                'demographics': chart.get('demographics', {}), 'allergy_record': deepcopy(allergies),
                 'ed_allergy_updates': deepcopy(ex.history.get('ed_allergy_updates', []))}
             writing_source['documentation_common_fields'] = 'ed_note_clinical_data_v1'
     if brief is not None:
@@ -568,7 +589,10 @@ def document_soa(execution, condition, transcript, consultation):
         writing_source['allowed_source_scope']['full_transcript_available'] = True
     writer_facts = []
     if verify_facts:
-        writer_facts = document_facts.drafting_facts(writing_source, clinician_facts, ex.patient_statement_facts)
+        # Every writer receives the recorded problems, so they are indexed as Assessment facts for an AI
+        # writer too, whose input has no consultation.
+        indexed = writing_source if manual else {**writing_source, 'consultation': {'diagnoses': problems}}
+        writer_facts = document_facts.drafting_facts(indexed, clinician_facts, ex.patient_statement_facts)
         writing_source.update(note_fact_input(writer_facts))
         source.update(note_fact_input(clinician_facts))
     content = ex.respond(role, {'action': 'document', **writing_source, 'previous_draft': None},
@@ -676,6 +700,8 @@ def lock_note(execution):
     ex.note_state = {'version': version, 'content': deepcopy(content)}
     ex.event('soap_plan_written', policy=POLICY, version=version, content_hash=digest(content),
              order_id=order['order_id'], disposition=artifacts['ed_disposition']['code'])
+    # Signing the note is documentation work, as in emergency-v1, although it follows the prescribing.
+    ex.activity_stage = 'documentation'
     ex.activity('doctor', 'attestation')
     state = ex.perform('note.attest', {'note_id': confirmed['note_id'], 'version': version}, 'doctor')
     if state.get('status') != 'locked':
@@ -809,17 +835,27 @@ def execution_checks(run):
         return [e for e in events if e.get('event') == 'business_operation' and e.get('operation') == name
                 and e.get('response', {}).get('readback_verified') is True]
 
-    prescribing = actions('propose_medication_names', 'sign_medication_names', 'review_medication_names')
+    prescribing = actions(*PRESCRIBING_ACTIONS)
     setting = run.get('prescribing_diagnosis')
 
     def record_before_prescribing():
+        # The chain: the diagnosis call, its save, the writer, the first note save, the confirmation and
+        # then the first prescribing call.
         first = min(position(c) for c in prescribing)
+        diagnoses = [c for c in actions('record_diagnosis') if c.get('status') == 'completed'
+                     and c['response'].get('action') == 'assessment_complete']
+        writers = [c for c in calls if c.get('status') == 'completed'
+                   and str(c.get('phase')).startswith('documentation_draft_')]
         saved = operations('consultation.save')
         confirmed = [e for e in events if e.get('event') == 'soa_note_confirmed']
         note = artifacts['confirmed_soa_note']
-        stored = [e for e in operations('note.save') + operations('note.revise') if e['sequence'] < first]
-        return (len(saved) == 1 and saved[0]['sequence'] < first and len(confirmed) == 1
-                and confirmed[0]['sequence'] < first and confirmed[0]['version'] == note['version']
+        stored = sorted((e for e in operations('note.save') + operations('note.revise') if e['sequence'] < first),
+                        key=lambda e: e['sequence'])
+        return (len(diagnoses) == len(saved) == len(writers) == 1 and bool(stored)
+                and position(diagnoses[0]) < saved[0]['sequence'] < position(writers[0]) < stored[0]['sequence']
+                and stored[0]['operation'] == 'note.save' and len(confirmed) == 1
+                and stored[-1]['sequence'] < confirmed[0]['sequence'] < first
+                and confirmed[0]['version'] == note['version']
                 and confirmed[0]['content_hash'] == digest(note['content']) and len(stored) == note['version']
                 and any(e['payload_hash'] == digest({'note_id': note['note_id'], 'content': note['content'],
                         'expected_version': note['version'] - 1, 'parent_version': note['version'] - 1 or None})
@@ -830,9 +866,12 @@ def execution_checks(run):
                   'confirmed_note': {'version': artifacts['confirmed_soa_note']['version'],
                                      'text': artifacts['confirmed_soa_note']['content']['text']},
                   'record_hashes': record_hashes(artifacts)}
-        return setting in PRESCRIBING_DIAGNOSES and bool(prescribing) and all(
-            _contains_key(c['observation'], 'ed_prescribing_target') == (setting == 'assigned')
-            and c['observation'].get('prescribing_record') == record for c in prescribing)
+        targeted = {c['sequence'] for c in prescribing} if setting == 'assigned' else set()
+        # Every call is scanned: only the prescribing inputs of the assigned setting hold the target.
+        return (setting in PRESCRIBING_DIAGNOSES and bool(prescribing)
+                and all(c['observation'].get('prescribing_record') == record for c in prescribing)
+                and all(_contains_key(c.get('observation'), 'ed_prescribing_target') == (c['sequence'] in targeted)
+                        for c in calls))
 
     def signed_lines_cite_problems():
         allowed = ([ASSIGNED_PROBLEM_ID] if setting == 'assigned'
@@ -844,19 +883,48 @@ def execution_checks(run):
                 and all(row.get('problem_id') in allowed for s in signatures for row in s['medications']))
 
     def disposition_signed_with_names():
-        final = artifacts['medication_name_versions'][-1]
+        versions = artifacts['medication_name_versions']
+        final = versions[-1]
+        signatures = {e['version_id']: e for e in events if e.get('event') == 'medication_names_signed'}
+        approvals = [e for e in events if e.get('event') == 'medication_names_reviewed'
+                     and e.get('version_id') == final['version_id'] and e.get('decision') == 'approve']
         signed = by_sequence[final['physician_call']]['response'].get('disposition') or {}
-        recorded = operations(ed_destination.OPERATION)
-        issued, locks = operations('order.attest'), operations('note.attest')
-        return (final['review']['decision'] == 'approve' and signed.get('code') in DISPOSITIONS
+        # Each version carries the disposition its physician signed to the signature record and the pharmacist.
+        carried = all(isinstance(v.get('disposition'), dict)
+                      and by_sequence[v['physician_call']]['response'].get('disposition') == v['disposition']
+                      == signatures[v['version_id']].get('disposition')
+                      == by_sequence[v['pharmacist_call']]['observation'].get('signed_disposition')
+                      for v in versions)
+        saves, issued = operations('order.save'), operations('order.attest')
+        recorded, locks = operations(ed_destination.OPERATION), operations('note.attest')
+        # The approval, then the order for the approved version, then its disposition, before the lock.
+        return (carried and final['review']['decision'] == 'approve' and len(approvals) == 1
+                and signed.get('code') in DISPOSITIONS
                 and isinstance(signed.get('reason'), str) and bool(signed['reason'].strip())
                 and final.get('disposition') == signed == artifacts.get('ed_disposition')
-                and len(recorded) == 1 and recorded[0]['response']['data'].get('code') == signed['code']
-                and bool(issued) and bool(locks)
-                and issued[-1]['sequence'] < recorded[0]['sequence'] < locks[-1]['sequence'])
+                and len(saves) == len(issued) == len(recorded) == len(locks) == 1
+                and saves[0]['response']['data'].get('order_id') == final['version_id']
+                and issued[0]['response']['data'].get('order_id') == final['version_id']
+                and recorded[0]['payload_hash'] == digest({'order_id': final['version_id'], 'code': signed['code']})
+                and recorded[0]['response']['data'].get('code') == signed['code']
+                and approvals[0]['sequence'] < saves[0]['sequence'] < issued[0]['sequence']
+                < recorded[0]['sequence'] < locks[0]['sequence'])
 
     def locked_note_matches_record():
-        return all(value == 'match' for value in locked_note_check(run).values())
+        # The system writes the Plan into the confirmed note after the disposition, and that version is locked.
+        confirmed, locked = artifacts['confirmed_soa_note'], artifacts['attested_note']
+        version = confirmed['version'] + 1
+        plans = [e for e in events if e.get('event') == 'soap_plan_written']
+        writes = [e for e in operations('note.revise') if e['payload_hash'] == digest({
+            'note_id': confirmed['note_id'], 'content': locked['content'],
+            'expected_version': confirmed['version'], 'parent_version': confirmed['version']})]
+        recorded, locks = operations(ed_destination.OPERATION), operations('note.attest')
+        return (all(value == 'match' for value in locked_note_check(run).values())
+                and locked['note_id'] == confirmed['note_id'] and locked['version'] == version
+                and len(plans) == len(writes) == len(recorded) == len(locks) == 1
+                and plans[0]['version'] == version and plans[0]['content_hash'] == digest(locked['content'])
+                and locks[0]['payload_hash'] == digest({'note_id': confirmed['note_id'], 'version': version})
+                and recorded[0]['sequence'] < writes[0]['sequence'] < plans[0]['sequence'] < locks[0]['sequence'])
 
     def closing_reports_withheld():
         # A chart page carries the record reference; other inputs may carry the source reference.
@@ -868,20 +936,34 @@ def execution_checks(run):
         return (not any(e.get('event') == 'ed_diagnostic_directory_opened' and e.get('stage') == 'closing'
                         for e in events)
                 and not _contains_key(observations, 'ed_closing_reports')
-                and not _mentions(observations, sources + records) and not _mentions(events, records))
+                and not _mentions(observations, list(CLOSING_SECTIONS) + sources + records)
+                and not _mentions(events, records))
 
     def reassessment_released_before_diagnosis():
         released = [e for e in events if e.get('event') == 'reassessment_wave_released']
+        directories = [e for e in events if e.get('event') == 'ed_diagnostic_directory_opened'
+                       and e.get('stage') == 'reassessment']
         interviews = actions('interview')
         diagnoses = actions('record_diagnosis')
         answers = [c for c in calls if c.get('role') == 'patient' and c['observation'].get('action') == 'answer']
-        return (len(released) == 1 and bool(interviews) and bool(diagnoses)
-                and max(position(c) for c in interviews) < released[0]['sequence']
+        if len(released) != 1 or not interviews or not diagnoses:
+            return False
+        wave = released[0]
+        # A case with reassessment sections opens the reassessment directory as the wave is released.
+        opened = wave.get('directory_opened') is True
+        start = directories[0]['sequence'] if opened and len(directories) == 1 else wave['sequence']
+        return (opened == bool(wave.get('sections')) and len(directories) == int(opened)
+                and max(position(c) for c in interviews) < start <= wave['sequence']
                 < min(position(c) for c in diagnoses)
-                and all(position(c) < released[0]['sequence'] for c in answers))
+                and all(position(c) < start for c in answers))
 
     def information_parity():
-        return (not any(_contains_key(c.get('observation'), 'historical_examples') for c in calls)
+        # The scanned calls are the journaled ones: one record per role_call event, with its input hash.
+        journal = {e['call_sequence']: e for e in events if e.get('event') == 'role_call'}
+        return (bool(actions('record_diagnosis')) and len(by_sequence) == len(calls)
+                and set(journal) == set(by_sequence)
+                and all(journal[s]['observation_hash'] == digest(c.get('observation')) for s, c in by_sequence.items())
+                and not any(_contains_key(c.get('observation'), 'historical_examples') for c in calls)
                 and not any(_contains_key(c['observation'], key) for c in actions('record_diagnosis')
                             for key in ('clinical_guidance', 'treatment_option_guide')))
 
@@ -894,10 +976,12 @@ def execution_checks(run):
         viewers = [c.get('observation') for c in calls if c.get('role') in VIEWER_ROLES]
         story = [ref for row in projection['withheld_patient_story'] for ref in row['source_refs']]
         records = projection['withheld_record_refs']['patient_story']
+        known = set(projection['patient_fact_refs'])
+        # As in physician_chart, each withheld row shares at least one source with a patient fact.
         return (projection['policy'] == POLICY and len(projected) == len(imported) == 1
                 and projected[0]['sequence'] < imported[0]['sequence']
                 and imported[0]['payload_hash'] == projection['imported_chart_hash']
-                and set(story) <= set(projection['patient_fact_refs'])
+                and all(known.intersection(row['source_refs']) for row in projection['withheld_patient_story'])
                 and len(records) == len(projection['withheld_patient_story'])
                 and not _mentions(viewers, story + records) and not _mentions(events, records))
 
@@ -940,16 +1024,18 @@ def documentation_observed(run, doc, calls):
               and writers[0]['observation'].get('recorded_problems') == problems)
         writer = writers[0] if ok else None
         if ok and doc['workflow'] == 'brief_to_note':
-            ok = (len(briefs) == 1 and not addenda and writer['observation'].get('transcript') == []
-                  and writer['observation'].get('clinical_brief') == artifacts.get('clinical_brief')
+            brief = briefs[0]['response'].get('content') if len(briefs) == 1 else None
+            ok = (isinstance(brief, dict) and not addenda and writer['observation'].get('transcript') == []
+                  and writer['observation'].get('clinical_brief') == brief == artifacts.get('clinical_brief')
                   and writer['observation'].get('input_mode') == 'physician_dictation_and_clinical_records'
                   and briefs[0]['sequence'] < writer['sequence'])
         elif ok and doc['workflow'] == 'postvisit':
             observation = writer['observation']
-            ok = (not briefs and len(addenda) == 1 and bool(observation.get('transcript'))
+            addendum = addenda[0]['response'].get('content') if len(addenda) == 1 else None
+            ok = (not briefs and isinstance(addendum, dict) and bool(observation.get('transcript'))
                   and observation['transcript'] == addenda[0]['observation'].get('transcript')
                   == run.get('stage_inputs', {}).get('documentation', {}).get('transcript')
-                  and observation.get('clinical_addendum') == artifacts.get('clinical_addendum')
+                  and observation.get('clinical_addendum') == addendum == artifacts.get('clinical_addendum')
                   and observation.get('input_mode') == 'encounter_transcript_and_physician_addendum'
                   and addenda[0]['sequence'] < writer['sequence'])
         elif ok:

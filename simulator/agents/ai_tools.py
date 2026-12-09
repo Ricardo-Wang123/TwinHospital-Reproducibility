@@ -1,6 +1,7 @@
 """Optional AI assistance for intake, prescribing and note drafting."""
 
-from .base_agent import BaseAgent, DOSE_HISTORY, HISTORY_SUMMARY, NOTE_EVIDENCE, PRESCRIPTION_REVIEW
+from .base_agent import (BaseAgent, DOSE_HISTORY, EMERGENCY_V2, HISTORY_SUMMARY, NOTE_EVIDENCE,
+                         PRESCRIPTION_REVIEW, SOAP_NOTE_ORDER)
 
 INTAKE_INSTRUCTIONS = (
     "Start with a short open question, then group related follow-up questions. "
@@ -39,3 +40,4 @@ class PrescriptionTool(BaseAgent):
 class DocumentationTool(BaseAgent):
     role = 'scribe'
     instructions = DRAFTING_INSTRUCTIONS + NOTE_EVIDENCE
+    design_instructions = {EMERGENCY_V2: SOAP_NOTE_ORDER}

@@ -1309,7 +1309,7 @@ class _Execution:
                     + contract['required_response'])
             base['required_response']['shape_description'] += medication_rationale.RESPONSE_INSTRUCTION
         if self.soap_order:
-            soap_visit.finish_role_input(base, role, contract)
+            soap_visit.finish_role_input(base, role, contract, self.prescribing_diagnosis)
         original_hash = digest(base)
         current = base
         corrections = []
@@ -1506,6 +1506,16 @@ class _Execution:
                     instruction='Keep those exact selected names in the same order. Supply the signed '
                                 'medications rows with a short reason and an evidence ID for every name.')
                 current['allowed_response_actions'] = ['sign_medication_names']
+                kept = (medication_names.preserved_choices(response, base)
+                        if base.get('allowed_problem_ids') is not None else {})
+                if kept:
+                    # emergency-v2: a valid problem binding and a valid disposition are clinical choices.
+                    current['schema_correction'].update(kept)
+                    current['schema_correction']['instruction'] += ' Keep ' + ' and '.join(
+                        text for key, text in (('preserve_problem_ids', 'the problem_id of each name in '
+                                                'preserve_problem_ids'),
+                                               ('preserve_disposition', 'the disposition in preserve_disposition'))
+                        if key in kept) + '.'
             if repeated_lookup:
                 current['schema_correction']['instruction'] = (
                     'This question or chart page already received the response shown in '
@@ -2689,12 +2699,14 @@ class _Execution:
         if not self.soap_order:
             raise WorkflowFailure('Only emergency-v2 releases the reassessment wave before the diagnosis')
         self.ed_prescribing_phase = 'reassessment'
-        released = ('ed_reassessment_reports' in self.case['his_initial']
-                    and (bool(self.ed_checkpoints) or 'reassessment' not in self.ed_review))
+        # Reassessment workup without reports is also released; the directory names both sections.
+        sections = [section for section in ('ed_reassessment_reports', 'ed_reassessment_workup')
+                    if section in self.case['his_initial']]
+        released = bool(sections) and (bool(self.ed_checkpoints) or 'reassessment' not in self.ed_review)
         if released:
             self.open_ed_diagnostic_directory('reassessment')
         self.event('reassessment_wave_released', policy=soap_visit.POLICY, directory_opened=released,
-                   physician_call=self.calls[-1]['sequence'] if self.calls else None)
+                   sections=sections, physician_call=self.calls[-1]['sequence'] if self.calls else None)
 
     def ed_available_rows(self, section):
         rows = self.case['his_initial'].get(section, [])

@@ -11,6 +11,7 @@ from statistics import median, quantiles
 from sandbox.experiments.linked.contracts import digest, linked_config_id, runtime_case
 from sandbox.experiments.linked.ed_order_actions import INDICATION_POLICY, indication_scope
 from sandbox.experiments.linked.ed_treatment_review import PROTOCOL as PRIMARY_DECISION_PROTOCOL
+from sandbox.experiments.linked.ed_destination import OPERATION as DISPOSITION_OPERATION
 from sandbox.experiments.linked.emergency import DESIGN, DESIGNS, observed_clinical_stages, verified_closure
 from sandbox.experiments.linked import assignment_repeat, scenario_design
 from sandbox.experiments.linked.linked_acceptance import BASELINE_LABEL, attempt_label
@@ -326,8 +327,9 @@ def compare(evidence, reference, formulary, *, run=None):
 def recorded_runs(batch, case_rows, *, include_prior=True):
     paths = {r['case_id']: Path(r['path']) for r in case_rows}
     summary = json.loads(read(batch / 'batch_summary.json'))
+    specification = json.loads(read(batch / 'specification.json'))
     # Specifications written before emergency-v2 existed name no design.
-    design = json.loads(read(batch / 'specification.json')).get('scenario_design', DESIGN)
+    design = specification.get('scenario_design', DESIGN)
     if design not in DESIGNS:
         raise ValueError('Expected a frozen ED specification')
     seen = set()
@@ -350,7 +352,9 @@ def recorded_runs(batch, case_rows, *, include_prior=True):
             seen.add((cid, label))
             run = json.loads(read(path))
             case = json.loads(read(paths[cid]))
+            # emergency-v2 runs also record the prescribing setting of their batch.
             if (run['case_id'] != cid or run.get('scenario_design') != design
+                    or run.get('prescribing_diagnosis') != specification.get('prescribing_diagnosis')
                     or run['input_hash'] != digest(runtime_case(case))
                     or run['run_id'] != batch.name + ':' + cid + ':' + label or run['status'] != record['status']):
                 raise ValueError('Result and frozen case/assignment differ')
@@ -380,6 +384,10 @@ def verify_live(cfg):
             if event.get('event') == 'business_operation':
                 if event['operation'] == 'note.attest':
                     event['response']['readback'] = doc
+                elif event['operation'] == DISPOSITION_OPERATION and event['response'].get('data', {}).get('document_id'):
+                    # The disposition is its own locked document; read it again as well.
+                    event['response']['readback'] = native._client('doctor').post(
+                        '/document/getContent', {'documentId': event['response']['data']['document_id']})
                 elif event['operation'] == 'order.history' and 'signed_order_states' in evidence:
                     event['response'].update(data=history['data'], readback=history['readback'])
                 elif event['operation'] == 'order.attest' and event['response']['data'].get('order_id') == evidence['order_id']:

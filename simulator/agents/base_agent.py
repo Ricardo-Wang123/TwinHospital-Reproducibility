@@ -6,7 +6,8 @@ from pathlib import Path
 
 from sandbox.experiments.visibility import assert_visible
 from sandbox.experiments.linked.json_boundary import parse_json_response
-from sandbox.experiments.linked.response_contracts import ROLE_ACTIONS, assert_response_visible
+from sandbox.experiments.linked.emergency import DESIGN_V2 as EMERGENCY_V2
+from sandbox.experiments.linked.response_contracts import assert_response_visible, role_actions
 
 MEMORY_POLICY = 'explicit_visible_state_per_turn'
 
@@ -115,11 +116,25 @@ NOTE_EVIDENCE = (
     "note revisions, accept only if justified; otherwise reject or propose an unsaved revision. "
 )
 
+# emergency-v2 drafts and confirms the S, O and A note before any medicine is chosen (soap_visit.py). Only
+# emergency-v2 sessions receive this text; it replaces the note instructions above that assume a full note.
+SOAP_NOTE_ORDER = (
+    "In this encounter the note is drafted and confirmed before medicines are chosen. For document and "
+    "finalize_note, write the Subjective, Objective and Assessment sections and return content.sections with "
+    "content.source_sequences, not content.text. The application renders the text with the recorded "
+    "problems and a pending Plan. After pharmacist approval the application writes the Plan from the "
+    "approved medication names and the signed disposition, and the note is locked. Do not document a plan, "
+    "signed orders or a final medication list in these sections; this replaces the earlier instructions "
+    "to do so. "
+)
+
 
 class BaseAgent:
     """A CAMEL session for one role in one workflow."""
     role: str
     instructions: str
+    # Text added to the system prompt of a session in the named design.
+    design_instructions = {}
     memory_policy = MEMORY_POLICY
 
     def __init__(self, chat, backend, *, model_name, data_kind, parsing, evidence_dir):
@@ -134,16 +149,16 @@ class BaseAgent:
         self.last_parse_metadata = None
 
     @classmethod
-    def system_prompt(cls):
+    def system_prompt(cls, design=None):
         role = cls.role
         prompt = ENCOUNTER_INSTRUCTIONS + f"Your only role is {role}. Allowed request actions: "
-        prompt += ", ".join(ROLE_ACTIONS[role]) + ". "
+        prompt += ", ".join(role_actions(role, design)) + ". "
         prompt += ("Perform only the current observation.action using its required_response. "
                    "The other allowed actions are capabilities, not later steps to wait for. ")
         prompt += ("If schema_correction is present, correct only your response contract using the same clinical "
                    "evidence. Preserve any clinical uncertainty or decision; never invent missing facts, approve "
                    "an unsafe action or reuse an old draft as a newly generated note merely to pass formatting. ")
-        return prompt + cls.instructions
+        return prompt + cls.instructions + cls.design_instructions.get(design, '')
 
     def respond(self, observation):
         from camel.messages import BaseMessage

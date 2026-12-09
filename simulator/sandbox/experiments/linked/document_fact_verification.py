@@ -267,6 +267,14 @@ def verified_audits(run, *, policy, assisted):
             or soap['signed']['version'] != locked['version']
             or soap['signed']['content_hash'] != digest(locked_note_body(run))):
         raise ValueError('Document evidence does not match the saved draft or the native locked note.')
+    if 'confirmed' in soap:
+        # emergency-v2 also scores the S, O and A note that the physician confirmed before prescribing.
+        confirmed = artifacts.get('confirmed_soa_note') or {}
+        saved = [row for row in artifacts['note_versions'] if row['version'] == confirmed.get('version')]
+        if (soap['confirmed']['version'] != confirmed.get('version') or len(saved) != 1
+                or soap['confirmed']['content_hash'] != digest(confirmed.get('content'))
+                or saved[0]['content'] != confirmed['content']):
+            raise ValueError('Document evidence does not match the confirmed note.')
     audits = {'soap_fact_verification': soap}
     if assisted:
         intake = artifacts['intake_fact_verification']

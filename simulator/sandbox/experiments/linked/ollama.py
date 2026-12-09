@@ -376,10 +376,20 @@ def response_format(messages):
                 fields['medication_names'] = {'type': 'array', 'minItems': 1, 'items': {'enum': available}}
             elif sources:
                 row = {'name': {'enum': available}, 'reason': reason, 'evidence_id': {'enum': list(sources)}}
+                items = None
                 if problems is not None:
                     row = {'name': row['name'], 'problem_id': {'enum': problems}, **row}
                     fields['disposition'] = closed_object({'code': {'enum': ['admit', 'discharge']}, 'reason': reason})
-                fields['medications'] = {'type': 'array', 'minItems': 1, 'items': closed_object(row)}
+                    # A format correction keeps the valid problem bindings and the valid disposition.
+                    if kept := correction.get('preserve_disposition'):
+                        fields['disposition'] = closed_object({'code': {'enum': [kept['code']]},
+                                                               'reason': {'enum': [kept['reason']]}})
+                    if bound := correction.get('preserve_problem_ids'):
+                        items = {'anyOf': [closed_object({
+                            **row, 'name': {'enum': [name]},
+                            'problem_id': {'enum': [bound[name]] if name in bound else problems}})
+                            for name in available]}
+                fields['medications'] = {'type': 'array', 'minItems': 1, 'items': items or closed_object(row)}
             else:
                 return {'oneOf': choices} if len(choices) > 1 else choices[0]
             if preserved:
@@ -491,6 +501,17 @@ def response_format(messages):
             fields = {'decision': {'enum': CONTRACTS[action]['allowed_decisions']}, 'reason': {'type': 'string'},
                       'content': content, 'finalized': {'type': 'boolean'},
                       'reviewed_allergy_updates': {'type': 'array', 'items': {'type': 'string'}}}
+            if observation.get('soa_note_template'):
+                # emergency-v2: a revision carries the corrected sections and states whether it is final.
+                reason = {'type': 'string', 'minLength': 1}
+                decided = {'decision': {'enum': ['accept', 'reject']}, 'reason': reason}
+                revised = {'decision': {'enum': ['revise']}, 'reason': reason, 'content': content,
+                           'finalized': {'type': 'boolean'}}
+                required = [list(decided), list(revised)]
+                if updates := observation.get('allergy_updates_to_review'):
+                    decided['reviewed_allergy_updates'] = revised['reviewed_allergy_updates'] = {
+                        'type': 'array', 'items': {'enum': list(updates)}}
+                return {'oneOf': [closed_object(decided, required[0]), closed_object(revised, required[1])]}
             if observation.get('required_plan_lines'):
                 revised = closed_object({**fields, 'decision': {'enum': ['revise']}},
                                         ['decision', 'reason', 'content'])

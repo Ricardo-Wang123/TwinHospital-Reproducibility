@@ -1,6 +1,6 @@
 # Proposal: SOAP-ordered ED workflow (`emergency-v2`)
 
-**Status:** plan agreed on 2026-12-08. The evaluation references, a clinician medication form and MIMIC-Note-Extract, were added the same day ([References](#references)). The same day the physician's chart lost the patient's own sentences ([Rules](#rules)), and the scoring scope of the clinician form was deferred ([Open decisions](#open-decisions)). Step 2, the decision chain with execution checks 1–6 and 8–10, was implemented on 2026-12-09 in `soap_visit.py` and tested with fictional fixtures ([Implementation](#implementation)). Its acceptance run on the OpenAI profile, the report, the local model and a 15-encounter trial follow ([Implementation order](#implementation-order)). Line numbers refer to commit `3f1a2b3`; functions added since then are named without line numbers. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. `emergency-v1` stays unchanged in the code; this design runs as a new design version. The study reports `emergency-v2` alone ([No comparison with `emergency-v1`](#no-comparison-with-emergency-v1)).
+**Status:** plan agreed on 2026-12-08. The evaluation references, a clinician medication form and MIMIC-Note-Extract, were added the same day ([References](#references)). The same day the physician's chart lost the patient's own sentences ([Rules](#rules)), and the scoring scope of the clinician form was deferred ([Open decisions](#open-decisions)). Step 2, the decision chain with execution checks 1–6 and 8–10, was implemented on 2026-12-09 in `soap_visit.py` and tested with fictional fixtures ([Implementation](#implementation)). A code review the same day made the checks and the response validation stricter ([Execution checks](#execution-checks)). Its acceptance run on the OpenAI profile, the report, the local model and a 15-encounter trial follow ([Implementation order](#implementation-order)). Line numbers refer to commit `3f1a2b3`; functions added since then are named without line numbers. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. `emergency-v1` stays unchanged in the code; this design runs as a new design version. The study reports `emergency-v2` alone ([No comparison with `emergency-v1`](#no-comparison-with-emergency-v1)).
 
 Companion proposal: [structured note verification](NOTE_VERIFIER.md).
 
@@ -117,16 +117,16 @@ flowchart TD
 
 ### Implementation
 
-`soap_visit.run_visit` runs steps 2–8 after registration and intake (`simulator/agents/coordinator.py`). `--scenario-design emergency-v2` requires `--medication-names-only`, and `--prescribing-diagnosis` sets the [prescribing setting](#assigned-diagnosis-control), default `own_assessment`.
+`soap_visit.run_visit` runs steps 2–8 after registration and intake (`simulator/agents/coordinator.py`). `--scenario-design emergency-v2` requires `--medication-names-only`, and `--prescribing-diagnosis` sets the [prescribing setting](#assigned-diagnosis-control), default `own_assessment`. Name-only runs need `--his-interface native` or `fhir-r4`, because the WS/T 846.8 order message needs a dose. In `emergency-v2` the system prompts of the physician and the documentation tool list the actions `interview` and `record_diagnosis` and give the S/O/A note order (`SOAP_NOTE_ORDER`, `agents/base_agent.py`); the `emergency-v1` prompts are unchanged. A role input that holds `ed_prescribing_target` stops the visit, unless it is a prescribing input under `assigned` (`soap_visit.finish_role_input`).
 
 | Step | Code | Physician response |
 | --- | --- | --- |
 | 0 | `register()` imports the chart from `soap_visit.physician_chart`, without the rows that repeat a patient fact and without the closing sections. | — |
 | 2 | `soap_visit.consult`, action `interview`. | `ask`, `read_history` or `end_interview` |
-| 3 | `_Execution.release_reassessment_wave`, then the action `record_diagnosis`. `soap_visit.record_diagnosis` saves the diagnoses and numbers them `p1`…`pn`, primary first. | `read_history` or `assessment_complete` |
-| 4 | `soap_visit.document_soa`. The writer returns `content.sections`. The application renders the note with the fixed headings, the problem lines at the top of A and a pending Plan. | `finalize_note`: accept, or revise the sections |
-| 5–6 | `medication_names.sign_and_review`. Each name cites a `problem_id` from `allowed_problem_ids`; under `assigned`, the only problem is `t1`, the assigned diagnosis. On approval, the disposition becomes its own locked record (`encounter.record_disposition`). | Names with `problem_id`, reason and evidence, and `disposition: {code: admit or discharge, reason}` |
-| 7 | `soap_visit.lock_note`. The system writes the Plan as a new note version and attests the note under the doctor account. | None |
+| 3 | `_Execution.release_reassessment_wave` releases the reassessment reports and workup, then the action `record_diagnosis`. `soap_visit.record_diagnosis` saves the diagnoses. The problems are the saved diagnoses that the hospital catalogue maps, numbered `p1`…`pn`, primary first; a save without readback stops the visit. | `read_history` or `assessment_complete` |
+| 4 | `soap_visit.document_soa`. The writer returns `content.sections` with `content.source_sequences`, and its fact index lists the recorded problems as Assessment facts. The application renders the note with the fixed headings, the problem lines at the top of A and a pending Plan. | `finalize_note`: accept, or revise the sections |
+| 5–6 | `medication_names.sign_and_review`. Each name cites a `problem_id` from `allowed_problem_ids`; under `assigned`, the only problem is `t1`, the assigned diagnosis. On approval, the disposition becomes its own locked record (`encounter.record_disposition`). A format correction keeps each name's `problem_id` and the signed disposition. | Names with `problem_id`, reason and evidence, and `disposition: {code: admit or discharge, reason}` |
+| 7 | `soap_visit.lock_note`. The system writes the Plan as a new note version and attests the note under the doctor account. The attestation counts as documentation work. | None |
 | 8 | `soap_visit.verified_closure`. | — |
 
 The lock makes no physician call: the physician confirmed S, O and A in step 4 and signed the names with the disposition in step 6. The Plan holds the disposition, its reason, one line per prescribing problem with its signed names or "no medication signed for this problem", and the signed medication rationale (`medication_rationale.carry_into_note`).
@@ -161,8 +161,8 @@ Diagnosis (step 3):
                "evidence_ids": ["lab:wbc:1.0h", "img:cxr:1.5h", "pt:fever"]}]}
 ```
 
-- **`certainty`** is `confirmed`, `working` or `differential`.
-- **Codes** come from the hospital diagnosis catalogue, as in the existing `consultation.save` path. The existing confirmation flow for unverified working codes still applies.
+- **`certainty`** is `working` or `confirmed`, the two values that OpenHIS stores.
+- **Codes** come from the hospital diagnosis catalogue, as in the existing `consultation.save` path. Each diagnosis carries its code, display and system. The existing confirmation flow for unverified working codes still applies. A secondary diagnosis that the catalogue does not map stays in the trace as text and is not a problem; an unmapped primary diagnosis stops the visit.
 
 Plan (step 6). Medication lines extend the existing drug-to-evidence binding (`medication_rationale.py`) with a problem. The disposition is signed with them:
 
@@ -246,6 +246,8 @@ Add to `scenario_design.execution_checks()` (`scenario_design.py:310`):
 10. No physician or tool input contains a chart row that repeats a patient fact.
 
 The checks are `soap_visit.CHECKS`: 1 `record_before_prescribing`, 2 `prescribing_inputs_follow_setting`, 3 `signed_lines_cite_problems`, 4 `disposition_signed_with_names`, 5 `locked_note_matches_record`, 6 `closing_reports_withheld`, 8 `reassessment_released_before_diagnosis`, 9 `information_parity`, 10 `patient_story_withheld`. `scenario_design.execution_checks()` adds them for every `emergency-v2` run, and `soap_visit.documentation_observed` replaces the documentation check. Chart pages omit source references (`chart_projection.py`). Checks 6 and 10 therefore search role inputs and trace events for the chart record references that the withheld rows would carry (`HistoryChart.record_refs`), as well as for their source references. A test imports a chart that keeps the story rows and confirms that check 10 fails.
+
+The checks read every journaled call, including responses that failed validation. Check 9 requires one call record per journaled call, with the observation hash taken at the call, and missing evidence fails every check. Check 1 orders the completed diagnosis call, the saved diagnoses, the writer's completed call, the first saved note version, the confirmation and the first prescribing call. Check 4 requires the same disposition in each signed version, its signature event and the pharmacist's input, and one approval, order save, order attestation, disposition record and note lock, in that order. Check 5 also requires the Plan revision of the confirmed note version, with the locked content, before the lock. Check 8 requires the reassessment directory to open exactly when the case has reassessment reports or workup. `soap_visit.documentation_observed` requires the dictation or addendum in the writer's input to equal the physician's response. Each check fails on a deliberately broken trace in `tests/test_soap_visit.py`.
 
 ## Hospital accounts
 

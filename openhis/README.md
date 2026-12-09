@@ -48,7 +48,7 @@ TwinHospital maintains the queue, imported chart, dialogue, handoff, and review 
 
 Each assignment starts from a frozen case with a fresh agent context and fresh identifiers for the patient, encounter, and business records. The trace connects the retrieved handoff to the consultation, review or encoding feedback to prescription revisions, and the signed order to the charges used in simulated settlement. [Case format](../data/README.md)
 
-The run guide sets `--his-interface fhir-r4` for `outpatient-v2`. Choose `--his-interface wst-846` when configuring a batch to use the SOAP profile. [Batch configuration](../simulator/README.md#run-an-experiment)
+The run guide sets `--his-interface fhir-r4` for `outpatient-v2`. Choose `--his-interface wst-846` when configuring a batch to use the SOAP profile. ED runs with `--medication-names-only` cannot use `wst-846` or `fhir-r4+wst-8468`, because their order message needs a dose and its unit. [Batch configuration](../simulator/README.md#run-an-experiment)
 
 ### FHIR R4 workflow operations
 

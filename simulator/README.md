@@ -120,11 +120,11 @@ RUN="$WORK/ed_01/run.local.json"
 .venv/bin/python -m handoff.run --config "$RUN" report --reference "$ED_COHORT/reference.private.json"
 ```
 
-Enter the API key at the hidden prompt. A loopback endpoint without authentication accepts a local placeholder. Keep OpenHIS running through the state audit. The ED summary and private encounter comparisons appear under `$WORK/ed_01/ed_results/`. [Report contents and denominators](../results/README.md)
+Enter the API key at the hidden prompt. A loopback endpoint without authentication accepts a local placeholder. Keep OpenHIS running through the state audit, which reads each signed order, locked note and disposition record back from OpenHIS. The ED summary and private encounter comparisons appear under `$WORK/ed_01/ed_results/`. [Report contents and denominators](../results/README.md)
 
 The flag `--verify-document-facts` enables source citations at drafting and review, preserves a receipt for the assisted intake report, and scores the first note and native locked note separately. It requires `--medication-names-only`. The citation instructions change the draft text, and the physician sees the first complete draft when choosing the disposition. All reports and traces containing source text remain within the authorized data environment. [Verification and denominators](../results/README.md#document-fact-verification)
 
-To run the SOAP-ordered design, pass `--scenario-design emergency-v2` with `--medication-names-only`. `--prescribing-diagnosis` chooses what the prescriber treats: `own_assessment`, the default, uses the physician's recorded diagnoses, and `assigned` uses the assigned ED diagnosis. `configure` writes the setting into `run.local.json`. The runner records it in the run specification and in every result, and refuses it for other designs. [Visit order and checks](../study/SOAP_WORKFLOW.md#implementation)
+To run the SOAP-ordered design, pass `--scenario-design emergency-v2` with `--medication-names-only`. Name-only runs of either design need `--his-interface native` or `fhir-r4`, because the WS/T 846.8 order message needs a dose. `--prescribing-diagnosis` chooses what the prescriber treats: `own_assessment`, the default, uses the physician's recorded diagnoses, and `assigned` uses the assigned ED diagnosis. `configure` writes the setting into `run.local.json`. The runner records it in the run specification and in every result, and refuses it for other designs. [Visit order and checks](../study/SOAP_WORKFLOW.md#implementation)
 
 The separate nine-condition medication/disposition protocol remains available through `handoff.rx_study` and `handoff.rx_batch`. Its assignments and results belong to that protocol.
 

@@ -15,8 +15,10 @@ from . import provider_profile
 
 class BudgetedCamelFactory:
     def __init__(self, config, ledger, evidence_dir, *, case_id, data_kind,
-                 run_id, config_id=None, transport=None):
+                 run_id, config_id=None, transport=None, scenario_design=None):
         self.config, self.ledger = deepcopy(config), ledger
+        # The design selects the system prompt; None gives the prompts of the earlier designs.
+        self.scenario_design = scenario_design
         self.transport = transport or BudgetedTransport(config, ledger, evidence_dir)
         self.case_id, self.data_kind = case_id, data_kind
         self.run_id, self.config_id = run_id, config_id
@@ -93,7 +95,7 @@ class BudgetedCamelFactory:
         backend = Backend(model_type=model, model_config_dict={}, max_retries=0,
                           timeout=self.config.get('timeout_seconds', 120))
         agent_class = role_type(role)
-        prompt = agent_class.system_prompt()
+        prompt = agent_class.system_prompt(self.scenario_design)
         if self.config.get('prescribing_study') and role in {'doctor', 'rx_ai'}:
             from .prescribing_trial import role_prompt
             prompt = role_prompt(role)

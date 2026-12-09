@@ -35,6 +35,22 @@ def available_decision_names(response, observation):
     return None
 
 
+def preserved_choices(response, observation):
+    """emergency-v2 format corrections keep each valid problem binding and a valid signed disposition."""
+    problems = observation['allowed_problem_ids']
+    rows = response.get('medications') if isinstance(response.get('medications'), list) else []
+    bindings = {row['name']: row['problem_id'] for row in rows
+                if isinstance(row, dict) and isinstance(row.get('name'), str)
+                and isinstance(row.get('problem_id'), str) and row['problem_id'] in problems}
+    choices = {'preserve_problem_ids': bindings} if bindings else {}
+    disposition = response.get('disposition')
+    if (isinstance(disposition, dict) and set(disposition) == {'code', 'reason'}
+            and disposition['code'] in ed_destination.CHOICES
+            and isinstance(disposition['reason'], str) and disposition['reason'].strip()):
+        choices['preserve_disposition'] = deepcopy(disposition)
+    return choices
+
+
 def lookup_key(request):
     def text(key):
         return ' '.join(str(request.get(key) or '').casefold().split())
@@ -85,9 +101,18 @@ def bound_response_errors(observation, response, problems):
 def response_errors(observation, response):
     action = observation['action']
     answer = response.get('action')
-    preserve = observation.get('schema_correction', {}).get('preserve_medication_names')
+    correction = observation.get('schema_correction', {})
+    preserve = correction.get('preserve_medication_names')
     if preserve is not None and (answer != action or decision_names(response) != preserve):
         return ['Keep the selected medication names and their order while correcting the rationales.']
+    kept = correction.get('preserve_problem_ids') or {}
+    rebound = [row['name'] for row in (response.get('medications') if isinstance(response.get('medications'), list)
+                                       else []) if isinstance(row, dict) and isinstance(row.get('name'), str)
+               and row['name'] in kept and row.get('problem_id') != kept[row['name']]]
+    if rebound:
+        return [f'Keep the problem_id you chose for each of these medicines: {rebound!r}.']
+    if 'preserve_disposition' in correction and response.get('disposition') != correction['preserve_disposition']:
+        return ['Keep the disposition you signed, its code and its reason.']
     if observation.get('require_medication_name_decision') and answer in ('ask', 'read_history'):
         return ['The clinical inquiry is closed. Sign your decision or search exact formulary names.']
     problems = observation.get('allowed_problem_ids')

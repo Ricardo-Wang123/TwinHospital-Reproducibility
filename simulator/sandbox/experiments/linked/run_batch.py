@@ -304,7 +304,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
             attempt_root.mkdir(mode=0o700, exist_ok=True)
             factory = BudgetedCamelFactory(config, ledger, args.model_evidence,
                 case_id=case['case_id'], data_kind=case['data_kind'], run_id=run_id,
-                config_id=expected['config_id'])
+                config_id=expected['config_id'], scenario_design=expected['scenario_design'])
             continuation = None
             if getattr(args, 'close_prescription_loop', False):
                 continuation = EncounterContinuation(attempt_root/'continuation.json', {
@@ -870,6 +870,9 @@ def main():
         parser.error('emergency-v2 signs exact medication names; add --medication-names-only.')
     if args.prescribing_diagnosis is not None and args.scenario_design != scenarios.EMERGENCY_V2:
         parser.error('--prescribing-diagnosis applies only to emergency-v2.')
+    if args.medication_names_only and args.his_interface in {'wst-846', 'fhir-r4+wst-8468'}:
+        # The WS/T 846.8 order message needs a dose and its unit; a name-only order has neither.
+        parser.error('--medication-names-only needs --his-interface native or fhir-r4.')
     if args.scenario_design == scenarios.EMERGENCY_V2:
         args.prescribing_diagnosis = args.prescribing_diagnosis or DEFAULT_PRESCRIBING_DIAGNOSIS
     args.workflow_policy_data = validate_window(_read(args.workflow_policy), workers=args.workers,
