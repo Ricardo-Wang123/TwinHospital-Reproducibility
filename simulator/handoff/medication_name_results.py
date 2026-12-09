@@ -9,12 +9,13 @@ from sandbox.experiments.linked import assignment_repeat, batch_recovery, docume
 from sandbox.experiments.linked.contracts import WorkflowFailure
 from sandbox.experiments.linked.emergency import receipt, verified_closure
 from sandbox.experiments.linked.formulary_search import directory_for_case
-from sandbox.experiments.linked.scenario_design import execution_checks
+from sandbox.experiments.linked.scenario_design import EMERGENCY_V2, execution_checks
 from sandbox.experiments.linked.workflow_events import HALT_CATEGORIES, HALT_CODES
 
-from .ed_metrics import (compare_ed_disposition, compare_initial_ed_diagnosis, disposition_summary, operation_breakdown,
-                         initial_ed_diagnosis_summary, medication_name_process_measures,
-                         medication_name_process_summary, note_comparisons, paper_work_measures, paper_work_summary)
+from .ed_metrics import (coherence_measures, coherence_summary, compare_ed_disposition, compare_initial_ed_diagnosis,
+                         disposition_summary, initial_ed_diagnosis_summary, medication_name_process_measures,
+                         medication_name_process_summary, not_admitted_summary, note_comparisons, note_edit_measures,
+                         note_edit_summary, operation_breakdown, paper_work_measures, paper_work_summary)
 from .emergency_results import PRIMARY_SCOPE, primary_regimen, product_ingredients, recorded_runs
 from .physician_sheet import read_answers
 from .prescription_reference import PrescriptionReference, SCORING_RULE, catalogue_keys
@@ -46,16 +47,16 @@ def prescription_reference(reference, catalogue):
     return PrescriptionReference.fixed(reference_names(reference))
 
 
-def compare_names(signed, reference, directory):
+def compare_names(signed, reference, directory, *, allow_empty=False):
     observed = exact_names(signed)
-    if not observed or len(observed) != len(signed) or not observed <= directory:
+    if (not allow_empty and not observed) or len(observed) != len(signed) or not observed <= directory:
         raise ValueError('The approved list contains an invalid catalogue name or duplicate.')
     catalogue = catalogue_keys(frozenset(directory))
     rule = prescription_reference(reference, catalogue)
     unavailable = rule.names - catalogue
     if unavailable and ('medication_names' in reference or 'medication_expression' in reference):
         raise ValueError(f'Clinician reference includes names outside the catalogue: {sorted(unavailable)!r}')
-    comparison = rule.compare(signed)
+    comparison = rule.compare(signed, allow_empty=allow_empty)
     missing = sorted(set(comparison['missing']) - unavailable)
     category = {'addition_only': 'additional_only', 'omission_and_addition': 'omission_and_additional'}.get(
         comparison['category'], comparison['category'])
@@ -63,6 +64,7 @@ def compare_names(signed, reference, directory):
             'additional': comparison['extra'], 'unavailable_reference_names': sorted(unavailable),
             'reference_groups': comparison['reference_groups'],
             'compared_reference_names': comparison['compared_reference_names'],
+            'recall': comparison['recall'], 'precision': comparison['precision'],
             'discrepancy_category': None if unavailable else category,
             'exact_match': None if unavailable else category == 'exact'}
 
@@ -77,6 +79,19 @@ def name_discrepancy_summary(comparisons):
             'additional_prescription_rate': additional / len(eligible) if eligible else None,
             'categories': {category: counts[category] for category in categories},
             'rates': {category: counts[category] / len(eligible) if eligible else None for category in categories}}
+
+
+def medication_agreement_summary(comparisons):
+    """Name discrepancy summary extended with mean recall, precision and exact-match counts."""
+    summary = name_discrepancy_summary(comparisons)
+    eligible = [c for c in comparisons if c['exact_match'] is not None]
+    recalls = [c['recall'] for c in eligible if c.get('recall') is not None]
+    precisions = [c['precision'] for c in eligible if c.get('precision') is not None]
+    return {**summary, 'scored': len(comparisons),
+            'exact_matches': sum(c['exact_match'] is True for c in eligible),
+            'exact_agreement': summary['rates']['exact'],
+            'mean_recall': sum(recalls) / len(recalls) if recalls else None,
+            'mean_precision': sum(precisions) / len(precisions) if precisions else None}
 
 
 def compare_primary_ingredients(signed, reference, directory_ingredients, available):
@@ -127,12 +142,30 @@ def workflow_halt_summary(batch, spec, assignments, batch_summary):
                                   'total': counts[category].total()} for category in HALT_CATEGORIES}}, incidents
 
 
-def _assignment_rows(batch, case_rows, reference_path):
+def _load_reference(path, frozen, directory, *, validate_medications=True):
+    if path is None:
+        return None, None
+    raw = Path(path).read_bytes()
+    gold = read_answers(path, content=raw, expected_catalogues=[directory.descriptor['sha256']])
+    if not set(frozen) <= gold.keys():
+        raise ValueError('The reference does not cover all frozen cases.')
+    if validate_medications:
+        keys = catalogue_keys(directory.orderable_names)
+        for cid in frozen:
+            label = gold[cid]
+            if 'medication_names' in label or 'medication_expression' in label:
+                if prescription_reference(label, keys).names - keys:
+                    raise ValueError(f'{cid}: clinician reference contains a name outside the frozen catalogue.')
+    return raw, gold
+
+
+def _assignment_rows(batch, case_rows, reference_path, medication_reference_path=None):
     """Score one batch's assignments. A recovery batch's rows replace the rerun rows of its source batches."""
     batch = Path(batch)
     spec = json.loads((batch / 'specification.json').read_bytes())
     if spec.get('medication_names_only') is not True:
         raise ValueError('Expected a medication-name comparison batch.')
+    is_v2 = spec.get('scenario_design') == EMERGENCY_V2
     cases = {case['case_id']: case for case in case_rows}
     profiles = {profile['config_id']: profile for profile in spec['linked_acceptance']['profiles']}
     frozen = {case['case_id']: case for case in spec['cases']}
@@ -154,18 +187,11 @@ def _assignment_rows(batch, case_rows, reference_path):
         directory.require_mimic_products()
     ingredients_by_name = {product['name']: product_ingredients(product) for product in directory.products.values()}
     available_ingredients = set().union(*ingredients_by_name.values())
-    reference_bytes = Path(reference_path).read_bytes() if reference_path else None
-    gold = (read_answers(reference_path, content=reference_bytes, expected_catalogues=[directory.descriptor['sha256']])
-            if reference_bytes is not None else None)
-    if gold is not None:
-        if not set(frozen) <= gold.keys():
-            raise ValueError('The reference does not cover all frozen cases.')
-        for cid in frozen:
-            label = gold[cid]
-            if 'medication_names' in label or 'medication_expression' in label:
-                keys = catalogue_keys(directory.orderable_names)
-                if prescription_reference(label, keys).names - keys:
-                    raise ValueError(f'{cid}: clinician reference contains a name outside the frozen catalogue.')
+    reference_bytes, source_gold = _load_reference(reference_path, frozen, directory,
+                                                   validate_medications=medication_reference_path is None)
+    med_reference_bytes, med_gold = _load_reference(medication_reference_path, frozen, directory,
+                                                    validate_medications=True)
+    active_med_gold = med_gold if med_gold is not None else source_gold
     summary = json.loads((batch / 'batch_summary.json').read_bytes())
     for case in summary['cases']:
         for profile_label, attempt in case.get('attempts', {}).items():
@@ -175,12 +201,15 @@ def _assignment_rows(batch, case_rows, reference_path):
             row.update(status=attempt['status'], attempt=profile_label)
     for case, run, _, record in recorded_runs(batch, case_rows, include_prior=False):
         row = expected[case['case_id'], run['config_id']]
-        reference = (gold or {}).get(case['case_id'])
+        source_reference = (source_gold or {}).get(case['case_id'])
+        med_reference = (active_med_gold or {}).get(case['case_id'])
         row.update(status=run['status'], error_type=run.get('error_type'), failure_reason=run.get('failure_reason'),
                    workflow_events=run.get('workflow_event_summary', {}))
+        if is_v2:
+            row['prescribing_diagnosis'] = run.get('prescribing_diagnosis')
         row['initial_ed_diagnosis'] = (
             {'status': 'invalidated'} if record.get('invalidated') else
-            compare_initial_ed_diagnosis(run, reference))
+            compare_initial_ed_diagnosis(run, source_reference))
         if run['status'] != 'completed':
             row['work_and_time'], row['operations'] = paper_work_measures(run)
             continue
@@ -196,13 +225,20 @@ def _assignment_rows(batch, case_rows, reference_path):
             note_consistency = note_comparisons(run, closure=proof)
             process_measures = medication_name_process_measures(run, proof)
             work_and_time, operations = paper_work_measures(run, proof)
-            if reference is not None and reference != {'status': 'insufficient_evidence'}:
-                comparison = compare_names(proof['medication_names'], reference, directory.orderable_names)
+            coherence = coherence_measures(run) if is_v2 else None
+            note_edits = note_edit_measures(run) if is_v2 else None
+            if med_reference is not None and med_reference != {'status': 'insufficient_evidence'}:
+                comparison = compare_names(proof['medication_names'], med_reference, directory.orderable_names)
+                primary_comparison = (compare_names(coherence['primary_problem_medication_names'], med_reference,
+                                                    directory.orderable_names, allow_empty=True)
+                                      if coherence is not None else None)
                 ingredient_comparison = (compare_primary_ingredients(
-                    proof['medication_names'], reference, ingredients_by_name, available_ingredients)
-                    if 'medication_evidence' in reference and reference.get('scope') == PRIMARY_SCOPE else None)
+                    proof['medication_names'], med_reference, ingredients_by_name, available_ingredients)
+                    if med_gold is None and 'medication_evidence' in med_reference
+                    and med_reference.get('scope') == PRIMARY_SCOPE else None)
             else:
                 comparison = None
+                primary_comparison = None
                 ingredient_comparison = None
         except (WorkflowFailure, KeyError, TypeError, ValueError) as error:
             row.update(status='verification_failed', failure_reason=str(error))
@@ -212,8 +248,13 @@ def _assignment_rows(batch, case_rows, reference_path):
                    pharmacy_returns=sum(v['review']['decision'] == 'return' for v in versions),
                    comparison=comparison, primary_ingredient_comparison=ingredient_comparison,
                    note_consistency=note_consistency, process_measures=process_measures,
-                   final_disposition=compare_ed_disposition(proof, reference),
+                   final_disposition=compare_ed_disposition(proof, source_reference),
                    work_and_time=work_and_time, operations=operations)
+        if is_v2:
+            row['coherence'] = coherence
+            row['primary_problem_comparison'] = primary_comparison
+            if note_edits is not None:
+                row['note_edits'] = note_edits
         rationales = run['artifacts'].get('approved_medication_rationales')
         if rationales is not None:
             row['approved_medication_rationales'] = rationales
@@ -237,20 +278,104 @@ def _assignment_rows(batch, case_rows, reference_path):
     if batch_recovery.is_recovery(spec):
         plan = spec['linked_acceptance']['assignment_plan']
         batch_recovery.require_same_setup(batch_recovery.source_specification(plan), spec)
-        earlier = _assignment_rows(plan['source_batch'], case_rows, reference_path)
+        earlier = _assignment_rows(plan['source_batch'], case_rows, reference_path,
+                                   medication_reference_path=medication_reference_path)
         expected = batch_recovery.merge_rows(earlier['rows'], expected, plan, spec['batch'])
         halt_counts = batch_recovery.merge_halt_counts(earlier['halts'], halt_counts)
         incidents = earlier['incidents'] + incidents
         recovery = batch_recovery.recovery_summary(earlier['recovery'], plan, spec['batch'])
     return {'spec': spec, 'profiles': profiles, 'directory': directory, 'reference_bytes': reference_bytes,
+            'medication_reference_bytes': med_reference_bytes,
             'rows': expected, 'halts': halt_counts, 'incidents': incidents, 'recovery': recovery}
 
 
-def write_medication_name_report(batch, case_rows, reference_path, output):
+def _group_rows(rows, profiles, task):
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[profiles[row['config_id']]['conditions'][task]['workflow']].append(row)
+    return grouped
+
+
+def _v2_agreement_block(rows, profiles, key):
+    """End-to-end medication agreement for all factors, and correct-diagnosis split for B and C only."""
+    all_comp = [row[key] for row in rows if row.get(key) is not None]
+    correct_rows = [row for row in rows if row.get('initial_ed_diagnosis', {}).get('group_match') is True]
+    correct_comp = [row[key] for row in correct_rows if row.get(key) is not None]
+    by_config = defaultdict(list)
+    for row in rows:
+        if row.get(key) is not None:
+            by_config[profiles[row['config_id']]['label']].append(row[key])
+
+    def by_task(subset, task):
+        return {workflow: medication_agreement_summary([row[key] for row in group if row.get(key) is not None])
+                for workflow, group in sorted(_group_rows(subset, profiles, task).items())}
+
+    return {
+        'end_to_end': {
+            'overall': medication_agreement_summary(all_comp),
+            'by_preconsultation': by_task(rows, 'preconsult'),
+            'by_documentation': by_task(rows, 'documentation'),
+            'by_prescribing': by_task(rows, 'prescription'),
+            'by_configuration': {label: medication_agreement_summary(items)
+                                 for label, items in sorted(by_config.items())},
+        },
+        # Diagnosis precedes documentation (C) and prescribing (B); factor A can change it, so A is never split here.
+        'given_correct_diagnosis': {
+            'correct_diagnosis_encounters': len(correct_rows),
+            'overall': medication_agreement_summary(correct_comp),
+            'by_documentation': by_task(correct_rows, 'documentation'),
+            'by_prescribing': by_task(correct_rows, 'prescription'),
+        },
+    }
+
+
+def _emergency_v2_summary(rows, profiles, spec):
+    wrong = [row for row in rows if row.get('initial_ed_diagnosis', {}).get('group_match') is False]
+    return {
+        'scenario_design': EMERGENCY_V2,
+        'prescribing_diagnosis': spec.get('prescribing_diagnosis', 'own_assessment'),
+        'medication_scoring_scope': 'primary_problem',
+        'wrong_diagnosis': {
+            'total': len(wrong),
+            'by_preconsultation': {w: len(g) for w, g in sorted(_group_rows(wrong, profiles, 'preconsult').items())},
+            'by_documentation': {w: len(g) for w, g in sorted(_group_rows(wrong, profiles, 'documentation').items())},
+            'by_prescribing': {w: len(g) for w, g in sorted(_group_rows(wrong, profiles, 'prescription').items())},
+        },
+        'coherence': {
+            'overall': coherence_summary(rows),
+            'by_preconsultation': {w: coherence_summary(g)
+                                   for w, g in sorted(_group_rows(rows, profiles, 'preconsult').items())},
+            'by_documentation': {w: coherence_summary(g)
+                                 for w, g in sorted(_group_rows(rows, profiles, 'documentation').items())},
+            'by_prescribing': {w: coherence_summary(g)
+                               for w, g in sorted(_group_rows(rows, profiles, 'prescription').items())},
+        },
+        'not_admitted': {
+            'overall': not_admitted_summary(rows),
+            'by_preconsultation': {w: not_admitted_summary(g)
+                                   for w, g in sorted(_group_rows(rows, profiles, 'preconsult').items())},
+            'by_documentation': {w: not_admitted_summary(g)
+                                 for w, g in sorted(_group_rows(rows, profiles, 'documentation').items())},
+            'by_prescribing': {w: not_admitted_summary(g)
+                               for w, g in sorted(_group_rows(rows, profiles, 'prescription').items())},
+        },
+        'note_edits': {
+            'overall': note_edit_summary(rows),
+            'by_documentation': {w: note_edit_summary(g)
+                                 for w, g in sorted(_group_rows(rows, profiles, 'documentation').items())},
+        },
+        'primary_problem_medication_agreement': _v2_agreement_block(rows, profiles, 'primary_problem_comparison'),
+        'all_signed_medication_agreement': _v2_agreement_block(rows, profiles, 'comparison'),
+    }
+
+
+def write_medication_name_report(batch, case_rows, reference_path, output, *, medication_reference_path=None):
     output = Path(output)
-    scored = _assignment_rows(batch, case_rows, reference_path)
+    scored = _assignment_rows(batch, case_rows, reference_path, medication_reference_path=medication_reference_path)
     spec, profiles, directory = scored['spec'], scored['profiles'], scored['directory']
-    reference_bytes, halt_counts, incidents = scored['reference_bytes'], scored['halts'], scored['incidents']
+    reference_bytes = scored['reference_bytes']
+    med_reference_bytes = scored['medication_reference_bytes']
+    halt_counts, incidents = scored['halts'], scored['incidents']
     rows = list(scored['rows'].values())
     statuses = dict(Counter(row['status'] for row in rows))
     comparisons = [row['comparison'] for row in rows if row.get('comparison') is not None]
@@ -280,6 +405,7 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
             by_condition[(task, condition['workflow'])].append(row)
     rationale_rows = [row for row in measured if 'approved_medication_rationales' in row]
     frozen_reference = sha256(reference_bytes).hexdigest() if reference_bytes is not None else None
+    frozen_med_reference = sha256(med_reference_bytes).hexdigest() if med_reference_bytes is not None else None
     report = {'planned': len(rows), 'assignment_statuses': statuses,
               'medication_name_list_and_note_completed': statuses.get('completed', 0),
               'reference_sha256': frozen_reference, 'catalogue': directory.descriptor, 'scoring_rule': SCORING_RULE,
@@ -321,6 +447,10 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
               },
               **{key: sum(len(c[key]) for c in comparisons)
                  for key in ('matched', 'missing_selectable', 'additional', 'unavailable_reference_names')}}
+    if frozen_med_reference is not None:
+        report['medication_reference_sha256'] = frozen_med_reference
+    if spec.get('scenario_design') == EMERGENCY_V2:
+        report['emergency_v2'] = _emergency_v2_summary(rows, profiles, spec)
     if spec.get('document_fact_verification_policy'):
         report['document_fact_verification'] = document_fact_verification.batch_audit_summary(rows, profiles)
     if ingredient_comparisons:
@@ -333,7 +463,11 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
         }
     if scored['recovery']:
         report['interruption_recovery'] = scored['recovery']
-    directory_path = output / (f'medication_names_{frozen_reference}' if frozen_reference else 'medication_names_workflow')
+    if frozen_med_reference is not None:
+        ref_key = sha256(f'{frozen_reference or ""}:{frozen_med_reference}'.encode()).hexdigest()
+    else:
+        ref_key = frozen_reference
+    directory_path = output / (f'medication_names_{ref_key}' if ref_key else 'medication_names_workflow')
     previous_summary = directory_path / 'summary.json'
     if previous_summary.exists() and json.loads(previous_summary.read_bytes()).get('scoring_rule') != SCORING_RULE:
         raise ValueError('Use a separate output directory for the new medication scoring rule')

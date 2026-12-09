@@ -95,8 +95,8 @@ class PrescriptionReference:
         return min(candidates, key=lambda target: (
             len(signed ^ target), -len(signed & target), tuple(sorted(target))))
 
-    def compare(self, observed):
-        if not observed or len(set(observed)) != len(observed):
+    def compare(self, observed, *, allow_empty=False):
+        if (not allow_empty and not observed) or len(set(observed)) != len(observed):
             raise ValueError('Distinct, nonempty signed catalogue names are required')
         signed = {name_key(n) for n in observed}
         target = self.closest_set(signed)
@@ -107,7 +107,7 @@ class PrescriptionReference:
         }[bool(missing), bool(extra)]
         return {
             'recall': len(signed & target) / len(target) if target else None,
-            'precision': len(signed & target) / len(signed),
+            'precision': len(signed & target) / len(signed) if signed else None,
             'category': category,
             'matched': sorted(signed & target), 'missing': sorted(missing), 'extra': sorted(extra),
             'reference_groups': [list(group) for group in self.groups],

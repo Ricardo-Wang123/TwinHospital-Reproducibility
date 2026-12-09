@@ -27,3 +27,236 @@ def test_ed_workflow_policy_accepts_both_ed_designs(design):
     _, errors = validate_policy({'workflow_observation_policy': policy, 'scenario_design': design}, {})
     assert 'unsupported_clock_or_boundaries' not in errors
     assert 'denominator_or_constraints_not_frozen' not in errors
+
+
+def test_cross_system_diagnosis_counts_toward_group_agreement_only():
+    from handoff.ed_metrics import initial_ed_diagnosis_summary, score_primary_diagnosis
+
+    icd10 = {'system': 'http://hl7.org/fhir/sid/icd-10-cm', 'display': 'Fixture'}
+    rows = [
+        {'initial_ed_diagnosis': score_primary_diagnosis(
+            [{**icd10, 'code': 'J44.1', 'primary': True}], {'ed_primary_icd': {'code': 'J441', 'icd_version': 10}})},
+        {'initial_ed_diagnosis': score_primary_diagnosis(
+            [{**icd10, 'code': 'N39.0', 'primary': True}], {'ed_primary_icd': {'code': '5990', 'icd_version': 9}})},
+        {'initial_ed_diagnosis': score_primary_diagnosis(
+            [{**icd10, 'code': 'I50.9', 'primary': True}], {'ed_primary_icd': {'code': '486', 'icd_version': 9}})},
+    ]
+    summary = initial_ed_diagnosis_summary(rows)
+    assert summary['status_counts'] == {'scored': 1, 'different_icd_system': 2}
+    assert summary['scored'] == 3 and summary['exact_code_scored'] == 1
+    assert summary['group_matches'] == 2 and summary['group_agreement'] == pytest.approx(2 / 3)
+    assert summary['exact_code_matches'] == 1 and summary['exact_code_agreement'] == 1.0
+
+
+def test_emergency_v2_report_scores_dual_references_primary_lines_and_decision_measures(tmp_path):
+    from copy import deepcopy
+    import json
+    import openpyxl
+
+    from handoff.medication_name_results import write_medication_name_report
+    from sandbox.experiments.linked.contracts import digest, runtime_case
+    from sandbox.experiments.linked.formulary_search import FormularyDirectory
+    from sandbox.experiments.linked.linked_acceptance import linked_profiles
+    from test_medication_names import MODELS
+    from test_soap_visit import SoapActors, SoapHIS, SoapRole, soap_case, soap_runner
+
+    base_catalogue = {
+        'version': 'fixture', 'native_mapping_sha256': 'fixture',
+        'official_names': ['DrugPrimary', 'DrugSecondary', 'DrugAlt'],
+        'official_formulary_codes': ['fixture'],
+        'products': [{'drug_code': f'MIM-{i}', 'name': name, 'source_formulary_code': 'fixture'}
+                     for i, name in enumerate(['DrugPrimary', 'DrugSecondary', 'DrugAlt'])],
+    }
+    directory = FormularyDirectory(base_catalogue)
+
+    class TwoDrugHIS(SoapHIS):
+        def execute(self, operation, payload, context):
+            if operation == 'diagnosis.catalogue':
+                return {'status': 'executed', 'data': {'items': [
+                    {'code': 'J44.1', 'system': 'http://hl7.org/fhir/sid/icd-10-cm', 'display': 'COPD exacerbation'},
+                    {'code': 'I10', 'system': 'http://hl7.org/fhir/sid/icd-10-cm', 'display': 'Hypertension'},
+                    {'code': 'J18.9', 'system': 'http://hl7.org/fhir/sid/icd-10-cm', 'display': 'Pneumonia'},
+                ]}, 'readback': {}, 'readback_verified': True, 'native_effect': True}
+            if operation == 'order.save':
+                self.order = payload['order_id']
+                self.order_rows = [
+                    {'requestId': f'req-{idx}', 'patientId': context['patient_id'],
+                     'encounterId': context['encounter_id'], 'productDefinitionId': f'prod-{idx}',
+                     'adviceDisplayName': item['name'], 'quantity': 1, 'unitCode': 'tablet'}
+                    for idx, item in enumerate(payload['items'], 1)]
+                return {'status': 'executed',
+                        'data': {'order_id': self.order, 'status': 'draft',
+                                 'native_ids': [r['requestId'] for r in self.order_rows],
+                                 'named_items': deepcopy(payload['items']),
+                                 'billing_quantity': {'value': 1, 'unit': 'catalogue_unit', 'source': 'system_default'}},
+                        'readback': deepcopy(self.order_rows), 'readback_verified': True, 'native_effect': True}
+            if operation == 'order.attest':
+                signed_rows = [{**row, 'statusEnum': 'ACTIVE', 'reqAuthoredTime': '2026-01-01T00:00:00',
+                                'prescriptionNo': f'rx-{idx}', 'authoredById': 'fixture-doctor'}
+                               for idx, row in enumerate(self.order_rows, 1)]
+                return {'status': 'executed',
+                        'data': {'order_id': self.order, 'status': 'signed',
+                                 'native_ids': [r['requestId'] for r in self.order_rows]},
+                        'readback': signed_rows, 'readback_verified': True, 'native_effect': True}
+            return super().execute(operation, payload, context)
+
+    class TwoDrugRole(SoapRole):
+        def __init__(self, role, family, *, wrong_dx=False, discharge=False, revise_note=False, primary_drug=True):
+            super().__init__(role, family, revise_note=revise_note)
+            self.wrong_dx = wrong_dx
+            self.discharge = discharge
+            self.primary_drug = primary_drug
+
+        def respond(self, observation):
+            action = observation['action']
+            if action == 'record_diagnosis' and self.diagnosis_turns >= 1:
+                primary_dx = ({'code': 'J18.9', 'system': 'http://hl7.org/fhir/sid/icd-10-cm', 'display': 'Pneumonia'}
+                              if self.wrong_dx else
+                              {'code': 'J44.1', 'system': 'http://hl7.org/fhir/sid/icd-10-cm',
+                               'display': 'COPD exacerbation'})
+                return {'action': 'assessment_complete', 'assessment': 'Fixture assessment', 'plan': 'Fixture goals',
+                        'diagnoses': [{**primary_dx, 'primary': True, 'certainty': 'working'},
+                                      {'code': 'I10', 'system': 'http://hl7.org/fhir/sid/icd-10-cm',
+                                       'display': 'Hypertension', 'primary': False, 'certainty': 'working'}],
+                        'medication_reconciliation': {'status': 'partial', 'basis': 'Fixture chart', 'unresolved': []},
+                        'allergy_assessment': {'status': 'none_known', 'basis': 'Fixture chart'}}
+            if action in {'propose_medication_names', 'sign_medication_names'}:
+                wanted = ['DrugPrimary', 'DrugSecondary'] if self.primary_drug else ['DrugSecondary']
+                missing = [name for name in wanted if name not in observation['available_medication_names']]
+                if missing:
+                    return {'action': 'search_formulary', 'queries': missing, 'offset': 0}
+                if action == 'propose_medication_names':
+                    meds = ([{'name': 'DrugPrimary', 'problem_id': 'p1'}, {'name': 'DrugSecondary', 'problem_id': 'p2'}]
+                            if self.primary_drug else [{'name': 'DrugSecondary', 'problem_id': 'p2'}])
+                    return {'action': action, 'reason': 'Fixture proposal', 'medications': meds}
+                ev = next(iter(observation['medication_rationale_sources']))
+                meds = ([{'name': 'DrugPrimary', 'problem_id': 'p1', 'reason': 'Primary', 'evidence_id': ev},
+                         {'name': 'DrugSecondary', 'problem_id': 'p2', 'reason': 'Secondary', 'evidence_id': ev}]
+                        if self.primary_drug else
+                        [{'name': 'DrugSecondary', 'problem_id': 'p2', 'reason': 'Secondary only', 'evidence_id': ev}])
+                return {'action': action, 'reason': 'Fixture plan', 'medications': meds,
+                        'disposition': {'code': 'discharge' if self.discharge else 'admit',
+                                        'reason': 'Fixture disposition'}}
+            if action == 'review_medication_names':
+                return {'action': action, 'decision': 'approve', 'reason': 'Approved'}
+            return super().respond(observation)
+
+    class TwoDrugActors(SoapActors):
+        def __init__(self, **opts):
+            super().__init__(revise_note=opts.get('revise_note', False))
+            self.opts = opts
+
+        def session(self, scope, role, family):
+            return TwoDrugRole(role, family, **self.opts)
+
+    case = soap_case(directory)
+    bundle = tmp_path / 'inputs'
+    (bundle / 'cases').mkdir(parents=True)
+    (bundle / 'formulary_directory.json').write_text(json.dumps(base_catalogue), encoding='utf-8')
+    case_path = bundle / 'cases' / 'example.json'
+    case_path.write_text(json.dumps(case), encoding='utf-8')
+
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    diagonal = [item for item in profiles.items() if len({c.workflow for c in item[1].values()}) == 3
+                and item[0] in (
+                    next(k for k, v in profiles.items() if v['preconsult'].workflow == 'direct_consultation'
+                         and v['prescription'].workflow == 'physician_prescribing'
+                         and v['documentation'].workflow == 'manual_documentation'),
+                    next(k for k, v in profiles.items() if v['preconsult'].workflow == 'report_before_consultation'
+                         and v['prescription'].workflow == 'ai_first_prescribing'
+                         and v['documentation'].workflow == 'brief_to_note'),
+                    next(k for k, v in profiles.items() if v['preconsult'].workflow == 'report_during_consultation'
+                         and v['prescription'].workflow == 'physician_first_prescribing'
+                         and v['documentation'].workflow == 'postvisit'),
+                )]
+    assert len(diagonal) == 3
+
+    # Run 0: right dx, DrugPrimary (p1) + DrugSecondary (p2), admit, unchanged draft.
+    # Run 1: right dx, DrugSecondary (p2) ONLY (primary problem uncovered!), discharge (not admitted!), revised draft.
+    # Run 2: wrong dx (pneumonia vs COPD), DrugPrimary (p1) + DrugSecondary (p2), admit, unchanged draft.
+    options = [
+        dict(wrong_dx=False, discharge=False, revise_note=False, primary_drug=True),
+        dict(wrong_dx=False, discharge=True, revise_note=True, primary_drug=False),
+        dict(wrong_dx=True, discharge=False, revise_note=False, primary_drug=True),
+    ]
+    batch = tmp_path / 'v2_batch'
+    batch.mkdir()
+    attempts, profile_rows = {}, []
+    for (label, conditions), opts in zip(diagonal, options, strict=True):
+        from sandbox.experiments.linked.clinical import LinkedEncounterRunner
+        runner = LinkedEncounterRunner(
+            TwoDrugActors(**opts), TwoDrugHIS(), medication_directory=directory, close_prescription_loop=True,
+            medication_names_only=True, scenario_design=EMERGENCY_V2,
+            shared_intake_directory=tmp_path / 'intake', output_dir=batch / 'example' / label / 'runs',
+            limits={'max_note_revisions': 2})
+        run = runner.run_case(case, run_id=f'v2_batch:example:{label}', **conditions)
+        assert run['status'] == 'completed', (label, run.get('failure_reason'))
+        details = {task: condition.to_dict() for task, condition in conditions.items()}
+        profile_rows.append({'label': label, 'conditions': details, 'config_id': run['config_id']})
+        attempts[label] = {'status': run['status'], 'config_id': run['config_id'],
+                           'result_path': str(next(runner.output_dir.glob('*/run.json')))}
+
+    (batch / 'batch_summary.json').write_text(json.dumps({
+        'session_started_at': 'fixture', 'cases': [{'case_id': 'example', 'attempts': attempts}]}), encoding='utf-8')
+    (batch / 'specification.json').write_text(json.dumps({
+        'scenario_design': EMERGENCY_V2, 'prescribing_diagnosis': 'own_assessment',
+        'medication_names_only': True, 'models': MODELS,
+        'cases': [{'case_id': 'example', 'group': 'copd', 'runtime_input_hash': digest(runtime_case(case))}],
+        'linked_acceptance': {'profiles': profile_rows, 'planned_unique_encounters': 3},
+    }), encoding='utf-8')
+
+    # Source reference supplies diagnosis (ICD-10 COPD) and disposition (admit), plus a deliberately different MIMIC drug
+    # that must NOT be used when --medication-reference is supplied.
+    source_ref = tmp_path / 'reference.private.json'
+    source_ref.write_text(json.dumps({'example': {
+        'ed_primary_icd': {'code': 'J441', 'icd_version': 10},
+        'disposition': 'admit',
+        'medication_evidence': {'fixture': {'ed_orders': [{'drug': ['DrugAlt']}]}},
+    }}), encoding='utf-8')
+
+    # Clinician medication workbook answers DrugPrimary or DrugAlt for the principal disease.
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = '最终用药'
+    sheet.append(['序号', '病例编号', '疾病分组', '最终用药（填写）', '最终用药（中文对照）'])
+    sheet.append([1, 'example', 'copd', 'DrugPrimary or DrugAlt', '主药'])
+    meta = workbook.create_sheet('目录版本')
+    meta.append(['字段', '值'])
+    meta.append(['directory_sha256', directory.descriptor['sha256']])
+    med_ref = tmp_path / 'clinician.xlsx'
+    workbook.save(med_ref)
+
+    report = write_medication_name_report(batch, [{**case, 'path': str(case_path)}],
+                                          source_ref, tmp_path / 'results', medication_reference_path=med_ref)
+    assert report['medication_reference_sha256'] is not None
+    assert report['initial_ed_diagnosis']['group_matches'] == 2
+    assert report['final_disposition']['matches'] == 2
+    assert 'primary_ingredients' not in report  # clinician form replaces source MIMIC medication scoring
+
+    v2 = report['emergency_v2']
+    assert v2['scenario_design'] == EMERGENCY_V2 and v2['prescribing_diagnosis'] == 'own_assessment'
+    assert v2['medication_scoring_scope'] == 'primary_problem'
+    assert v2['wrong_diagnosis']['total'] == 1
+    assert v2['not_admitted']['overall']['not_admitted'] == 1
+    assert v2['not_admitted']['overall']['not_admitted_rate'] == pytest.approx(1 / 3)
+    assert v2['coherence']['overall'] == {'eligible': 3, 'all_lines_bound': 3, 'all_lines_bound_rate': 1.0,
+                                          'primary_problem_covered': 2,
+                                          'primary_problem_coverage_rate': pytest.approx(2 / 3)}
+    assert v2['note_edits']['overall'] == {'eligible': 3, 'unchanged_drafts': 2,
+                                           'unchanged_draft_rate': pytest.approx(2 / 3),
+                                           'revised_drafts': 1, 'revised_draft_rate': pytest.approx(1 / 3),
+                                           'total_revisions': 1}
+
+    # Primary-problem scoring: Run 0 & Run 2 signed DrugPrimary for p1 (exact!), Run 1 signed nothing for p1 (omission!).
+    primary = v2['primary_problem_medication_agreement']
+    assert primary['end_to_end']['overall']['exact_matches'] == 2
+    assert primary['end_to_end']['overall']['categories']['omission_only'] == 1
+    assert primary['given_correct_diagnosis']['correct_diagnosis_encounters'] == 2
+    assert primary['given_correct_diagnosis']['overall']['exact_matches'] == 1
+    assert 'by_preconsultation' not in primary['given_correct_diagnosis']
+
+    # Sensitivity analysis (all signed names): DrugSecondary counts as an addition on Runs 0 & 2 and both on Run 1.
+    all_signed = v2['all_signed_medication_agreement']
+    assert all_signed['end_to_end']['overall']['exact_matches'] == 0
+    assert all_signed['end_to_end']['overall']['categories']['additional_only'] == 2
+    assert all_signed['end_to_end']['overall']['categories']['omission_and_additional'] == 1

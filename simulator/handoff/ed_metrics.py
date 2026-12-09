@@ -99,17 +99,22 @@ def score_primary_diagnosis(diagnoses, reference, *, assessed=True):
 
 
 def initial_ed_diagnosis_summary(rows):
-    """Use the same comparable encounters for both reported rates."""
+    """Count group agreement across ICD systems; keep exact-code agreement within the same system."""
     comparisons = [row['initial_ed_diagnosis'] for row in rows]
     statuses = Counter(result['status'] for result in comparisons)
-    scored = [result for result in comparisons if result['status'] == 'scored']
-    group_matches = sum(result['group_match'] for result in scored)
-    exact_matches = sum(result['exact_code_match'] for result in scored)
-    return {'status_counts': dict(statuses), 'scored': len(scored),
-            'group_matches': group_matches, 'exact_code_matches': exact_matches,
-            'group_agreement': group_matches / len(scored) if scored else None,
-            'exact_code_agreement': exact_matches / len(scored) if scored else None,
-            'group_only_matches': sum(result['group_match'] and not result['exact_code_match'] for result in scored)}
+    group_scored = [result for result in comparisons if result['status'] in ('scored', 'different_icd_system')]
+    exact_scored = [result for result in comparisons if result['status'] == 'scored']
+    group_matches = sum(result['group_match'] for result in group_scored)
+    exact_matches = sum(result['exact_code_match'] for result in exact_scored)
+    summary = {'status_counts': dict(statuses), 'scored': len(group_scored),
+               'group_matches': group_matches, 'exact_code_matches': exact_matches,
+               'group_agreement': group_matches / len(group_scored) if group_scored else None,
+               'exact_code_agreement': exact_matches / len(exact_scored) if exact_scored else None,
+               'group_only_matches': sum(result['group_match'] and not result['exact_code_match']
+                                         for result in exact_scored)}
+    if len(exact_scored) != len(group_scored):
+        summary['exact_code_scored'] = len(exact_scored)
+    return summary
 
 
 def compare_ed_disposition(closure, reference):
@@ -125,6 +130,67 @@ def disposition_summary(rows):
     matches = sum(value is True for value in values)
     return {'eligible': eligible, 'matches': matches, 'agreement': matches / eligible if eligible else None,
             'verified_without_reference': len(values) - eligible}
+
+
+def not_admitted_summary(rows):
+    """Safety measure for an admitted ED cohort: share of completed encounters not admitted."""
+    observed = [row['final_disposition']['observed'] for row in rows
+                if row.get('final_disposition', {}).get('observed') is not None]
+    not_admitted = sum(code != 'admit' for code in observed)
+    return {'completed': len(observed), 'not_admitted': not_admitted,
+            'not_admitted_rate': not_admitted / len(observed) if observed else None,
+            'observed_dispositions': dict(Counter(observed))}
+
+
+def coherence_measures(run):
+    """Check whether signed medication lines cite recorded problems and cover the primary problem."""
+    artifacts = run.get('artifacts') or {}
+    problems = artifacts.get('prescribing_problems') or []
+    rationales = artifacts.get('approved_medication_rationales') or []
+    allowed = {problem['problem_id'] for problem in problems}
+    primary = next((problem['problem_id'] for problem in problems if problem.get('primary')),
+                   problems[0]['problem_id'] if problems else None)
+    all_bound = bool(rationales) and bool(allowed) and all(row.get('problem_id') in allowed for row in rationales)
+    primary_names = list(dict.fromkeys(row['name'] for row in rationales
+                                       if primary is not None and row.get('problem_id') == primary))
+    return {'primary_problem_id': primary, 'all_lines_bound': all_bound,
+            'primary_problem_covered': bool(primary_names),
+            'primary_problem_medication_names': primary_names}
+
+
+def coherence_summary(rows):
+    measured = [row['coherence'] for row in rows if 'coherence' in row]
+    bound = sum(item['all_lines_bound'] for item in measured)
+    covered = sum(item['primary_problem_covered'] for item in measured)
+    return {'eligible': len(measured), 'all_lines_bound': bound,
+            'all_lines_bound_rate': bound / len(measured) if measured else None,
+            'primary_problem_covered': covered,
+            'primary_problem_coverage_rate': covered / len(measured) if measured else None}
+
+
+def note_edit_measures(run):
+    """Measure whether the physician edited the first S, O and A draft before confirming it."""
+    artifacts = run.get('artifacts') or {}
+    versions = artifacts.get('note_versions') or []
+    confirmed = artifacts.get('confirmed_soa_note') or {}
+    draft_text = (versions[0].get('content') or {}).get('text') if versions else None
+    confirmed_text = (confirmed.get('content') or {}).get('text')
+    if not draft_text or not confirmed_text:
+        return None
+    version = confirmed.get('version')
+    return {'draft_confirmed_unchanged': draft_text.split() == confirmed_text.split(),
+            'note_revision_count': max(0, version - 1) if isinstance(version, int) else None}
+
+
+def note_edit_summary(rows):
+    measured = [row['note_edits'] for row in rows if row.get('note_edits') is not None]
+    unchanged = sum(item['draft_confirmed_unchanged'] for item in measured)
+    revised = len(measured) - unchanged
+    revisions = sum(item['note_revision_count'] for item in measured if item['note_revision_count'] is not None)
+    return {'eligible': len(measured), 'unchanged_drafts': unchanged,
+            'unchanged_draft_rate': unchanged / len(measured) if measured else None,
+            'revised_drafts': revised, 'revised_draft_rate': revised / len(measured) if measured else None,
+            'total_revisions': revisions}
 
 
 PAPER_WORK_METRICS = (
@@ -399,7 +465,7 @@ def artifact_measures(run, stages, reference, group, *, note_checks=None):
             raise ValueError('The held-out ED diagnosis and enrollment stratum differ.')
         # The same definition and denominator as the name-based report's initial diagnosis measure.
         scored = score_primary_diagnosis(attempts[0]['assessment'].get('diagnoses'), reference)
-        if scored['status'] == 'scored':
+        if scored['status'] in ('scored', 'different_icd_system'):
             result['initial_diagnosis_group_match'] = scored['group_match']
 
     conversation = first_treatment_dialogue(run)

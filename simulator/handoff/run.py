@@ -415,6 +415,9 @@ def main():
     report_parser = actions.add_parser('report', help='Summarize the closed batch, scored against --reference if given.')
     report_parser.add_argument('--output', type=Path)
     report_parser.add_argument('--reference', type=Path, help='Private ED reference produced during case preparation.')
+    report_parser.add_argument('--medication-reference', type=Path,
+                               help='Clinician medication form (.xlsx or .json) used for medication-name scoring '
+                                    'alongside --reference.')
     args = parser.parse_args()
     cfg = RunConfig(args.config)
     if 'openhis_assets' in cfg.fields:
@@ -431,11 +434,15 @@ def main():
             from .emergency_results import verify_live
             verify_live(cfg)
         manifest = read(cfg.path('manifest'))
+        med_ref = getattr(args, 'medication_reference', None)
         if cfg.fields.get('medication_names_only'):
             from .medication_name_results import write_medication_name_report
 
             return write_medication_name_report(cfg.batch, manifest['cases'], getattr(args, 'reference', None),
-                getattr(args, 'output', None) or cfg.base / 'ed_results')
+                getattr(args, 'output', None) or cfg.base / 'ed_results',
+                medication_reference_path=med_ref)
+        if med_ref is not None:
+            raise ValueError('--medication-reference applies only to medication-name runs.')
         return write_report(cfg.batch, manifest['cases'], getattr(args, 'reference', None),
                             getattr(args, 'output', None) or cfg.base / 'ed_results')
     if args.action == 'audit':
