@@ -7,7 +7,7 @@ Use a new batch name after implementation changes and record the old batch.
 from __future__ import annotations
 
 import argparse
-from collections import deque
+from collections import Counter, deque
 from contextlib import nullcontext
 from copy import deepcopy
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -35,6 +35,7 @@ from .chart_projection import PROJECTION_POLICY
 from .contracts import digest, linked_config_id, runtime_case
 from . import scenario_design as scenarios
 from . import technical_attempts
+from . import batch_recovery
 from .linked_acceptance import (
     ASSIGNMENT_SCHEDULE_POLICY, BASELINE_LABEL, HELDOUT_DISPATCH_ORDER, MAX_ENGINEERING_ATTEMPTS,
     PATIENTS_PER_GROUP, SUPPORTED_PATIENTS_PER_GROUP, attempt_label, documented_unpaid_stop,
@@ -47,11 +48,27 @@ from .document_fact_verification import POLICY as DOCUMENT_FACT_POLICY
 from .response_contracts import POLICY as RESPONSE_CONTRACT_POLICY
 from .diagnosis_codes import POLICY as DIAGNOSIS_CODE_POLICY
 from .campaign import admission_status, unadmitted_record, validate_window
+from .provider_profile import is_loopback
 from .soap_visit import DEFAULT_PRESCRIBING_DIAGNOSIS, PRESCRIBING_DIAGNOSES
+
+SHARED_ACCOUNT_WORKERS = 5
+SHARED_ACCOUNT_INTERVAL_SECONDS = 1.0
 
 
 def _read(path):
     return json.loads(Path(path).read_text())
+
+
+def shared_api_pacing(workers, endpoint):
+    """Seconds required between request starts for this worker count and endpoint.
+
+    A remote endpoint may be a shared, rate-limited account, so more than five workers
+    must pace their requests. A loopback endpoint, such as local Ollama or an SSH tunnel
+    to the lab's vLLM server, has its capacity set by the operator and needs no pacing.
+    """
+    if workers > SHARED_ACCOUNT_WORKERS and not is_loopback(endpoint):
+        return SHARED_ACCOUNT_INTERVAL_SECONDS
+    return 0.0
 
 
 def validate_diagnosis_mapping(mapping):
@@ -102,7 +119,7 @@ def code_fingerprint():
              'provider_content.py', 'provider_stream.py', 'fhir_his.py', 'cases.py', 'run_batch.py',
              'batch_observation.py', 'native_observation.py', 'native_observation_analysis.py',
              'campaign.py', 'workflow_analysis.py', 'network_route.py', 'trace_evidence.py',
-             'linked_acceptance.py', 'assignment_repeat.py', 'curl_transport.py', 'file_lock.py',
+             'linked_acceptance.py', 'assignment_repeat.py', 'batch_recovery.py', 'curl_transport.py', 'file_lock.py',
              'standard_his.py', 'wst846.py', 'wst846_order.py', 'wst846_server.py', 'wst_workflow.py',
              'case_preparation/anthropometry.py', 'emergency.py', 'ed_order_actions.py', 'ed_order_history.py',
              'scenario_design.py', 'continuation.py', 'workflow_events.py', 'ed_treatment_review.py',
@@ -244,6 +261,43 @@ def unstarted_stop_record(ledger, config_id, batch_root=None):
         'native_effects_started':False,'model_requests_sent':False}
 
 
+def _result_record(result, result_path):
+    """The attempt record of a saved encounter result."""
+    record = {key: result.get(key) for key in ('status', 'native_complete', 'call_count',
+                'config_id', 'error_type', 'evaluation_unit')}
+    if 'native_interruption' in result:
+        record['retry_reason'] = result['native_interruption']['reason_code']
+    record['result_path'] = str(result_path)
+    return record
+
+
+def _settle_attempt(record, ref, profile, specification, recovery_policy, on_anomaly):
+    """Add the fields that come from reading a finished attempt's saved result.
+
+    Shared by dispatch and by closing after a runner exit, so both record a saved result alike.
+    """
+    from .workflow_events import terminal_anomaly
+    try:
+        run = None
+        if recovery_policy and record.get('result_path'):
+            run = _read(record['result_path'])
+            record['execution_signals'] = run.get('workflow_event_summary', {}).get('model_execution_signals', 0)
+            if run.get('failure_reason'):
+                record['failure_reason'] = run['failure_reason']
+            if reason := technical_attempts.fresh_retry_reason(run):
+                record['technical_failure_code'] = reason
+            on_anomaly(terminal_anomaly(run))
+        if record['status'] == 'completed':
+            record['progression_checks'] = _acceptance_progression_checks(
+                ref, record, profile, specification, run=run)
+            if recovery_policy and not all(record['progression_checks'].values()):
+                record['invalidated'] = True
+    except Exception as exc:
+        record.update(invalidated=True, verification_error_type=type(exc).__name__,
+                      failure_reason=str(exc)[:1000])
+    return record
+
+
 def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=None,
                  acceptance_profile=None, acceptance_attempt=1, isolated_acceptance_index=False, medication_directory=None):
     stop_event = stop_event or Event()
@@ -350,11 +404,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
             result_path = saved[0]
         if result['status'] in {'stopped_budget','stopped_provider'} or result.get('error_type') in {'BudgetExceeded','ProviderUnavailable'}:
             stop_event.set()
-        record = {key: result.get(key) for key in ('status', 'native_complete', 'call_count',
-                    'config_id', 'error_type', 'evaluation_unit')}
-        if 'native_interruption' in result:
-            record['retry_reason'] = result['native_interruption']['reason_code']
-        record['result_path'] = str(result_path)
+        record = _result_record(result, result_path)
         save_attempt(label, record)
         print(json.dumps({'case_id': case['case_id'], 'group': case.get('group'),
               'attempt': label, **{k: v for k, v in record.items() if k != 'result_path'},
@@ -640,10 +690,25 @@ def execute_acceptance_schedule(cases, acceptance, *, args, config, mapping, led
     return [indices[ref['case_id']] for ref in cases], stopped
 
 
+def _scheduled_units(cases, acceptance, profiles, specification):
+    """The frozen (case reference, profile) units of a continuation schedule, in dispatch order."""
+    if acceptance.get('version') == 'linked_fixed_assignment_repeat_v1':
+        from .assignment_repeat import units as repeated_units
+        return list(repeated_units(cases, acceptance))
+    if acceptance.get('independent_crossed'):
+        by_id = {ref['case_id']: ref for ref in cases}
+        order = heldout_dispatch_order(cases, profiles)
+        frozen = specification.get('execution_policy', {}).get('heldout_dispatch_sha256')
+        if frozen is not None and digest(order) != frozen:
+            raise ValueError('Held-out dispatch order differs from the frozen specification')
+        return [(by_id[case_id], label) for case_id, labels in order for label in labels]
+    return list(ordered_units(cases, profiles, rotate=acceptance.get('factorial', False)))
+
+
 def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, ledger,
                                   batch_root, stop_event, specification, session_log, session_id):
     from .continuation import run_retry_queue
-    from .workflow_events import HALT_CODES, terminal_anomaly
+    from .workflow_events import HALT_CODES
     profiles = {p['label']: p for p in acceptance['profiles']}
     recovery_policy = specification['execution_policy'].get('technical_attempt_recovery')
     halt_logging = specification['execution_policy'].get('app_iii_halt_logging')
@@ -652,18 +717,7 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
     capture = getattr(args, 'active_native_capture', None)
     indices = {ref['case_id']: {'case_id': ref['case_id'], 'attempts': {}} for ref in cases}
     locks = {ref['case_id']: Lock() for ref in cases}
-    if acceptance.get('version') == 'linked_fixed_assignment_repeat_v1':
-        from .assignment_repeat import units as repeated_units
-        units = list(repeated_units(cases, acceptance))
-    elif acceptance.get('independent_crossed'):
-        by_id = {ref['case_id']: ref for ref in cases}
-        order = heldout_dispatch_order(cases, profiles)
-        frozen = specification.get('execution_policy', {}).get('heldout_dispatch_sha256')
-        if frozen is not None and digest(order) != frozen:
-            raise ValueError('Held-out dispatch order differs from the frozen specification')
-        units = [(by_id[case_id], label) for case_id, labels in order for label in labels]
-    else:
-        units = list(ordered_units(cases, profiles, rotate=acceptance.get('factorial', False)))
+    units = _scheduled_units(cases, acceptance, profiles, specification)
 
     def save(ref, label, record):
         with locks[ref['case_id']]:
@@ -720,25 +774,8 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
                       'error_type': type(exc).__name__, 'failure_reason': str(exc)[:1000]}
         record['dispatch_number'] = dispatch
         record['attempt_number'] = number
-        try:
-            run = None
-            if recovery_policy and record.get('result_path'):
-                run = _read(record['result_path'])
-                record['execution_signals'] = run.get('workflow_event_summary', {}).get('model_execution_signals', 0)
-                if run.get('failure_reason'):
-                    record['failure_reason'] = run['failure_reason']
-                if reason := technical_attempts.fresh_retry_reason(run):
-                    record['technical_failure_code'] = reason
-                if halt_logging:
-                    halt(ref, label, number, dispatch, terminal_anomaly(run))
-            if record['status'] == 'completed':
-                record['progression_checks'] = _acceptance_progression_checks(
-                    ref, record, profiles[label], specification, run=run)
-                if recovery_policy and not all(record['progression_checks'].values()):
-                    record['invalidated'] = True
-        except Exception as exc:
-            record.update(invalidated=True, verification_error_type=type(exc).__name__,
-                          failure_reason=str(exc)[:1000])
+        _settle_attempt(record, ref, profiles[label], specification, recovery_policy,
+                        lambda trigger: halt(ref, label, number, dispatch, trigger))
         save(ref, label, record)
         record_batch_event(session_log, 'case_worker_returned', session_id=session_id,
             case_id=ref['case_id'], acceptance_profile=label, dispatch_number=dispatch,
@@ -795,6 +832,101 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
         elif number > record.get('attempt_number', 1):
             save(ref, label, {**record, 'queued_retry_not_started': unstarted(profiles[label])})
     return [indices[ref['case_id']] for ref in cases], workflow_stop
+
+
+def close_interrupted_batch(args, specification, acceptance, cases, ledger):
+    """Write the summary of a batch whose runner exited (power loss, crash or kill).
+
+    Nothing is dispatched. Saved records stay as they are. An assignment that was in flight is
+    retained as interrupted with unknown hospital effects and is never continued; a recovery
+    batch reruns it as a new encounter (batch_recovery.py).
+    """
+    from .batch_observation import close_abandoned_capture
+
+    if acceptance is None or not args.close_prescription_loop:
+        raise ValueError('Closing after a runner exit applies to linked comparisons with the repair loop.')
+    batch_root = args.output/args.batch
+    spec_path = batch_root/'specification.json'
+    if not spec_path.is_file() or (batch_root/'batch_summary.json').exists():
+        raise ValueError('Only an existing batch without a closing summary can be closed.')
+    with (batch_root/'batch.lock').open('a') as lock:
+        # Fails at once while a runner still holds the batch.
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if _read(spec_path) != specification:
+            raise ValueError('Close the batch with the exact inputs, code and configuration that ran it')
+        session_log = batch_root/'batch_sessions.jsonl'
+        session_id = batch_recovery.unfinished_session(session_log)
+        if session_id is None:
+            raise ValueError('The batch has no unfinished dispatcher session to close.')
+        native = close_abandoned_capture(args, batch_root)
+        profiles = {p['label']: p for p in acceptance['profiles']}
+        scheduled = _scheduled_units(cases, acceptance, profiles, specification)
+        refs = {ref['case_id']: ref for ref, _ in scheduled}
+        recovery_policy = specification['execution_policy'].get('technical_attempt_recovery')
+        anomalies = []
+
+        def settle(case_id, label, number, run_path):
+            # The runner saved this result but exited before indexing it.
+            config_id = profiles[label]['config_id']
+            result = _read(run_path)
+            validate_saved_result(result, {'case_id': case_id, 'config_id': config_id,
+                                           'run_id': f'{args.batch}:{case_id}:{attempt_label(label, number)}'})
+            record = {**_result_record(result, run_path), 'attempt_number': number,
+                      'indexed_by': batch_recovery.CLOSE_POLICY}
+
+            def observe(trigger):
+                if trigger is not None:
+                    anomalies.append((Path(run_path).stat().st_mtime, {
+                        **trigger, 'case_id': case_id, 'config_id': config_id,
+                        'profile': label, 'attempt_number': number, 'dispatch_number': None}))
+            return _settle_attempt(record, refs[case_id], profiles[label], specification, recovery_policy, observe)
+
+        indices = batch_recovery.close_records(batch_root, [(ref['case_id'], label) for ref, label in scheduled],
+            {label: profile['config_id'] for label, profile in profiles.items()}, attempt_label, settle)
+        for case_id, index in indices.items():
+            (batch_root/case_id).mkdir(mode=0o700, exist_ok=True)
+            _atomic(batch_root/case_id/'attempts.json', index)
+        results = [indices.get(ref['case_id'], {'case_id': ref['case_id'], 'attempts': {}}) for ref in cases]
+        halts = []
+        with session_log.open() as stream:
+            for line in stream:
+                event = json.loads(line)
+                if event['event'] == 'workflow_halt_triggered' and event.get('session_id') == session_id:
+                    halts.append({k: v for k, v in event.items() if k not in {'event', 'observed_at', 'session_id'}})
+        if not halts and anomalies and specification['execution_policy'].get('app_iii_halt_logging'):
+            # A result indexed here would have halted dispatch, as it does during a run.
+            halt = min(anomalies, key=lambda item: item[0])[1]
+            record_batch_event(session_log, 'workflow_halt_triggered', session_id=session_id,
+                               recorded_after_runner_exit=True, **halt)
+            halts.append({**halt, 'recorded_after_runner_exit': True})
+        statuses = dict(Counter(record['status'] for index in indices.values()
+                                for record in index['attempts'].values()))
+        closed_at = datetime.now(timezone.utc).isoformat()
+        final_ledger = ledger.summary()
+        summary = {'batch': args.batch, 'elapsed_seconds': None, 'cases': results,
+                   'session_started_at': session_id, 'session_finished_at': closed_at,
+                   'execution_policy': specification['execution_policy'],
+                   'budget': final_ledger, 'stopped_budget': False,
+                   'stopped_provider': final_ledger.get('provider_unavailable', False),
+                   'stopped_operator': operator_stop_request(batch_root),
+                   'acceptance_progression_stop': halts[0] if halts else None,
+                   'runner_process_exit': {'close_policy': batch_recovery.CLOSE_POLICY, 'closed_at': closed_at,
+                                           'assignment_statuses': statuses},
+                   'native_observation': native,
+                   'evaluation_protocol': specification['evaluation_protocol'],
+                   'external_human_review_required': False,
+                   'clinical_evaluation': specification['clinical_evaluation']}
+        if args.medication_names_only:
+            name = 'technical_attempts.private.json'
+            _atomic(batch_root/name, technical_attempts.archive(results, native))
+            summary['private_technical_attempts'] = name
+        _atomic(batch_root/'batch_summary.json', summary)
+        record_batch_event(session_log, 'batch_session_finished', session_id=session_id,
+            closed_after_runner_exit=True, cases_returned=len(results), stopped_budget=False,
+            stopped_provider=summary['stopped_provider'], stopped_operator=summary['stopped_operator'] is not None,
+            elapsed_seconds=None)
+        print(json.dumps({'batch': args.batch, 'closed_after_runner_exit': True, 'assignment_statuses': statuses,
+                          'native_observation_status': (native or {}).get('status')}), flush=True)
 
 
 def main():
@@ -859,6 +991,8 @@ def main():
         help='Opt-in committed native effect measurement; new engineering batch, exclusive isolated instance')
     parser.add_argument('--observation-deploy', type=Path,
         help='Existing isolated deployment directory; never copy credentials into frozen code')
+    parser.add_argument('--close-interrupted', action='store_true',
+        help='Write the summary of a batch whose runner exited without one. Dispatches nothing.')
     args = parser.parse_args()
     if args.verify_document_facts and not (scenarios.is_emergency(args.scenario_design)
                                            and args.medication_names_only):
@@ -964,8 +1098,9 @@ def main():
         from .assignment_repeat import from_file
         profiles, _ = linked_profiles(config['tool_models'], factorial=True, scenario_design=args.scenario_design)
         acceptance = from_file(acceptance, args.assignment_plan, cases, profiles)
-    if args.workers>5 and config.get('minimum_request_interval_seconds',0)<1.0:
-        parser.error('more than five workers require explicit shared API pacing of at least one second')
+    if config.get('minimum_request_interval_seconds', 0) < shared_api_pacing(args.workers, config['endpoint']):
+        parser.error('more than five workers on a remote endpoint require explicit shared API pacing '
+                     'of at least one second')
     args.diagnosis_mapping = validate_diagnosis_mapping(_read(args.diagnosis_catalog))
     rule_metadata = {'engine': None, 'prescription_review': 'common_pharmacist_review_outpatient_v2'}
     generation_policy = validate_generation_policy(config)
@@ -1103,9 +1238,14 @@ def main():
             args.acceptance_recovery_plan, specification)
     ledger = BudgetLedger(args.budget_ledger, cap_cny=None if args.uncapped_budget else 1000)
     specification['budget_ledger'] = ledger.identity()
+    if batch_recovery.is_recovery(specification):
+        batch_recovery.require_same_setup(
+            batch_recovery.source_specification(acceptance['assignment_plan']), specification)
     if args.dry_run:
         print(json.dumps({'specification': specification, 'budget': ledger.summary()}, ensure_ascii=False, indent=2))
         return
+    if args.close_interrupted:
+        return close_interrupted_batch(args, specification, acceptance, cases, ledger)
     if admission_status(args.workflow_policy_data) == 'not_open':
         raise ValueError('submission window has not opened; no model or HIS requests were made')
     batch_root = args.output/args.batch
@@ -1118,6 +1258,8 @@ def main():
                 raise ValueError('batch inputs/code/config changed; create a new versioned batch')
         else:
             private_json(spec_path, specification)
+        if batch_recovery.is_recovery(specification):
+            batch_recovery.seed_intake_reports(acceptance['assignment_plan'], batch_root)
         started = time.monotonic()
         session_id = datetime.now(timezone.utc).isoformat()
         session_log = batch_root/'batch_sessions.jsonl'

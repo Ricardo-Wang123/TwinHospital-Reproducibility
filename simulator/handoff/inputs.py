@@ -14,7 +14,7 @@ from sandbox.experiments.linked.cases import VERSION as NATIVE_CASE_VERSION
 from sandbox.experiments.linked.ed_treatment_review import SINGLE_PRESCRIPTION
 from sandbox.experiments.linked.history_examples import FILENAME as HISTORY_FILENAME, HistoricalExamples
 from sandbox.experiments.linked.provider import check_data_policy
-from sandbox.experiments.linked.run_batch import select_cases
+from sandbox.experiments.linked.run_batch import select_cases, shared_api_pacing
 
 from .run import ROOT, RunConfig, read, require_private_location
 
@@ -295,8 +295,8 @@ def configure(args):
         window['submission_window'].update(opens_at=now.isoformat(),
                                            closes_at=(now + timedelta(hours=args.dispatch_hours)).isoformat())
         window['workers'] = args.workers or (1 if args.mode == 'comparison' else window['workers'])
-        if window['workers'] > 5:
-            provider.setdefault('minimum_request_interval_seconds', 1.0)
+        if pacing := shared_api_pacing(window['workers'], provider['endpoint']):
+            provider.setdefault('minimum_request_interval_seconds', pacing)
         validate_window(window, workers=window['workers'], now=now, scenario_design=scenario_design)
         fields.update(workflow_policy='workflow.local.json', patients_per_disease=args.patients_per_disease,
                       workers=window['workers'])

@@ -44,19 +44,47 @@ def observed_batch(args, batch_root):
     try:
         yield capture
     finally:
-        # close() refuses unresolved requests and preserves persistent quarantine.
-        # Do not clear it just because a batch's worker has returned an error.
         try:
-            capture.close()
-        except ObservationUnknown as exc:
-            capture.log('batch_capture_left_unresolved',error_type=type(exc).__name__,
-                automatic_quarantine_release=False,whole_system_safe=None)
-            meta=json.loads(capture.meta_path.read_text())
-            meta.update(status='quarantined_unresolved',whole_system_safe=None,
-                formal_correct_completion=None,automatic_quarantine_release=False)
-            write_private(capture.meta_path,meta)
+            _close_or_retain(capture)
         finally:
             args.active_native_capture=None
+
+
+def _close_or_retain(capture, reason=None):
+    # close() refuses unresolved requests and preserves persistent quarantine.
+    # Do not clear it just because a batch's worker has returned an error.
+    try:
+        capture.close(reason=reason)
+    except ObservationUnknown as exc:
+        capture.log('batch_capture_left_unresolved',error_type=type(exc).__name__,
+            automatic_quarantine_release=False,whole_system_safe=None)
+        meta=json.loads(capture.meta_path.read_text())
+        meta.update(status='quarantined_unresolved',whole_system_safe=None,
+            formal_correct_completion=None,automatic_quarantine_release=False)
+        write_private(capture.meta_path,meta)
+
+
+def close_abandoned_capture(args, batch_root):
+    """Close the capture of a runner that exited without closing it.
+
+    The session ends normally only if no hospital request was in flight. Otherwise it stays
+    quarantined, as after any unresolved write, and needs reconciliation before new dispatch.
+    A runner that exited before its capture started dispatched nothing, so there is nothing to
+    close. If it exited after claiming OpenHIS but before saving the session file, the next
+    capture refuses to start until an operator releases the instance.
+    """
+    if not getattr(args,'capture_native',False):
+        return None
+    if deployment_metadata(args.observation_deploy,getattr(args,'workflow_policy_data',None)) != args.observation_metadata:
+        raise ValueError('Observation deployment changed after preflight')
+    folder=batch_root/'native_observation'
+    if not (folder/'observation_session.json').is_file():
+        return None
+    meta=json.loads((folder/'observation_session.json').read_text())
+    if meta.get('status')=='active':
+        capture=CaptureSession(folder,db=IsolatedObservationDB(args.observation_deploy),session_id=meta['session_id'])
+        _close_or_retain(capture,reason='runner_process_exit')
+    return capture_summary(batch_root)
 
 
 def capture_summary(batch_root):

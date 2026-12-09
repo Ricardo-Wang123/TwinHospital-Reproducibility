@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from sandbox.experiments.linked import assignment_repeat, document_fact_verification
+from sandbox.experiments.linked import assignment_repeat, batch_recovery, document_fact_verification
 from sandbox.experiments.linked.contracts import WorkflowFailure
 from sandbox.experiments.linked.emergency import receipt, verified_closure
 from sandbox.experiments.linked.formulary_search import directory_for_case
@@ -127,8 +127,9 @@ def workflow_halt_summary(batch, spec, assignments, batch_summary):
                                   'total': counts[category].total()} for category in HALT_CATEGORIES}}, incidents
 
 
-def write_medication_name_report(batch, case_rows, reference_path, output):
-    batch, output = Path(batch), Path(output)
+def _assignment_rows(batch, case_rows, reference_path):
+    """Score one batch's assignments. A recovery batch's rows replace the rerun rows of its source batches."""
+    batch = Path(batch)
     spec = json.loads((batch / 'specification.json').read_bytes())
     if spec.get('medication_names_only') is not True:
         raise ValueError('Expected a medication-name comparison batch.')
@@ -148,7 +149,9 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
     directory = directory_for_case(json.loads(first.read_bytes()), first)
     if directory is None:
         raise ValueError('The comparison needs its frozen formulary.')
-    directory.require_mimic_products()
+    if any(case.get('data_kind') == 'mimic_derived' for case in frozen.values()):
+        # As at packing and at run time, only MIMIC cases must use the source directory's products.
+        directory.require_mimic_products()
     ingredients_by_name = {product['name']: product_ingredients(product) for product in directory.products.values()}
     available_ingredients = set().union(*ingredients_by_name.values())
     reference_bytes = Path(reference_path).read_bytes() if reference_path else None
@@ -229,7 +232,26 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
         billing = receipt(run, 'order.save', 'order_id', proof['order_id'])['data'].get('billing_quantity')
         if billing is not None:
             row['billing_quantity'] = billing
-    rows = list(expected.values())
+    halt_counts, incidents = workflow_halt_summary(batch, spec, expected, summary)
+    recovery = None
+    if batch_recovery.is_recovery(spec):
+        plan = spec['linked_acceptance']['assignment_plan']
+        batch_recovery.require_same_setup(batch_recovery.source_specification(plan), spec)
+        earlier = _assignment_rows(plan['source_batch'], case_rows, reference_path)
+        expected = batch_recovery.merge_rows(earlier['rows'], expected, plan, spec['batch'])
+        halt_counts = batch_recovery.merge_halt_counts(earlier['halts'], halt_counts)
+        incidents = earlier['incidents'] + incidents
+        recovery = batch_recovery.recovery_summary(earlier['recovery'], plan, spec['batch'])
+    return {'spec': spec, 'profiles': profiles, 'directory': directory, 'reference_bytes': reference_bytes,
+            'rows': expected, 'halts': halt_counts, 'incidents': incidents, 'recovery': recovery}
+
+
+def write_medication_name_report(batch, case_rows, reference_path, output):
+    output = Path(output)
+    scored = _assignment_rows(batch, case_rows, reference_path)
+    spec, profiles, directory = scored['spec'], scored['profiles'], scored['directory']
+    reference_bytes, halt_counts, incidents = scored['reference_bytes'], scored['halts'], scored['incidents']
+    rows = list(scored['rows'].values())
     statuses = dict(Counter(row['status'] for row in rows))
     comparisons = [row['comparison'] for row in rows if row.get('comparison') is not None]
     ingredient_comparisons = [row['primary_ingredient_comparison'] for row in rows
@@ -258,7 +280,6 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
             by_condition[(task, condition['workflow'])].append(row)
     rationale_rows = [row for row in measured if 'approved_medication_rationales' in row]
     frozen_reference = sha256(reference_bytes).hexdigest() if reference_bytes is not None else None
-    halt_counts, incidents = workflow_halt_summary(batch, spec, expected, summary)
     report = {'planned': len(rows), 'assignment_statuses': statuses,
               'medication_name_list_and_note_completed': statuses.get('completed', 0),
               'reference_sha256': frozen_reference, 'catalogue': directory.descriptor, 'scoring_rule': SCORING_RULE,
@@ -310,6 +331,8 @@ def write_medication_name_report(batch, case_rows, reference_path, output):
             **{key: sum(len(c[key]) for c in ingredient_comparisons) for key in
                ('matched', 'missing_selectable', 'additional', 'unavailable_reference_ingredients')},
         }
+    if scored['recovery']:
+        report['interruption_recovery'] = scored['recovery']
     directory_path = output / (f'medication_names_{frozen_reference}' if frozen_reference else 'medication_names_workflow')
     previous_summary = directory_path / 'summary.json'
     if previous_summary.exists() and json.loads(previous_summary.read_bytes()).get('scoring_rule') != SCORING_RULE:

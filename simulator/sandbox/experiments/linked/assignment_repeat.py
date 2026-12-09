@@ -14,7 +14,11 @@ PLAN_VERSION = 'twinhospital.same-assignment-rerun/1'
 
 
 def freeze(design, plan, cases, profiles, *, plan_sha256):
-    if plan.get('version') != PLAN_VERSION or not re.fullmatch('[a-f0-9]{64}', plan_sha256):
+    from .batch_recovery import PLAN_VERSION as RECOVERY_PLAN_VERSION, REASONS as RECOVERY_REASONS
+
+    recovery = plan.get('version') == RECOVERY_PLAN_VERSION
+    if (plan.get('version') not in {PLAN_VERSION, RECOVERY_PLAN_VERSION}
+            or not re.fullmatch('[a-f0-9]{64}', plan_sha256)):
         raise ValueError('A versioned assignment plan and its file hash are required')
     refs = {row['case_id']: row for row in cases}
     rows = plan.get('assignments')
@@ -28,7 +32,8 @@ def freeze(design, plan, cases, profiles, *, plan_sha256):
             raise ValueError('Unknown or duplicate assignment')
         if (row.get('group') != refs[pair[0]]['group']
                 or row.get('config_id') != linked_config_id(profiles[pair[1]])
-                or not re.fullmatch('[a-f0-9]{64}', row.get('source_trace_sha256', ''))):
+                or not (row.get('recovery_reason') in RECOVERY_REASONS if recovery
+                        else re.fullmatch('[a-f0-9]{64}', row.get('source_trace_sha256', '')))):
             raise ValueError('Assignment identity or historical attribution differs')
         pairs.add(pair)
     selected = {case for case, _ in pairs}
@@ -44,7 +49,8 @@ def freeze(design, plan, cases, profiles, *, plan_sha256):
         initial_admission_assignments=min(2,len(rows)), max_attempts_per_unit=1,
         source_patients_by_group=dict(Counter(row['group'] for row in cases)),
         assignment_plan_sha256=plan_sha256, assignment_plan=deepcopy(plan),
-        selection_scope='exact_frozen_assignments_not_an_additional_complete_factorial')
+        selection_scope=('unfinished_assignments_of_an_interrupted_batch' if recovery
+                         else 'exact_frozen_assignments_not_an_additional_complete_factorial'))
     return result
 
 

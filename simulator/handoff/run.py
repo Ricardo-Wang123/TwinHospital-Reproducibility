@@ -1,6 +1,8 @@
 """Check, start, audit and report a frozen TwinHospital experiment.
 
 An existing batch is never resumed or overwritten. Outpatient batches can run an audited recovery plan.
+An interrupted ED comparison is closed, then a new recovery batch reruns only its assignments that
+never produced a final result (sandbox/experiments/linked/batch_recovery.py).
 """
 
 import argparse
@@ -337,6 +339,56 @@ def status(config):
                       'endpoint': endpoint}, ensure_ascii=False))
 
 
+# Run-configuration paths that a recovery configuration reads from the source configuration.
+# The budget ledger is shared, so the cost cap covers the source batch and all its recoveries.
+SHARED_PATH_FIELDS = ('manifest', 'provider_config', 'key_file', 'openhis_assets', 'deploy', 'his_credentials',
+                      'historical_examples', 'development_manifest', 'catalog', 'diagnosis_catalog',
+                      'clinical_catalogue', 'ledger')
+# Each recovery batch writes its own model evidence, batches and launcher state.
+FRESH_FIELDS = {'batches': 'batches', 'model_evidence': 'model_calls', 'launcher_state': 'handoff_runs'}
+
+
+def plan_recovery(config, batch_name, output):
+    """Write a run configuration whose batch reruns the closed batch's unfinished assignments."""
+    from sandbox.experiments.linked.batch_recovery import build_plan
+    from sandbox.experiments.linked.campaign import validate_window
+
+    if (config.mode != 'comparison' or config.scenario_design not in ED_DESIGNS
+            or not config.fields.get('medication_names_only')):
+        raise ValueError('Recovery batches apply to ED medication-name comparisons.')
+    if not re.fullmatch('[A-Za-z0-9_-]{1,90}', batch_name) or batch_name == config.name:
+        raise ValueError('Give the recovery batch a new safe name.')
+    plan = build_plan(config.batch)
+    fields = {key: value for key, value in config.fields.items()
+              if key not in {'launcher_state', 'audit_output', 'assignment_plan'}}
+    for key in SHARED_PATH_FIELDS:
+        if key in fields:
+            fields[key] = str(config.path(key))
+    fields['native_fixtures'] = [str((config.base / Path(path).expanduser()).resolve())
+                                 for path in fields.get('native_fixtures', [])]
+    fields.update(FRESH_FIELDS, batch=batch_name, workflow_policy='workflow.local.json',
+                  assignment_plan='assignment_plan.json')
+    window = read(config.path('workflow_policy'))
+    submission = window['submission_window']
+    length = (datetime.fromisoformat(submission['closes_at'].replace('Z', '+00:00'))
+              - datetime.fromisoformat(submission['opens_at'].replace('Z', '+00:00')))
+    now = datetime.now(timezone.utc)
+    window['frozen_at'] = now.isoformat()
+    submission.update(opens_at=now.isoformat(), closes_at=(now + length).isoformat())
+    validate_window(window, workers=fields['workers'], now=now, scenario_design=config.scenario_design)
+    target = output.resolve()
+    require_private_location(target, 'Keep the recovery configuration, which receives traces of credentialed '
+                             'cases, outside the checkout or in a Git-ignored path.')
+    target.mkdir(parents=True, mode=0o700)
+    for name, value in (('workflow.local.json', window), ('assignment_plan.json', plan), ('run.local.json', fields)):
+        (target / name).write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    RunConfig(target / 'run.local.json')
+    print(json.dumps({'recovery_config': str(target / 'run.local.json'), 'source_batch': config.name,
+                      'batch': batch_name, 'rerun_assignments': plan['planned_assignments'],
+                      'rerun_reasons': plan['rerun_reasons'], 'kept_final_statuses': plan['kept_final_statuses'],
+                      'seeded_intake_reports': len(plan['shared_intake_reports'])}, ensure_ascii=False))
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -347,6 +399,13 @@ def main():
     actions.add_parser('probe', help='Send nonclinical model health probes without provisioning or dispatch.')
     actions.add_parser('provision', help='Start isolated OpenHIS and apply this input bundle’s fixtures.')
     actions.add_parser('status', help='Show closed-batch counts without printing case data.')
+    actions.add_parser('close', help='Write the summary of a batch whose runner exited without one '
+                       '(power loss, crash or kill). Dispatches nothing.')
+    recovery_parser = actions.add_parser('plan-recovery', help='Prepare a new ED run configuration whose batch '
+                                         'reruns the closed batch’s assignments that have no final result.')
+    recovery_parser.add_argument('--batch', required=True, help='Name of the new recovery batch.')
+    recovery_parser.add_argument('--output', required=True, type=Path,
+                                 help='New directory for the recovery run configuration.')
     launch = actions.add_parser('run', help='Preflight by default; use --execute to launch.')
     launch.add_argument('--execute', action='store_true')
     audit_parser = actions.add_parser('audit', help='Check the closed batch; output stays local. An ED batch gets its '
@@ -364,6 +423,8 @@ def main():
         return provision_his(cfg)
     if args.action == 'set-key':
         return save_key(cfg.path('key_file'))
+    if args.action == 'plan-recovery':
+        return plan_recovery(cfg, args.batch, args.output)
     if cfg.scenario_design in ED_DESIGNS and args.action in {'audit', 'report'}:
         from .emergency_results import write_report
         if args.action == 'audit' and args.observe_native:
@@ -399,7 +460,7 @@ def main():
     provider_file = session / 'provider.local.json'
     provider_file.write_text(json.dumps(provider, ensure_ascii=False) + '\n', encoding='utf-8')
     command = cfg.command(provider_file)
-    if not live and args.action != 'probe':
+    if not live and args.action not in {'probe', 'close'}:
         preflight(cfg, command, session/'preflight.log')
         return
 
@@ -408,6 +469,14 @@ def main():
         if args.action == 'probe':
             require_private_file(cfg.path('key_file'))
             return verify_routes(cfg, provider, provider_file, session/'probe', recover=False)
+        if args.action == 'close':
+            if not cfg.batch.is_dir() or (cfg.batch / 'batch_summary.json').exists():
+                raise ValueError('Only an existing batch without a closing summary can be closed.')
+            with (session / 'close.log').open('x') as log:
+                subprocess.run([*command, '--close-interrupted'], cwd=cfg.runtime, stdout=log,
+                               stderr=subprocess.STDOUT, check=True)
+            print(f'Batch closed. Private log: {session / "close.log"}', flush=True)
+            return status(cfg)
         if cfg.batch.exists():
             raise ValueError('Destination batch exists. Use a new audited recovery batch; never overwrite existing runs.')
         preflight(cfg, command, session/'preflight.log', enforce_capacity=True)

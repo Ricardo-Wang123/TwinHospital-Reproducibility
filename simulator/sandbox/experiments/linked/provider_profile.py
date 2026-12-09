@@ -11,6 +11,12 @@ VERSION = 'explicit-chat-completions-v1'
 PROTOCOL = 'configured_chat_completions'
 RESERVED = {'model', 'messages', 'stream', 'stream_options', 'max_tokens',
             'max_completion_tokens', 'temperature', 'api_key', 'authorization'}
+LOOPBACK_HOSTS = frozenset({'127.0.0.1', '::1', 'localhost'})
+
+
+def is_loopback(endpoint):
+    """True for an endpoint on this machine, such as local Ollama or an SSH tunnel to a vLLM server."""
+    return urlsplit(str(endpoint or '').rstrip('/')).hostname in LOOPBACK_HOSTS
 
 
 def is_explicit(config):
@@ -23,7 +29,7 @@ def validate(config):
         raise ValueError('an explicit model profile and configured Chat Completions protocol are required together')
     endpoint = config.get('endpoint', '').rstrip('/')
     parsed = urlsplit(endpoint)
-    loopback = parsed.hostname in {'127.0.0.1', '::1', 'localhost'}
+    loopback = is_loopback(endpoint)
     if (not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment
             or (parsed.scheme != 'https' and not (parsed.scheme == 'http' and loopback))
             or parsed.path.endswith('/chat/completions')):
