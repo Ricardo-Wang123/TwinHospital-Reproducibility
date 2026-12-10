@@ -8,6 +8,8 @@ import json
 import os
 import random
 import zlib
+from pathlib import Path
+from collections.abc import Iterator
 from threading import Event
 from types import SimpleNamespace
 
@@ -429,3 +431,64 @@ def test_execute_case_opens_the_v3_journal_before_creating_backend(tmp_path, mon
                                acceptance_profile=run_batch.BASELINE_LABEL, mapping={},
                                ledger=None, batch_root=tmp_path)
     assert [p.name for p in tmp_path.rglob('continuation.*')] == [filename]
+
+
+@pytest.mark.parametrize('fork_helper', [False, True])
+def test_failed_dispatch_holds_one_lock_through_index_publication(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fork_helper: bool) -> None:
+    from sandbox.experiments.linked import continuation, run_batch
+
+    profile = {'label': run_batch.BASELINE_LABEL, 'config_id': 'fixture-config'}
+    case = {'case_id': 'fixture', 'data_kind': 'synthetic'}
+    directory = tmp_path / case['case_id'] / profile['label']
+    acquisitions = []
+    flock = continuation._journal_flock
+    atomic = run_batch._atomic
+
+    @contextmanager
+    def counted(file, *, dispatch: bool = False) -> Iterator[None]:
+        with flock(file, dispatch=dispatch):
+            if dispatch:
+                acquisitions.append(file)
+            yield
+
+    def assert_locked() -> None:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+
+    def publish(path: Path, value: dict) -> None:
+        assert_locked()
+        atomic(path, value)
+
+    with ExitStack() as helpers:
+        def fail() -> None:
+            if fork_helper:
+                helpers.enter_context(idle_fork())
+            raise RuntimeError('fixture operation failed')
+
+        def worker(ref: dict, **kwargs) -> dict:
+            journal = Journal.open_for_ed(directory / 'continuation.json', {}, dispatch=kwargs['dispatch_scope'])
+            try:
+                journal.invoke('role', {}, fail)
+            except RuntimeError:
+                journal.observe_event({'event': 'run_failed'})
+                journal.save()
+                raise
+
+        monkeypatch.setattr(continuation, '_journal_flock', counted)
+        monkeypatch.setattr(run_batch, '_atomic', publish)
+        monkeypatch.setattr(run_batch, 'execute_case_reference', worker)
+        monkeypatch.setattr(run_batch, '_batch_stopped', lambda *args: False)
+        indices, _ = run_batch.execute_continuation_schedule([case], {'profiles': [profile]},
+            args=SimpleNamespace(workers=1), config={}, mapping={}, ledger=None, batch_root=tmp_path,
+            stop_event=Event(), specification={'execution_policy': {}}, session_log=tmp_path / 'session.jsonl',
+            session_id='fixture')
+        record = indices[0]['attempts'][profile['label']]
+        assert record['status'] == 'driver_error'
+        assert record['failure_reason'] == 'fixture operation failed'
+        assert len(acquisitions) == 1
+        Journal(directory / 'continuation.jsonl', {})

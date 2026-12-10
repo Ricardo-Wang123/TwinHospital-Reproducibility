@@ -1,5 +1,6 @@
 """Durable continuation of one encounter after a provider interruption."""
-from contextlib import contextmanager
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -10,6 +11,7 @@ import json
 import os
 from pathlib import Path
 from threading import RLock
+from typing import Any, Self
 import time
 import zlib
 
@@ -304,14 +306,16 @@ class JournaledEncounterContinuation(_EncounterReplay):
             raise ValueError('Invalid compressed continuation journal frame') from None
 
     @classmethod
-    def open_for_ed(cls, snapshot, identity, *, retry_output_limit=False):
+    def open_for_ed(cls, snapshot: Path, identity: dict[str, Any], *, retry_output_limit: bool = False,
+                    dispatch: ExitStack | None = None) -> Self:
         snapshot = Path(snapshot)
         journal = snapshot.with_suffix('.jsonl')
         if snapshot.exists():
             raise ValueError('Recover a snapshot encounter with the release that created it')
-        return cls(journal, identity, retry_output_limit=retry_output_limit)
+        return cls(journal, identity, retry_output_limit=retry_output_limit, dispatch=dispatch)
 
-    def __init__(self, path, identity, *, retry_output_limit=False):
+    def __init__(self, path: Path, identity: dict[str, Any], *, retry_output_limit: bool = False,
+                 dispatch: ExitStack | None = None) -> None:
         self._sequence = 0
         self._size = self._valid_end = 0
         self._entries = self._events = 0
@@ -321,7 +325,11 @@ class JournaledEncounterContinuation(_EncounterReplay):
         self._owns_directory = False
         directory = Path(path).parent
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with self._exclusive_dispatch(directory):
+        # The dispatcher owns this scope through failure handling and index publication.
+        # Standalone replay callers keep the original per-operation lock lifetime.
+        with ExitStack() as local:
+            owner = dispatch if dispatch is not None else local
+            owner.enter_context(self._exclusive_dispatch(directory))
             super().__init__(path, identity, retry_output_limit=retry_output_limit)
 
     def _require_process_owner(self):
@@ -329,7 +337,7 @@ class JournaledEncounterContinuation(_EncounterReplay):
             raise ValueError('Reopen the encounter continuation after fork before dispatch')
 
     @contextmanager
-    def _exclusive_dispatch(self, directory):
+    def _exclusive_dispatch(self, directory: Path) -> Iterator[None]:
         # A registration may be reconciled on restart, but never while the original dispatcher is in flight.
         # The bound callback may synchronously record an event on this same instance.
         self._require_process_owner()

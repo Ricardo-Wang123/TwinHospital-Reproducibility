@@ -205,6 +205,8 @@ An assignment with a final result is never rerun, including a failed one. Choosi
 
 The retry limit covers the whole chain. Each plan row records `prior_technical_attempts`, the assignment's technical failures in earlier batches. A rerun after a technical failure is that assignment's one fresh retry, so a second technical failure is final. Plans written before this count existed get it from the chain's batch summaries.
 
+The dispatcher holds one encounter directory lock while it opens the journal, runs the encounter, handles a failure and records the attempt. A forked helper can keep its descriptor open while the owning process releases the lock.
+
 **Running the recovery batch**
 - It copies the source batch's frozen intake reports, so all workflows of a case keep one shared report.
 - The runner refuses a recovery batch whose specification differs from the source in anything other than the batch name and the dispatch window. That includes the code hashes, so do not change the code between a batch and its recovery, except through a registered code amendment. [Module](sandbox/experiments/linked/batch_recovery.py)

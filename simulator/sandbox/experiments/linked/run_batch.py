@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, deque
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from copy import deepcopy
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
@@ -22,6 +22,7 @@ import re
 import sys
 import time
 from threading import Event, Lock
+from typing import Any
 
 from .camel_provider import BudgetedCamelFactory, MEMORY_POLICY
 from .cases import load_case
@@ -291,8 +292,10 @@ def _settle_attempt(record, ref, profile, specification, recovery_policy, on_ano
     return record
 
 
-def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=None,
-                 acceptance_profile=None, acceptance_attempt=1, isolated_acceptance_index=False, medication_directory=None):
+def execute_case(case: dict, *, args: argparse.Namespace, config: dict, mapping: dict, ledger: BudgetLedger,
+                 batch_root: Path, stop_event: Event | None = None, acceptance_profile: str | None = None,
+                 acceptance_attempt: int = 1, isolated_acceptance_index: bool = False,
+                 medication_directory: Any = None, dispatch_scope: ExitStack | None = None) -> dict:
     stop_event = stop_event or Event()
     root = batch_root/case['case_id']
     root.mkdir(mode=0o700, exist_ok=True)
@@ -307,7 +310,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
         index['attempts'][label] = record
         if not isolated_acceptance_index:
             _atomic(index_path, index)
-    def execute(label, linked_conditions):
+    def execute(label: str, linked_conditions: dict, scope: ExitStack) -> dict | None:
         run_id = args.batch + ':' + case['case_id'] + ':' + label
         expected = _expected_run(case, run_id, linked_conditions, getattr(args, 'scenario_design', None))
         if getattr(args, 'medication_names_only', False):
@@ -357,7 +360,8 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
                 continuation = JournaledEncounterContinuation.open_for_ed(attempt_root/'continuation.json', {
                     'run': expected, 'implementation': code_fingerprint(),
                     'history_library_sha256': getattr(args, 'history_library_sha256', None),
-                    'generation': {k: config.get(k) for k in ('endpoint', 'role_model', 'tool_models', 'generation_policy', 'provider_profile')}})
+                    'generation': {k: config.get(k) for k in ('endpoint', 'role_model', 'tool_models', 'generation_policy', 'provider_profile')}},
+                    dispatch=scope)
                 factory = continuation.factory(factory)
             backend = PaperProtocolPort(NativeOpenHISPort(attempt_root/'native', catalog_mapping=mapping,
                 diagnosis_mapping=getattr(args, 'diagnosis_mapping', None),
@@ -402,7 +406,9 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
                                   scenario_design=getattr(args, 'scenario_design', scenarios.EMERGENCY_V3))
     if acceptance_profile not in profiles:
         raise ValueError('linked acceptance dispatch must select one frozen profile')
-    execute(attempt_label(acceptance_profile, acceptance_attempt), linked_conditions=profiles[acceptance_profile])
+    with ExitStack() as local:
+        scope = dispatch_scope if dispatch_scope is not None else local
+        execute(attempt_label(acceptance_profile, acceptance_attempt), profiles[acceptance_profile], scope)
     return index
 
 
@@ -487,7 +493,11 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
                     'model_requests_sent': False}
         return unstarted_stop_record(ledger, profile['config_id'], batch_root)
 
-    def execute(unit, dispatch):
+    def execute(unit: tuple[dict, str, int], dispatch: int) -> dict:
+        with ExitStack() as scope:
+            return execute_and_record(unit, dispatch, scope)
+
+    def execute_and_record(unit: tuple[dict, str, int], dispatch: int, scope: ExitStack) -> dict:
         ref, label, number = unit
         if workflow_stop is not None or (capture and capture.dispatch_blocked.is_set()):
             record = {**unstarted(profiles[label]), 'attempt_number': number}
@@ -499,7 +509,7 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
         try:
             returned = execute_case_reference(ref, args=args, config=config, mapping=mapping,
                 ledger=ledger, batch_root=batch_root, stop_event=stop_event,
-                acceptance_profile=label, acceptance_attempt=number, isolated_acceptance_index=True)
+                acceptance_profile=label, acceptance_attempt=number, isolated_acceptance_index=True, dispatch_scope=scope)
             record = returned['attempts'][attempt_label(label, number)]
         except Exception as exc:
             record = {'status': 'driver_error', 'config_id': profiles[label]['config_id'],
