@@ -3,6 +3,7 @@
 import argparse, importlib.util, subprocess, sys, os, re, secrets
 from functools import cache
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 HERE=Path(__file__).resolve().parent
 PROJECT=os.environ.get('TH_OPENHIS_PROJECT','twinhospital-exp')
 if not re.fullmatch(r'twinhospital-exp(?:-smoke-[a-z0-9-]+)?',PROJECT):
@@ -30,13 +31,22 @@ def check_project_ownership():
             raise RuntimeError('The experiment project name belongs to another deployment. Use its original directory.')
 
 def ensure_secrets():
-    runtime=HERE/'runtime'; runtime.mkdir(mode=0o700,parents=True,exist_ok=True)
-    target=runtime/'secrets.env'
-    if target.exists():
-        if target.stat().st_mode & 0o077:raise RuntimeError('Private secrets.env must have mode 0600')
-        return
-    fd=os.open(target,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-    with os.fdopen(fd,'w') as f:f.write('DB_PASSWORD='+secrets.token_urlsafe(32)+'\nJWT_SECRET='+secrets.token_urlsafe(64)+'\n')
+    runtime = HERE / 'runtime'
+    runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = runtime / 'secrets.env'
+    if not target.exists():
+        with NamedTemporaryFile(mode='w', encoding='ascii', dir=runtime, prefix='.secrets-') as candidate:
+            candidate.write(f'DB_PASSWORD={secrets.token_urlsafe(32)}\nJWT_SECRET={secrets.token_urlsafe(64)}\n')
+            candidate.flush()
+            os.fsync(candidate.fileno())
+            try:
+                # Publish a complete file exactly once, even when several projects start together.
+                os.link(candidate.name, target)
+            except FileExistsError:
+                pass
+    if target.stat().st_mode & 0o077:
+        raise RuntimeError('Private secrets.env must have mode 0600')
+
 def sql(args=None, text=None):
     check_project_ownership()
     return subprocess.run(COMPOSE+['exec','-T','postgres','psql','-X','-q','-U','postgres','-d','openhis_205_local','-v','ON_ERROR_STOP=1']+(args or []), input=text,text=True,capture_output=True,check=True)

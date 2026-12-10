@@ -31,6 +31,10 @@ python3 deploy/openhis-experiment/manage.py up
 
 A project's first `up` binds it to the checkout that ran it, as Compose labels do. `manage.py` refuses that project from any other checkout.
 
+On a fresh release, the account starting the projects needs write access to `deploy/openhis-experiment/runtime/` or permission to create that directory. The first `manage.py` invocation creates the shared `secrets.env` with mode 0600. Several projects can start together and receive the same complete database password and signing secret. An existing private file is reused. Keep that file with its deployment when recovering existing instances.
+
+To initialize a fresh release before launching any services, set the environment above and run `python3 deploy/openhis-experiment/manage.py status` once. This also works when starting multiple projects from an older release that requires serial first-time initialization.
+
 Native observation runs each SQL statement as three Docker calls: `docker ps` and `docker inspect` for the ownership check in `manage.py`, then `compose exec psql`. `bin/docker` answers these three forms in the shell, from the one-line files `config_file` and `pg_port` that `docker_shim.py` writes beside `project.json`; any other call goes to `docker_shim.py`. On the GPU server this cut the cost of one statement from about 98 ms (three Python starts and a password login over TCP) to about 14 ms.
 
 A service counts as running only while its pid file names a process whose command line holds the project's own folder (`pgdata`, `backend/tmp` or `nginx`). A stale pid file whose pid now belongs to another process is ignored, and `stop` never signals that process.
