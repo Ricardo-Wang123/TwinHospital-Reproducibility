@@ -1,4 +1,4 @@
-"""Lightweight NME-aligned note verification for emergency-v2 (document_fact_verification_v3.1).
+"""Lightweight NME-aligned note verification for emergency-v2 (document_fact_verification_v3.2).
 
 Design record: study/NOTE_VERIFIER.md.
 
@@ -39,7 +39,7 @@ from .contracts import digest
 from .intake import _fact_text
 
 
-POLICY = 'document_fact_verification_v3.1'
+POLICY = 'document_fact_verification_v3.2'
 
 CC = ('Subjective', 'Chief Complaint')
 HPI = ('Subjective', 'History of Present Illness')
@@ -218,7 +218,10 @@ NONE_KNOWN_STATUSES = ctext.NONE_KNOWN_STATUSES
 ALLERGY_UNKNOWN = re.compile(
     r"(?i)\b(?:unknown|not sure|unsure|uncertain|unclear|unverified|undocumented|unable to (?:obtain|assess|confirm)|"
     r"not (?:documented|obtained|known|assessed|reported|recorded|available|confirmed))\b")
-FAMILY = ctext.FAMILY
+# A relative named in a history statement or source: clinical_text.FAMILY with plurals, grandparents and lineage.
+FAMILY = re.compile(r'(?i)\b(?:famil\w*|mother|father|mom|dad|sisters?|brothers?|siblings?|parents?|sons?|'
+                    r'daughters?|aunts?|uncles?|cousins?|fh|grand(?:mother|father|parent|ma|pa|son|daughter)s?|'
+                    r'nieces?|nephews?|maternal|paternal)\b')
 NUMBER = ctext.NUMBER
 WORD = ctext.WORD
 _norm = ctext.norm
@@ -297,6 +300,20 @@ SCOPE_END = frozenset({'reports', 'reported', 'endorses', 'endorsed', 'complains
                        'presents', 'presenting', 'presented', 'developed', 'develops', 'started', 'starts', 'began',
                        'begins', 'has', 'but', 'however', 'although', 'though', 'except', 'yet', 'which', 'who',
                        'whereas', 'still'})
+# A symptom-denial cue governs its whole comma list ("denies fever, chills, nausea"). Another cue, such as "no" in an
+# examination list, does not reach a comma element that asserts its own finding (_asserts_own_finding).
+LIST_CUES = frozenset({'denies', 'deny', 'denying', 'denied', 'neither', 'nor'})
+LIST_BIGRAMS = frozenset({('negative', 'for')})
+# A comma element with its own predicate asserts its finding under every cue ("no fever, cough is productive").
+PREDICATE_WORDS = frozenset({'is', 'are', 'was', 'were', 'present', 'noted', 'seen', 'appreciated', 'positive', 'with'})
+# Words that open an asserted state or finding in an examination list ("no acute distress, alert and oriented",
+# "no jaundice, dry palms, red patch on left shin").
+STATE_WORDS = frozenset('''alert awake oriented conversant responsive cooperative comfortable calm pleasant interactive
+    appropriate soft supple clear regular intact warm dry moist pink pale normal symmetric symmetrical equal reactive
+    round white red yellow erythematous swollen tender distended diffuse bilateral mild moderate severe trace
+    decreased diminished increased irregular faint scattered coarse labored elevated flat full brisk sluggish well
+    good fair poor'''.split())
+LIST_JOINERS = frozenset({'and', 'or', 'nor', 'a', 'an', 'the'})
 
 
 def _apply_synonyms(text):
@@ -329,18 +346,40 @@ def _covered(word, words):
     return word in words or any(same_word(word, other) for other in words)
 
 
+def _asserts_own_finding(tokens, start, governs_list):
+    """True when the comma element from ``start`` asserts its own finding, so a negation cue before the comma does
+    not reach it: the element has its own predicate, or, unless a symptom-denial cue governs the whole list, it
+    carries a measured value ("pulse 88", "2+ pulses") or opens with a state word ("alert and oriented")."""
+    element = []
+    for token in tokens[start:]:
+        if token == ',' or token in SCOPE_END:
+            break
+        element.append(token)
+    if any(token in PREDICATE_WORDS for token in element):
+        return True
+    if governs_list:
+        return False
+    if any(DIGIT_TOKEN.fullmatch(token) for token in element):
+        return True
+    words = [token for token in element if token not in LIST_JOINERS]
+    return bool(words) and words[0] in STATE_WORDS
+
+
 def _negation_flags(tokens):
     """Mark each token: True inside a negation scope, None inside a denied change, else False.
 
+    A scope runs to a scope end. Across a comma it stops before an element that asserts its own finding.
     Returns (flags, whether any cue occurred).
     """
     count = len(tokens)
     negated = [False] * count
     found = False
 
-    def forward(start, mark=True):
+    def forward(start, mark=True, governs_list=False):
         index = start
         while index < count and tokens[index] not in SCOPE_END:
+            if tokens[index] == ',' and _asserts_own_finding(tokens, index + 1, governs_list):
+                break
             negated[index] = mark
             index += 1
         return index
@@ -384,16 +423,16 @@ def _negation_flags(tokens):
             continue
         if pair in PRE_BIGRAMS:
             found = True
-            i = forward(i + 2)
+            i = forward(i + 2, governs_list=pair in LIST_BIGRAMS)
             continue
         if (token in PRE_CUES or token in DUAL_CUES) and next_word(i) in CHANGE_WORDS:
             found = True
-            i = forward(i + 1, None)
+            i = forward(i + 1, None, token in LIST_CUES)
             continue
         if token in PRE_CUES or token in DUAL_CUES:
             found = True
             if (token in PRE_CUES and content_after(i)) or (token in DUAL_CUES and not content_before(i)):
-                i = forward(i + 1)
+                i = forward(i + 1, governs_list=token in LIST_CUES)
             else:
                 backward(i - 1)
                 i += 1
@@ -548,7 +587,7 @@ COMMON_ALLERGENS = frozenset({'penicillin', 'sulfonamide', 'nsaid', 'aspirin', '
 ALLERGY_FILLER = frozenset({'reaction', 'reactions', 'intolerance', 'intolerant', 'antibiotics', 'antibiotic',
                             'containing', 'sensitivity', 'class', 'type', 'agents', 'agent', 'products', 'product',
                             'derivatives', 'rash', 'hives', 'itching', 'swelling', 'anaphylaxis', 'nausea', 'vomiting',
-                            'upset', 'causes', 'cause', 'caused', 'gives', 'give', 'known'})
+                            'upset', 'causes', 'cause', 'caused', 'gives', 'give', 'known', 'allergie', 'adverse'})
 ALLERGEN_PREFIXES = frozenset({'ace', 'beta', 'iv', 'iodinated', 'tree'})
 ALLERGY_LIST = re.compile(r'(?i)\b(?:allerg(?:ic|y|ies)|intoleran(?:t|ce)|sensitiv(?:e|ity)|reactions?)\s*(?:to|:|-)\s*'
                           r'([^.;]+)')
@@ -1026,6 +1065,12 @@ def _ingest_allergy_record(pools, record, source):
         names = list(dict.fromkeys(key for field in ('name', 'drug_name', 'ingredient', 'allergen', 'substance')
                                    for key in _allergen_names(row.get(field))))
         text = _norm(' '.join(str(row.get(key) or '') for key in ('name', 'drug_name', 'value', 'reaction')))
+        if any(NO_KNOWN_ALLERGY.match(_norm(row.get(field)) or '') for field in ('name', 'drug_name', 'allergen',
+                                                                                  'substance')):
+            # A row such as "No known allergies or adverse reactions" records the status, not an allergen.
+            pools['allergies'].append({'id': row.get('record_ref') or f'{source}:{index}:{digest(text)[:8]}',
+                                       'text': text, 'names': [], 'polarity': 'negative', 'source': source})
+            continue
         if names or text:
             pools['allergies'].append({'id': row.get('record_ref') or f'{source}:{index}:{digest(text)[:8]}',
                                        'text': text, 'names': names, 'polarity': 'positive', 'source': source})
@@ -1850,8 +1895,10 @@ def _prose_statement(stmt, pools, heading_key):
     heading_items = _evidence_items(pools, HEADING_EVIDENCE_POOLS.get(heading_key, ()))
     all_items = _evidence_items(pools)
     other_person = []
-    if heading_key in EXPERIENCER_HEADINGS:
-        family = bool(FAMILY.search(text))
+    family = bool(FAMILY.search(text))
+    # Past medical history attributes a statement to the patient unless it names a relative. Family and social history
+    # attributes nothing by itself, so there only a statement that names a relative is held to an experiencer.
+    if heading_key in EXPERIENCER_HEADINGS and (family or heading_key != FSH):
         other_person = _same_person(heading_items, not family)
         heading_items = _same_person(heading_items, family)
         all_items = _same_person(all_items, family)
@@ -2707,7 +2754,7 @@ def summarize_verifications(results):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Offline note verification (v3.1) over SOAP-ordered ED traces.')
+    parser = argparse.ArgumentParser(description='Offline note verification (v3.2) over SOAP-ordered ED traces.')
     parser.add_argument('runs', nargs='+', type=Path, help='run.json files or directories to scan for run.json')
     parser.add_argument('--key-facts', type=Path, help='Reviewed key-fact JSON from draft_key_facts.py reviewed')
     parser.add_argument('--output', type=Path, required=True, help='Private output JSON path (mode 0600)')

@@ -1,18 +1,20 @@
 # Structured note verification
 
-**Status:** lightweight NME-aligned verifier built and tested on fictional fixtures (2026-12-09): itemized [note format](#note-format) (`soap_visit.render_note`, `ollama.soa_content_format`), pure-rule [key-fact checklist drafter](#gold-key-facts) (`data/preparation/draft_key_facts.py`) and offline scorer with a fictional error-injection harness ([v3.1 scoring policy](#offline-scoring-policy-v31)) (`note_verifier.py`, `tests/test_note_verifier.py`). Pilot scoring on the 15-encounter local trial and clinician audit follow. Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
+**Status:** lightweight NME-aligned verifier built and tested on fictional fixtures (2026-12-09): itemized [note format](#note-format) (`soap_visit.render_note`, `ollama.soa_content_format`), pure-rule [key-fact checklist drafter](#gold-key-facts) (`data/preparation/draft_key_facts.py`) and offline scorer with a fictional error-injection harness ([v3.2 scoring policy](#offline-scoring-policy-v32)) (`note_verifier.py`, `tests/test_note_verifier.py`). Pilot scoring on the 15-encounter local trial and clinician audit follow. Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
 
 Companion proposal: [SOAP-ordered ED workflow](SOAP_WORKFLOW.md).
 
-## Offline scoring policy v3.1
+## Offline scoring policy v3.2
 
-`document_fact_verification_v3.1` scores the draft against the writer’s inputs and the confirmed and locked versions against the signing physician’s inputs. The command prints aggregate counts. Detailed verdicts stay in the private output file.
+`document_fact_verification_v3.2` scores the draft against the writer’s inputs and the confirmed and locked versions against the signing physician’s inputs. The command prints aggregate counts. Detailed verdicts stay in the private output file.
 
 | Check | Decision |
 | --- | --- |
 | Medication | Recognize names from the catalogue, the local vocabulary and visible medication records. A drug name alone establishes neither a dose nor a last-dose time. |
 | Measurements | Compare against all visible measurements of the same test and specimen. Compare recognized units at the precision of the written value. Ambiguous ranges, reporting limits and unit conversions go to the judge. |
 | Patient facts | Include reported and denied facts. Match the experiencer and the polarity of the relevant clause. Unknown status supplies no positive or negative symptom fact. |
+| Negation scope | A symptom denial ("denies", "negative for") governs its whole comma list. Another cue, such as "no" in an examination list, stops before a comma element that asserts its own finding: a measured value, a leading state word ("alert", "dry", "white") or its own predicate ("present", "is"). |
+| Experiencer | Past Medical History attributes a statement to the patient unless it names a relative. Family and Social History attributes only a statement that names a relative. |
 | Unresolved prose | Record `needs_judge` when the rules cannot decide. A configured independent judge can adjudicate the item. A positive full-record match can identify a statement outside the writer’s view. An invention requires adjudicated absence from the supplied full record. |
 | Severity | Count established allergy conflicts, negation flips on key symptoms, mismatches against explicitly critical measurements, and adjudicated inventions of a named drug or allergy. The commit-drift report checks signed diagnoses separately. Other clinical importance requires review. |
 
@@ -241,7 +243,7 @@ As in v2, a draft is scored against the writer's visible sources, and a signed n
   - offline verifier v3 scorer (`simulator/sandbox/experiments/linked/note_verifier.py`, `tests/test_note_verifier.py`): checklist-to-note omission and contradiction rules + pluggable independent judge with deduplication cache, item-level note-to-source verification with full-record boundary leak separation, commit drift check, lightweight provenance and synthetic 5-error injection validation harness.
 - **Pending live data:** pilot on the 15-encounter local trial traces, clinician review of `ed100_key_fact_review.private.xlsx`, and stratified human audit (30–50 notes).
 - **Reused:** the `intake.py` fact IDs, `soap_visit.physician_chart`, the drug-to-evidence binding in `medication_rationale.py`, name comparison in `simulator/handoff/prescription_reference.py`, option classes in `ed_treatment_review.py`, `formulary_search.py` and `diagnosis_codes.py`.
-- **Version:** the offline scorer uses `document_fact_verification_v3.1`. v2.1 stays available for `emergency-v1` runs and unchanged during the trial; its fact coverage is not used to compare documentation conditions.
+- **Version:** the offline scorer uses `document_fact_verification_v3.2`. It changes three rules of v3.1, which labelled restatements of visible evidence as contradictions. A negation no longer reaches an asserted finding later in an examination list. A family-history statement that names no relative is not held to an experiencer. A "No Known Allergies" row in an allergy record is an allergy status, not an allergen. v2.1 stays available for `emergency-v1` runs and unchanged during the trial; its fact coverage is not used to compare documentation conditions.
 
 ## Data policy
 

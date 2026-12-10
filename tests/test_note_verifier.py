@@ -396,3 +396,48 @@ def test_specific_denial_does_not_establish_no_known_allergies_or_a_positive_all
     score, verdict = one_claim('Allergies', 'Denies penicillin allergy', pools, gold=[
         {'type': 'allergy', 'drug': 'penicillin', 'text': 'Denies penicillin allergy', 'polarity': 'negative'}])
     assert verdict['label'] == 'supported' and score['checklist_verdicts'][0]['label'] == 'covered'
+
+
+def test_a_negation_does_not_reach_an_examination_finding_asserted_after_a_comma():
+    """v3.2: "no" negates its own comma element and a bare list of findings, not a later asserted finding."""
+    exam = {'exam_findings': [{'id': 'skin', 'text': 'Skin: no jaundice, capillary refill 2 seconds, dry palms, red patch on left shin'},
+                              {'id': 'general', 'text': 'No acute distress, alert and oriented'},
+                              {'id': 'extremities', 'text': 'Extremities: no edema, 2+ pulses bilaterally'},
+                              {'id': 'heart', 'text': 'No murmurs, rubs, or gallops'},
+                              {'id': 'abdomen', 'text': 'Abdomen: no rebound, guarding present'}]}
+    for claim, label in [('Red patch on left shin.', 'supported'), ('Capillary refill 2 seconds.', 'supported'),
+                         ('Dry palms.', 'supported'), ('No jaundice.', 'supported'),
+                         ('Alert and oriented.', 'supported'), ('2+ pulses bilaterally.', 'supported'),
+                         ('No murmurs, rubs, or gallops.', 'supported'), ('Guarding present.', 'supported'),
+                         ('Jaundice.', 'contradicted'), ('Acute distress.', 'contradicted'),
+                         ('Edema.', 'contradicted'), ('Gallops.', 'contradicted'), ('Rebound.', 'contradicted')]:
+        assert one_claim('Physical Examination', claim, exam)[1]['label'] == label, claim
+
+
+def test_a_symptom_denial_still_governs_its_whole_list():
+    review = {'patient_facts': [
+        {'id': 'pt:a', 'text': 'Denies fever, chills, or night sweats', 'polarity': 'negative', 'source': 'dialogue'},
+        {'id': 'pt:b', 'text': 'Denies nausea, vomiting, dry cough', 'polarity': 'negative', 'source': 'dialogue'}]}
+    for claim, label in [('Chills.', 'contradicted'), ('Night sweats.', 'contradicted'), ('Dry cough.', 'contradicted'),
+                         ('Denies chills.', 'supported'), ('Denies dry cough.', 'supported')]:
+        assert one_claim('History of Present Illness', claim, review)[1]['label'] == label, claim
+
+
+def test_family_and_social_history_attributes_only_a_statement_that_names_a_relative():
+    history = {'history': [{'id': 'fh', 'text': 'Family History: Possible asthma in uncle. No known history of epilepsy.',
+                            'source': 'chart'}]}
+    for heading, claim, label, code in [
+            ('Family and Social History', 'Possible asthma in uncle.', 'supported', 'term_match'),
+            ('Family and Social History', 'No known history of epilepsy.', 'supported', 'term_match'),
+            ('Past Medical History', 'Possible asthma in uncle.', 'supported', 'term_match'),
+            ('Past Medical History', 'Asthma.', 'contradicted', 'experiencer_conflict')]:
+        verdict = one_claim(heading, claim, history)[1]
+        assert (verdict['label'], verdict['detail_code']) == (label, code), (heading, claim)
+
+
+def test_a_no_known_allergies_row_is_an_allergy_status_not_an_allergen():
+    pools = nv.defaultdict(list)
+    nv._ingest_allergy_record(pools, {'items': [{'name': 'No known allergies or adverse reactions'}]}, 'chart')
+    assert [(a['polarity'], a['names']) for a in pools['allergies']] == [('negative', [])]
+    assert one_claim('Allergies', 'No known drug allergies.', pools)[1]['detail_code'] == 'nkda_match'
+    assert one_claim('Allergies', 'Allergic to penicillin.', pools)[1]['detail_code'] == 'allergen_vs_nkda_record'
