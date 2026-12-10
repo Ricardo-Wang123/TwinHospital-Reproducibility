@@ -32,7 +32,7 @@ For these registered batches, `formal_experiment` and `linked_acceptance.counts_
 
 **Status (2026-12-10): confirmed.** The author decided every item ([Decisions](#decisions)).
 
-- **History:** the first version was hashed before any outcome of the study was computed: `study/ANALYSIS_PLAN.md` at commit `a82cd1d`, SHA-256 `45f8c55fee8c5f6623aa6c6d7e1c8abbd27dbf040cfb5bc469b5950e84ea73c0`, 14:38:25 UTC. Two [interim looks](#interim-looks) followed. [Changes after the interim looks](#changes-after-the-interim-looks) lists every later change and its reason.
+- **History:** the first version was hashed before any outcome of the study was computed: `study/ANALYSIS_PLAN.md` at commit `a82cd1d`, SHA-256 `45f8c55fee8c5f6623aa6c6d7e1c8abbd27dbf040cfb5bc469b5950e84ea73c0`, 14:38:25 UTC. Two [interim looks](#interim-looks) followed, and a third after the plan was confirmed. [Changes after the interim looks](#changes-after-the-interim-looks) lists every later change and its reason.
 - **Confirmation:** once the plan is final, the confirming commit and the SHA-256 of this file are recorded in the study's private records on the server. Only then does the registered `report` run.
 - **Hypotheses:** they come from the laptop `emergency-v2` discovery pilot, whose estimates are not evidence for the paper. Drafting from the transcript (B3) raised S/O support. The sign of the recall contrast for AI-first prescribing (C2) depended on the scoring level. Intake reports (A2, A3) lengthened the interview without a clear change in diagnosis agreement.
 
@@ -137,12 +137,13 @@ One outcome per factor, so six primary contrasts.
 
 ### Interim looks
 
-The plan was hashed before either look. Their results are not study results; their data enter the final analysis only as part of the complete set. Both were made at the author's request by the session operating the study.
+The plan was hashed before the first look and confirmed before the third. Their results are not study results; their data enter the final analysis only as part of the complete set. All three were made at the author's request: the first two by the session operating the study, the third by the session that owns the plan.
 
 1. **About 14:40 UTC.** It computed the registered primary contrasts with the registered report code on the 669 assignments then complete, from about 30 cases in two disease groups. Under the author's permission, it read the records behind the contradicted note statements, the diagnosis mismatches and the insulin choices.
 2. **Reported at about 15:20 UTC.** It cross-checked verifier v3.1 against key-fact checklists drafted from MIMIC-Note-Extract, used without review, on the 1,120 assignments then complete, from 46 cases in three disease groups. On v3.1 it computed by arm, and as documentation (B) contrasts with the plan's estimator, the S/O support rate after reclassifying the contradictions that restate their own evidence or that a checklist fact covers. It also computed the unresolved share and the checklist coverage by arm.
+3. **About 16:35 UTC, after confirmation.** On the 1,897 assignments then complete, from 78 cases in all five groups, it ran the confirmed plan's analysis (`handoff/post_run_analysis.py` at `50ed1af`, verifier v3.2). Its A and C contrasts equalled the registered report's. It also described how each case's runs vary across the 27 workflows, and read the runs of two cases. The plan did not change after it.
 
-The session that wrote verifier v3.2 saw the results of both looks. v3.2 has not been computed by arm. The author chose it as primary before any arm-level v3.2 result existed, so the choice rests on rule correctness and the planned clinician sample, not on effect size.
+The session that wrote verifier v3.2 saw the results of the first two looks. The author chose v3.2 as primary before any arm-level v3.2 result existed; the third look computed it by arm for the first time. The choice therefore rests on rule correctness and the planned clinician sample, not on effect size.
 
 ### Changes after the interim looks
 
