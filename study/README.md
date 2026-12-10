@@ -1,6 +1,6 @@
 # Clinical workflow design
 
-TwinHospital crosses three consultation conditions, three prescribing conditions and three documentation conditions. The full design assigns every source case to each of the 27 combinations. In every assignment, the same treating physician follows the patient from consultation through the final note. Each assignment has a fresh encounter and separate role contexts.
+TwinHospital crosses three consultation conditions, three prescribing conditions and three documentation conditions. The full design assigns every source case to each of the 27 combinations. The letters below are the code letters. The server study's analysis plan and the paper letter documentation B and prescribing C, in visit order ([factor letters](EMERGENCY_V3.md#factor-letters)). In every assignment, the same treating physician follows the patient from consultation through the final note. Each assignment has a fresh encounter and separate role contexts.
 
 ## Consultation
 

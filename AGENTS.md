@@ -43,6 +43,7 @@ Below, a bare module name such as `clinical.py` is in `simulator/sandbox/experim
 - Level 1 of each stage is the unassisted baseline (`scenario_design.BASELINES`). `scenario_design.conditions()` requires exactly one AI tool model family, and `linked_acceptance.linked_profiles(..., factorial=True)` builds the 27 profiles.
 - `role_model` serves the patient, physician and pharmacist. `tool_models.tool_a` serves all three AI tools (`provider_profile.py`, `actors.validate_role_route`). Both may name the same model.
 - `--quick` runs only A1–B1–C1, A2–B2–C2 and A3–B3–C3.
+- The server study's analysis plan, the paper and its flowchart letter the factors in visit order: A consultation, B documentation, C prescribing. Code, configurations, traces, reports and registered records keep the letters above. Code B (prescribing) is study C, and code C (documentation) is study B ([factor letters](study/EMERGENCY_V3.md#factor-letters)).
 
 ## Encounter pipeline (name-based ED path)
 
