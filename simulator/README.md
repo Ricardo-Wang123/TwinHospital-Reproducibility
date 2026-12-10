@@ -211,6 +211,17 @@ The retry limit covers the whole chain. Each plan row records `prior_technical_a
 - A recovery batch can itself be closed and recovered.
 - Audit each batch with its own configuration. `audit --observe-native` checks only that batch's encounters.
 
+**Several parts of one comparison**
+- A comparison can run as several parts, each with its own cases, batch chain and OpenHIS instance. Batches on one instance queue behind each other, so parts run faster.
+- `report --merge CONFIG` reports the parts as one comparison. Give the last configuration of each chain, one `--merge` per further part, and an `--output` folder apart from each part's own results.
+- The parts must share code, models, inputs, policies, profiles, catalogue and references, and no case may appear in two parts. The report then counts every assignment once, and each case keeps all its workflows for the within-case contrasts.
+- The summary's `merged_parts` lists each part's last batch, cases and assignments. `interruption_recovery` holds each part's chain, and `app_iii_workflow_halts` sums the halts with each part's counts under `by_part`.
+
+```sh
+.venv/bin/python -m handoff.run --config "$PART1_LAST" report --merge "$PART2_LAST" --merge "$PART3_LAST" \
+  --reference "$ED_COHORT/reference.private.json" --medication-reference "$CLINICIAN_FORM" --output "$MERGED"
+```
+
 ### Baseline visits and alternative references
 
 In the name-based ED protocol, the

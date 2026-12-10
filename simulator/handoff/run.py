@@ -430,6 +430,9 @@ def main():
     report_parser.add_argument('--medication-reference', type=Path,
                                help='Clinician medication form (.xlsx or .json) used for medication-name scoring '
                                     'alongside --reference.')
+    report_parser.add_argument('--merge', type=Path, action='append', metavar='CONFIG',
+                               help='Run configuration of another part of the same ED medication-name comparison, '
+                                    'each with its own cases; repeat for each part. Needs --output.')
     args = parser.parse_args()
     cfg = RunConfig(args.config)
     if 'openhis_assets' in cfg.fields:
@@ -443,6 +446,9 @@ def main():
     if args.action == 'reconcile':
         from .native_reconcile import reconcile
         return reconcile(cfg)
+    if getattr(args, 'merge', None) and not (cfg.scenario_design in ED_DESIGNS
+                                             and cfg.fields.get('medication_names_only')):
+        raise ValueError('--merge applies only to ED medication-name comparisons.')
     if cfg.scenario_design in ED_DESIGNS and args.action in {'audit', 'report'}:
         from .emergency_results import write_report
         if args.action == 'audit' and args.observe_native:
@@ -451,8 +457,15 @@ def main():
         manifest = read(cfg.path('manifest'))
         med_ref = getattr(args, 'medication_reference', None)
         if cfg.fields.get('medication_names_only'):
-            from .medication_name_results import write_medication_name_report
+            from .medication_name_results import write_medication_name_report, write_merged_medication_name_report
 
+            if getattr(args, 'merge', None):
+                if args.output is None:
+                    raise ValueError('Give --output for a merged report, apart from each part\'s own results.')
+                parts = [cfg, *(RunConfig(path) for path in args.merge)]
+                return write_merged_medication_name_report(
+                    [(part.batch, read(part.path('manifest'))['cases']) for part in parts],
+                    getattr(args, 'reference', None), args.output, medication_reference_path=med_ref)
             return write_medication_name_report(cfg.batch, manifest['cases'], getattr(args, 'reference', None),
                 getattr(args, 'output', None) or cfg.base / 'ed_results',
                 medication_reference_path=med_ref)

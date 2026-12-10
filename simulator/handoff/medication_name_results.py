@@ -509,8 +509,80 @@ def _emergency_v2_summary(rows, profiles, spec):
 
 
 def write_medication_name_report(batch, case_rows, reference_path, output, *, medication_reference_path=None):
-    output = Path(output)
     scored = _assignment_rows(batch, case_rows, reference_path, medication_reference_path=medication_reference_path)
+    return _write_report(scored, Path(output))
+
+
+# Specification fields in which the parts of one comparison differ, besides those a recovery batch may change.
+PART_FIELDS = frozenset({'cases', 'acceptance_source_patient_hashes'})
+
+
+def require_same_comparison(first, other):
+    """Refuse to merge parts that differ in anything but their cases, name, timing window, ledger and plan.
+
+    The parts must share code, models, inputs, policies and the 27 profiles, as a recovery batch shares them with
+    its source batch (batch_recovery.require_same_setup).
+    """
+    differing = sorted(key for key in (set(first) | set(other)) - batch_recovery.VARIABLE_FIELDS - PART_FIELDS
+                       if first.get(key) != other.get(key))
+    if first['linked_acceptance']['profiles'] != other['linked_acceptance']['profiles']:
+        differing.append('linked_acceptance.profiles')
+    observed = [{key: value for key, value in (spec.get('native_observation') or {}).items()
+                 if key != 'workflow_policy_hash'} for spec in (first, other)]
+    if observed[0] != observed[1]:
+        differing.append('native_observation')
+    if differing:
+        raise ValueError('The parts of one comparison must share their setup. Differs in: ' + ', '.join(differing))
+
+
+def merge_part_halts(parts):
+    """Sum workflow halts over the parts. Each part keeps its own lineage of batches."""
+    statuses = [part.get('status') for part in parts]
+    merged = {'status': 'observed' if set(statuses) == {'observed'} else next(
+        status for status in statuses if status != 'observed'), 'by_part': parts, 'counts': None}
+    if merged['status'] == 'observed':
+        merged['counts'] = {category: {key: sum(part['counts'][category][key] for part in parts)
+                                       for key in parts[0]['counts'][category]}
+                            for category in parts[0]['counts']}
+    return merged
+
+
+def merge_parts(scored, names):
+    """One comparison from parts that each ran their own cases, such as one batch chain per OpenHIS instance.
+
+    Every case lies in one part, so the within-case contrasts keep their pairs.
+    """
+    if len(scored) < 2:
+        raise ValueError('A merged report needs at least two parts.')
+    first, rows = scored[0], {}
+    for part in scored:
+        require_same_comparison(first['spec'], part['spec'])
+        if (part['directory'].descriptor != first['directory'].descriptor
+                or part['reference_bytes'] != first['reference_bytes']
+                or part['medication_reference_bytes'] != first['medication_reference_bytes']):
+            raise ValueError('The parts of one comparison must share their catalogue and references.')
+        if {case for case, _ in part['rows']} & {case for case, _ in rows}:
+            raise ValueError('A case appears in more than one part.')
+        rows.update(part['rows'])
+    recoveries = [part['recovery'] for part in scored]
+    return {**first, 'rows': rows, 'halts': merge_part_halts([part['halts'] for part in scored]),
+            'incidents': [incident for part in scored for incident in part['incidents']],
+            'recovery': {'parts': recoveries} if any(recoveries) else None,
+            'parts': [{'batch': name, 'cases': len({case for case, _ in part['rows']}), 'planned': len(part['rows'])}
+                      for name, part in zip(names, scored)]}
+
+
+def write_merged_medication_name_report(parts, reference_path, output, *, medication_reference_path=None):
+    """Report the parts of one comparison as one.
+
+    ``parts`` lists (batch, case_rows) pairs: the last batch of each part's recovery lineage and that part's cases.
+    """
+    scored = [_assignment_rows(batch, case_rows, reference_path, medication_reference_path=medication_reference_path)
+              for batch, case_rows in parts]
+    return _write_report(merge_parts(scored, [Path(batch).name for batch, _ in parts]), Path(output))
+
+
+def _write_report(scored, output):
     spec, profiles, directory = scored['spec'], scored['profiles'], scored['directory']
     reference_bytes = scored['reference_bytes']
     med_reference_bytes = scored['medication_reference_bytes']
@@ -603,6 +675,8 @@ def write_medication_name_report(batch, case_rows, reference_path, output, *, me
         }
     if scored['recovery']:
         report['interruption_recovery'] = scored['recovery']
+    if scored.get('parts'):
+        report['merged_parts'] = scored['parts']
     if frozen_med_reference is not None:
         ref_key = sha256(f'{frozen_reference or ""}:{frozen_med_reference}'.encode()).hexdigest()
     else:

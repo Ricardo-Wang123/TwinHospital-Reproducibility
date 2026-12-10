@@ -50,6 +50,7 @@ For `emergency-v2` runs, `handoff.run report` accepts `--reference` (source diag
 - A batch under a code amendment also reruns the assignments the amendment could have altered, whatever their result. Their rows come from the amended code. All other rows come from code that the amendment leaves unchanged on their path.
 - Workflow halts are summed across batches. Each batch keeps its own dispatch counts under `by_batch`.
 - `interruption_recovery` lists the batch chain and names any code amendment. [Recovery procedure](../simulator/README.md#recover-an-interrupted-comparison)
+- A merged report (`report --merge`) counts the assignments of all parts of one comparison. Its denominators are those of one batch with every part's cases. `merged_parts` lists the parts, and `interruption_recovery.parts` holds each part's chain.
 
 The indication is fixed when the physician signs the order. Older runs without signed indications use the legacy scoring method in a separate batch. In the product-code report, execution signals are counted across attempts. A recovery links an observed repair to its triggering event.
 
