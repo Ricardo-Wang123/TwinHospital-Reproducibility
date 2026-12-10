@@ -5212,6 +5212,7 @@ class _Execution:
 
     def execute(self, function, *, conditions, complete=True):
         from .continuation import EncounterDeferred
+        from .provider import ModelCallError
         start = time.monotonic()
         self.result["conditions"] = conditions
         self.result["evaluation_unit"] = "complete_encounter" if complete else "fixed_input_task"
@@ -5241,6 +5242,10 @@ class _Execution:
                                error_type=type(exc).__name__, failure_reason=str(exc)[:1000])
             if isinstance(exc, TechnicalWorkflowFailure):
                 self.result['technical_failure_code'] = exc.reason_code
+            if isinstance(exc, ModelCallError):
+                # The provider's reason code tells a failed model service from a response that the
+                # encounter could not use (workflow_events.terminal_anomaly). It changes nothing here.
+                self.result['model_call_failure_code'] = exc.reason_code
             if isinstance(exc, EncounterDeferred):
                 native = exc.issue['reason_code'] == 'registration_readback_pending'
                 self.result['native_interruption' if native else 'provider_interruption'] = deepcopy(exc.issue)

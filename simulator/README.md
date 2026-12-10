@@ -133,7 +133,7 @@ The separate nine-condition medication/disposition protocol remains available th
 ### Recover an interrupted comparison
 
 A comparison can end early in two ways:
-- **Stop.** A frozen model service, the budget, an operator stop file or a workflow halt ends the runner normally, and the runner writes the batch summary.
+- **Stop.** A frozen model service, the budget, an operator stop file or a workflow halt ends the runner normally, and the runner writes the batch summary. The encounters in flight finish first.
 - **Runner exit.** A power loss, crash or kill leaves the batch without a summary and its OpenHIS observation session open.
 
 ```sh
@@ -150,15 +150,30 @@ RUN_R1="$WORK/ed_01_r1/run.local.json"
 .venv/bin/python -m handoff.run --config "$RUN_R1" report --reference "$ED_COHORT/reference.private.json"
 ```
 
+**Workflow halts**
+- A halt stops new dispatch. Every assignment not yet started is recorded as `not_run_workflow_halt`.
+- The batch specification freezes the halt policy in `execution_policy.app_iii_halt_logging`. A batch keeps the policy it was configured with.
+- New name-based batches use `encounter_anomalies_per_assignment_v1`:
+  - A model service interruption or an OpenHIS write or readback anomaly halts at its first occurrence. So does a same-encounter resume that reaches its limit.
+  - An anomaly of the encounter itself (repeated interaction, model output format, clinical evidence delivery, prescription encoding or validation) does not halt. The session log records it as `workflow_anomaly_recorded`. The attempt keeps its status, and a technical failure gets its fresh retry in the same batch. That retry also counts the technical failures of earlier batches in the chain.
+  - A failed model call is a model service interruption, unless the service answered (HTTP 200) with a response the encounter could not use. A completion cut at its length limit is then `model_output_length_limit`, and reasoning returned when disabled or an invalid final-channel boundary is `model_output_channel_invalid`. Both are model output format anomalies, and the attempt stays a final failure. The run records the provider's reason code as `model_call_failure_code`.
+  - A rate breaker halts with reason `encounter_anomaly_rate` when anomalies recur more often than a tolerated rate (rule `binomial_tail_v1`). With k anomalies among the n attempts settled in the dispatcher session, it halts when P(X ≥ k) for X ~ Binomial(n, p₀) is below 0.001. One reason code is tested with p₀ = 5%, and all recorded anomalies together with p₀ = 10%. A tail equal to 0.001 does not halt.
+  - One reason code halts at 3 anomalies among 3 or 4 settled attempts, 5 among 10, 9 among 50, 14 among 100 and 22 among 200. All recorded anomalies together halt at 4 among 4 or 5, 6 among 10, 14 among 50, 21 among 100 and 35 among 200.
+  - The halt records the test, k, n, the tail probability, the tolerated rate and the false alarm probability.
+  - An attempt settles when it returns with a result. A pause for a same-encounter resume does not count, and a fresh retry counts as a new attempt.
+  - `execution_policy.encounter_anomaly_dispatch` freezes the categories, the model call reason codes and the breaker rule with its parameters. A runner refuses a breaker rule it does not apply. [Module](sandbox/experiments/linked/workflow_events.py)
+- Batches configured earlier use `first_classified_terminal_anomaly_per_session`. The first classified anomaly of a session halts, every failed model call is a model service interruption, and a fresh retry counts only the batch's own attempts.
+
 **`close`**
 - It writes the summary of an exited runner. It dispatches nothing.
 - It refuses a batch that a live runner still holds.
 - An attempt that saved its result before the exit is recorded from that result, as the runner would have recorded it.
+- It applies the batch's halt policy to those results in the order they were saved, after the attempts that the session log already counts. A halt found this way is recorded with `recorded_after_runner_exit`.
 - An assignment that was in flight is recorded as `interrupted_process_exit`. It is never continued, because its hospital effects are unknown.
 - It ends the observation session only if no OpenHIS request was in flight. Otherwise the instance stays quarantined until the write is reconciled, and `plan-recovery` refuses.
 
 **`reconcile`**
-- A write that OpenHIS refuses, or that goes unanswered, quarantines the instance during a run too. The runner halts; every attempt still in flight fails at its next write, which is never sent.
+- A write that OpenHIS refuses, or that goes unanswered, quarantines the instance during a run too. The runner stops new dispatch under either halt policy; every attempt still in flight fails at its next write, which is never sent.
 - `reconcile` releases the quarantine and closes the batch's observation session as usual only when every unresolved request left no trace:
   - its request window holds no committed row (the window stays framed, so a late commit would land there);
   - the rows in its scope equal the snapshot taken before it;
@@ -198,12 +213,13 @@ The retry limit covers the whole chain. Each plan row records `prior_technical_a
 - The plan covers every assignment of the chain's first batch and reads each one's latest record anywhere in the chain. Besides the usual reruns, it reruns every assignment whose attempts in the chain the change could have altered, whatever their result. Every other result stays final.
 - Technical failures before the first altered attempt still count against the retry limit. The failures before a recovery batch count as that batch's plan recorded them, so a later amendment keeps an earlier amendment's count.
 - `plan-recovery` stops if an assignment outside the amendment completed only after more technical retries than the limit. A person decides how to count those assignments.
-- An amendment may change only how recorded attempts are classified. It then alters no attempt, and its plan applies the new rules to every assignment's latest record in the chain.
+- An amendment may change only how recorded attempts are classified, or which assignments are dispatched. It then alters no attempt, and its plan applies the current rules to every assignment's latest record in the chain.
 
 | Amendment | Change | Reruns |
 | --- | --- | --- |
 | `report_reading_fact_excerpt_v1` | A report-reading receipt that selects an intake fact and quotes a verbatim excerpt of it is accepted. The excerpt ignores case and spacing, and may not start or end inside a Latin word or a number. Earlier code accepted only the whole fact value. The retry limit counts across the chain. | Every A2 or A3 assignment with a rejected physician report-reading reply in any attempt of the chain |
 | `openhis_quarantine_recovery_v1` | A failure only because another request had quarantined OpenHIS is an interruption. An OpenHIS reply with an HTTP error status is a technical failure. Earlier code kept both as final failures. Earlier technical failures count as each batch's plan recorded them. | None beyond the usual reruns, applied to the latest record of every assignment in the chain |
+| `encounter_anomaly_dispatch_v1` | Batches dispatch under `encounter_anomalies_per_assignment_v1` (**Workflow halts** above): an encounter's own anomaly, including a model call that returned an unusable response, is recorded instead of halting, and a rate breaker halts. The run records the reason code of a failed model call. Earlier code halted at the first classified anomaly and counted every failed model call as a model service interruption. | None beyond the usual reruns, applied to the latest record of every assignment in the chain |
 
 **Reports and audits**
 - `report` on the recovery configuration merges the chain. Each assignment's row comes from the last batch that ran it.

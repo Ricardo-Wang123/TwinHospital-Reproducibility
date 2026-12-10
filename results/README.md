@@ -30,6 +30,12 @@ For `emergency-v2` runs, `handoff.run report` accepts `--reference` (source diag
 
 **Physician time.** The report charges the `DEFAULT_TIMING` constants. `handoff/timeline.py` rebuilds physician time offline from a batch's traces at measured human speeds and compares workflows within cases ([post-hoc timeline reconstruction](../study/SOAP_WORKFLOW.md#post-hoc-timeline-reconstruction)). For MIMIC runs its output is MIMIC-derived and stays in the authorized environment.
 
+**Workflow halts and anomalies.** The batch's frozen halt policy decides what stops dispatch ([workflow halts](../simulator/README.md#recover-an-interrupted-comparison)).
+- `app_iii_workflow_halts` counts each dispatcher session's halt by category and disease group.
+- Under `first_classified_terminal_anomaly_per_session` the first classified anomaly halts, so an encounter's own anomaly appears only as a halt.
+- Under `encounter_anomalies_per_assignment_v1` only a model service interruption, an OpenHIS write or readback anomaly and the rate breaker (`encounter_anomaly_rate`) halt. A model call that returned an unusable response counts as a model output format anomaly (`model_output_length_limit`, `model_output_channel_invalid`), and its attempt stays a final failure.
+- `app_iii_workflow_anomalies` counts the encounter anomalies that the dispatcher recorded without halting, by category and reason code. Each attempt counts once, and an anomaly that tripped the breaker counts too. A batch under the first-anomaly policy reports `not_recorded_by_policy`.
+
 **Interrupted comparisons.** A name-based report on a recovery batch covers the whole source comparison.
 - Each planned assignment appears once. Its row comes from the last batch that ran it, and a recovered row records `recovered_in_batch` and its `source_status`.
 - The denominator stays the source batch's planned assignments.
@@ -37,6 +43,7 @@ For `emergency-v2` runs, `handoff.run report` accepts `--reference` (source diag
 - An attempt that failed only because another request had quarantined OpenHIS has no final result and is rerun. An OpenHIS reply with an HTTP error status is a technical failure.
 - A batch under a code amendment also reruns the assignments the amendment could have altered, whatever their result. Their rows come from the amended code. All other rows come from code that the amendment leaves unchanged on their path.
 - Workflow halts are summed across batches. Each batch keeps its own dispatch counts under `by_batch`.
+- Recorded anomalies are summed across the batches that recorded them. Each batch keeps its counts and halt policy under `by_batch`. When some batches ran under the first-anomaly policy, the status is `partially_recorded` and `batches_without_anomaly_recording` names them.
 - `interruption_recovery` lists the batch chain and names any code amendment. [Recovery procedure](../simulator/README.md#recover-an-interrupted-comparison)
 
 The indication is fixed when the physician signs the order. Older runs without signed indications use the legacy scoring method in a separate batch. In the product-code report, execution signals are counted across attempts. A recovery links an observed repair to its triggering event.

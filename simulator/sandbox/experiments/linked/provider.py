@@ -784,8 +784,10 @@ class BudgetedTransport:
                 record['retry_planned'] = retry and attempt < attempts
                 if not record['retry_planned']:
                     record.pop('retry_delay_seconds', None)
+                    # A generation contract error names the HTTP 200 response that the role could not use.
                     raise ModelCallError('model call failed; request_id='+request_id, request_id=request_id,
-                        retryable=retry, reason_code=record.get('failure_reason_code') or record.get('retry_reason')
+                        retryable=retry, reason_code=record.get('failure_reason_code')
+                            or record.get('generation_contract_error') or record.get('retry_reason')
                             or ('http_' + str(record['http_status']) if 'http_status' in record else 'provider_response_invalid')) from None
             finally:
                 record['elapsed_seconds'] = time.monotonic()-started

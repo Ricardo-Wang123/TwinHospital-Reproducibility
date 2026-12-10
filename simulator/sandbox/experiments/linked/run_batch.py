@@ -276,7 +276,8 @@ def _settle_attempt(record, ref, profile, specification, recovery_policy, on_ano
 
     Shared by dispatch and by closing after a runner exit, so both record a saved result alike.
     """
-    from .workflow_events import terminal_anomaly
+    from .workflow_events import HaltPolicy, terminal_anomaly
+    model_call_failures = HaltPolicy(specification['execution_policy']).model_call_failures
     try:
         run = None
         if recovery_policy and record.get('result_path'):
@@ -286,7 +287,7 @@ def _settle_attempt(record, ref, profile, specification, recovery_policy, on_ano
                 record['failure_reason'] = run['failure_reason']
             if reason := technical_attempts.fresh_retry_reason(run):
                 record['technical_failure_code'] = reason
-            on_anomaly(terminal_anomaly(run))
+            on_anomaly(terminal_anomaly(run, model_call_failures))
         if record['status'] == 'completed':
             record['progression_checks'] = _acceptance_progression_checks(
                 ref, record, profile, specification, run=run)
@@ -708,10 +709,13 @@ def _scheduled_units(cases, acceptance, profiles, specification):
 def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, ledger,
                                   batch_root, stop_event, specification, session_log, session_id):
     from .continuation import run_retry_queue
-    from .workflow_events import HALT_CODES
+    from .workflow_events import HALT_CODES, HaltPolicy
     profiles = {p['label']: p for p in acceptance['profiles']}
     recovery_policy = specification['execution_policy'].get('technical_attempt_recovery')
-    halt_logging = specification['execution_policy'].get('app_iii_halt_logging')
+    policy = HaltPolicy(specification['execution_policy'])
+    # Under the per-assignment policy a technical retry within the batch also counts the technical
+    # failures that the recovery plan records for earlier batches of the lineage.
+    earlier = batch_recovery.technical_attempts_before(specification) if policy.per_assignment else {}
     workflow_stop = None
     halt_lock = Lock()
     capture = getattr(args, 'active_native_capture', None)
@@ -730,14 +734,20 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
             directory.mkdir(exist_ok=True, mode=0o700)
             _atomic(directory/'attempts.json', index)
 
+    def assignment(ref, label, number, dispatch):
+        return {'case_id': ref['case_id'], 'config_id': profiles[label]['config_id'], 'profile': label,
+                'attempt_number': number, 'dispatch_number': dispatch}
+
     def halt(ref, label, number, dispatch, trigger):
+        """Apply the batch's halt policy to an attempt's terminal anomaly or a halt trigger."""
         nonlocal workflow_stop
-        if not halt_logging or trigger is None:
-            return
         with halt_lock:
-            if workflow_stop is None:
-                workflow_stop = {**trigger, 'case_id': ref['case_id'], 'config_id': profiles[label]['config_id'],
-                                 'profile': label, 'attempt_number': number, 'dispatch_number': dispatch}
+            anomaly, trigger = policy.observe(trigger)
+            if anomaly is not None:
+                record_batch_event(session_log, 'workflow_anomaly_recorded', session_id=session_id,
+                                   **anomaly, **assignment(ref, label, number, dispatch))
+            if trigger is not None and workflow_stop is None:
+                workflow_stop = {**trigger, **assignment(ref, label, number, dispatch)}
                 record_batch_event(session_log, 'workflow_halt_triggered', session_id=session_id, **workflow_stop)
 
     def stop_dispatch():
@@ -774,6 +784,8 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
                       'error_type': type(exc).__name__, 'failure_reason': str(exc)[:1000]}
         record['dispatch_number'] = dispatch
         record['attempt_number'] = number
+        with halt_lock:
+            policy.settle(record['status'])
         _settle_attempt(record, ref, profiles[label], specification, recovery_policy,
                         lambda trigger: halt(ref, label, number, dispatch, trigger))
         save(ref, label, record)
@@ -810,7 +822,8 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
                 return None
             return unit, dispatch + 1
         if (recovery_policy and record.get('technical_failure_code')
-                and number <= recovery_policy['maximum_fresh_retries_per_assignment']
+                and earlier.get((ref['case_id'], label), 0) + number
+                <= recovery_policy['maximum_fresh_retries_per_assignment']
                 and admission_status(args.workflow_policy_data) == 'open'):
             save(ref, label, {**record, 'fresh_retry_queued': True})
             return (ref, label, number + 1), 1
@@ -832,6 +845,52 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
         elif number > record.get('attempt_number', 1):
             save(ref, label, {**record, 'queued_retry_not_started': unstarted(profiles[label])})
     return [indices[ref['case_id']] for ref in cases], workflow_stop
+
+
+def _halts_after_exit(execution_policy, events, found, session_log, session_id):
+    """The session's halts after applying its halt policy to the attempts that closing indexed.
+
+    ``events`` are the session's journal events. ``found`` holds (mtime, status, terminal anomaly,
+    assignment) for each attempt that saved its result before the runner exited. Under the first-anomaly
+    policy the earliest anomaly halts a session that has not halted. Under the per-assignment policy
+    these attempts count after the ones the session settled before the exit, in the order they saved
+    their results: each encounter anomaly is recorded, and a halt only where the policy halts.
+    """
+    from .workflow_events import HaltPolicy, settled_status
+
+    policy = HaltPolicy(execution_policy)
+    halts = [{k: v for k, v in event.items() if k not in {'event', 'observed_at', 'session_id'}}
+             for event in events if event['event'] == 'workflow_halt_triggered']
+
+    def record_halt(halt):
+        record_batch_event(session_log, 'workflow_halt_triggered', session_id=session_id,
+                           recorded_after_runner_exit=True, **halt)
+        halts.append({**halt, 'recorded_after_runner_exit': True})
+
+    if not policy.per_assignment:
+        anomalies = [(mtime, {**trigger, **assignment}) for mtime, _, trigger, assignment in found
+                     if trigger is not None]
+        if not halts and anomalies and policy.label:
+            # A result indexed here would have halted dispatch, as it does during a run.
+            record_halt(min(anomalies, key=lambda item: item[0])[1])
+        return halts
+    counted = {(event['case_id'], event.get('acceptance_profile'), event.get('attempt_number')) for event in events
+               if event['event'] == 'case_worker_returned' and settled_status(event.get('status'))}
+    recorded = {(event['case_id'], event['profile'], event['attempt_number']): event['reason_code']
+                for event in events if event['event'] == 'workflow_anomaly_recorded'}
+    seen = counted | set(recorded)
+    policy.restore(len(seen), recorded.values())
+    for _, status, trigger, assignment in sorted(found, key=lambda item: item[0]):
+        if (assignment['case_id'], assignment['profile'], assignment['attempt_number']) in seen:
+            continue  # Counted, and any anomaly recorded, before the runner exited.
+        policy.settle(status)
+        anomaly, trigger = policy.observe(trigger)
+        if anomaly is not None:
+            record_batch_event(session_log, 'workflow_anomaly_recorded', session_id=session_id,
+                               recorded_after_runner_exit=True, **anomaly, **assignment)
+        if trigger is not None and not halts:
+            record_halt({**trigger, **assignment})
+    return halts
 
 
 def close_interrupted_batch(args, specification, acceptance, cases, ledger):
@@ -863,7 +922,7 @@ def close_interrupted_batch(args, specification, acceptance, cases, ledger):
         scheduled = _scheduled_units(cases, acceptance, profiles, specification)
         refs = {ref['case_id']: ref for ref, _ in scheduled}
         recovery_policy = specification['execution_policy'].get('technical_attempt_recovery')
-        anomalies = []
+        found = []
 
         def settle(case_id, label, number, run_path):
             # The runner saved this result but exited before indexing it.
@@ -873,13 +932,12 @@ def close_interrupted_batch(args, specification, acceptance, cases, ledger):
                                            'run_id': f'{args.batch}:{case_id}:{attempt_label(label, number)}'})
             record = {**_result_record(result, run_path), 'attempt_number': number,
                       'indexed_by': batch_recovery.CLOSE_POLICY}
-
-            def observe(trigger):
-                if trigger is not None:
-                    anomalies.append((Path(run_path).stat().st_mtime, {
-                        **trigger, 'case_id': case_id, 'config_id': config_id,
-                        'profile': label, 'attempt_number': number, 'dispatch_number': None}))
-            return _settle_attempt(record, refs[case_id], profiles[label], specification, recovery_policy, observe)
+            triggers = []
+            _settle_attempt(record, refs[case_id], profiles[label], specification, recovery_policy, triggers.append)
+            found.append((Path(run_path).stat().st_mtime, record['status'], triggers[0] if triggers else None,
+                          {'case_id': case_id, 'config_id': config_id, 'profile': label,
+                           'attempt_number': number, 'dispatch_number': None}))
+            return record
 
         indices = batch_recovery.close_records(batch_root, [(ref['case_id'], label) for ref, label in scheduled],
             {label: profile['config_id'] for label, profile in profiles.items()}, attempt_label, settle)
@@ -887,18 +945,9 @@ def close_interrupted_batch(args, specification, acceptance, cases, ledger):
             (batch_root/case_id).mkdir(mode=0o700, exist_ok=True)
             _atomic(batch_root/case_id/'attempts.json', index)
         results = [indices.get(ref['case_id'], {'case_id': ref['case_id'], 'attempts': {}}) for ref in cases]
-        halts = []
         with session_log.open() as stream:
-            for line in stream:
-                event = json.loads(line)
-                if event['event'] == 'workflow_halt_triggered' and event.get('session_id') == session_id:
-                    halts.append({k: v for k, v in event.items() if k not in {'event', 'observed_at', 'session_id'}})
-        if not halts and anomalies and specification['execution_policy'].get('app_iii_halt_logging'):
-            # A result indexed here would have halted dispatch, as it does during a run.
-            halt = min(anomalies, key=lambda item: item[0])[1]
-            record_batch_event(session_log, 'workflow_halt_triggered', session_id=session_id,
-                               recorded_after_runner_exit=True, **halt)
-            halts.append({**halt, 'recorded_after_runner_exit': True})
+            events = [event for event in map(json.loads, stream) if event.get('session_id') == session_id]
+        halts = _halts_after_exit(specification['execution_policy'], events, found, session_log, session_id)
         statuses = dict(Counter(record['status'] for index in indices.values()
                                 for record in index['attempts'].values()))
         closed_at = datetime.now(timezone.utc).isoformat()
@@ -1197,13 +1246,14 @@ def main():
         endpoint = emergency.ENDPOINT
         if args.medication_names_only:
             from .medication_names import ENDPOINT
+            from .workflow_events import halt_policy
 
             endpoint = ENDPOINT
             specification['medication_names_only'] = True
             if args.prescribing_diagnosis:
                 specification['prescribing_diagnosis'] = args.prescribing_diagnosis
             specification['execution_policy']['technical_attempt_recovery'] = technical_attempts.POLICY
-            specification['execution_policy']['app_iii_halt_logging'] = 'first_classified_terminal_anomaly_per_session'
+            specification['execution_policy'].update(halt_policy())
         specification['evaluation_scope']['complete_encounter'] = endpoint
         specification['continuation_policy'] = dict(emergency.WORK_POLICY)
         specification['native_registration_class'] = 'AMB'

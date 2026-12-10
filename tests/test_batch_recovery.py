@@ -475,6 +475,7 @@ def test_report_merges_a_recovery_batch_into_its_source(tmp_path, monkeypatch):
     from sandbox.experiments.linked.formulary_search import FormularyDirectory
     from sandbox.experiments.linked import run_batch
     from sandbox.experiments.linked.run_batch import record_batch_event
+    from sandbox.experiments.linked.workflow_events import halt_policy
     from test_medication_names import MODELS as NAME_MODELS, RecordedActors, RecordedHIS, catalogue, name_case
 
     directory = FormularyDirectory(catalogue())
@@ -523,8 +524,10 @@ def test_report_merges_a_recovery_batch_into_its_source(tmp_path, monkeypatch):
         interrupted: {'status': 'interrupted_process_exit', 'config_id': linked_config_id(profiles[interrupted])}})
     plan = batch_recovery.build_plan(source)
     plan_bytes = json.dumps(plan).encode()
-    recovery_spec = {**source_spec, 'batch': 'pilot-r1', 'linked_acceptance': assignment_repeat.freeze(
-        source_spec['linked_acceptance'], plan, [case], profiles, plan_sha256=sha256(plan_bytes).hexdigest())}
+    # The recovery batch records encounter anomalies; its source ran under the first-anomaly policy.
+    repeat = assignment_repeat.freeze(source_spec['linked_acceptance'], plan, [case], profiles,
+                                      plan_sha256=sha256(plan_bytes).hexdigest())
+    recovery_spec = {**source_spec, 'batch': 'pilot-r1', 'execution_policy': halt_policy(), 'linked_acceptance': repeat}
     recovery = tmp_path / 'pilot-r1'
     close_batch(recovery, recovery_spec, {interrupted: run(recovery, interrupted)})
 
@@ -533,6 +536,11 @@ def test_report_merges_a_recovery_batch_into_its_source(tmp_path, monkeypatch):
     assert report['interruption_recovery']['batches'] == ['pilot', 'pilot-r1']
     assert report['interruption_recovery']['recoveries'][0]['source_statuses'] == {'interrupted_process_exit': 1}
     assert report['app_iii_workflow_halts']['status'] == 'observed'
+    anomalies = report['app_iii_workflow_anomalies']
+    assert (anomalies['status'], anomalies['batches_without_anomaly_recording']) == ('partially_recorded', ['pilot'])
+    assert [row['halt_policy'] for row in anomalies['by_batch']] == [
+        'first_classified_terminal_anomaly_per_session', 'encounter_anomalies_per_assignment_v1']
+    assert not any(row['total'] for row in anomalies['counts'].values())
     merged = json.loads((tmp_path / 'results' / 'medication_names_workflow' / 'assignments.private.json').read_text())
     assert sorted(row.get('recovered_in_batch') for row in merged if 'recovered_in_batch' in row) == ['pilot-r1']
 

@@ -86,7 +86,8 @@ def _report_reading_rejected(batch, attempt):
 # Registered changes to code that ran earlier batches of a lineage. ``files`` are the code-hash
 # names that may differ. An attempt for which ``attempt_affected`` is true, in a profile whose
 # preconsultation workflow is listed (every profile when None), could have run differently under the
-# new code. An amendment that only changes how recorded attempts are classified alters no attempt.
+# new code. An amendment that only changes how recorded attempts are classified, or which assignments
+# are dispatched, alters no attempt.
 AMENDMENTS = {
     'report_reading_fact_excerpt_v1': {
         'files': ('batch_recovery.py', 'emergency.py'),
@@ -106,6 +107,25 @@ AMENDMENTS = {
                    'failures before a batch as that batch\'s own plan recorded them.'),
         'rerun': ('No attempt is altered; the usual reruns, which now include those failures, apply to the '
                   "latest record of every assignment of the lineage."),
+        'preconsult_workflows': None,
+        'attempt_affected': None,
+    },
+    'encounter_anomaly_dispatch_v1': {
+        'files': ('batch_recovery.py', 'clinical.py', 'provider.py', 'run_batch.py', 'workflow_events.py'),
+        'change': ('New batches dispatch under encounter_anomalies_per_assignment_v1. A model service or OpenHIS '
+                   'write or readback anomaly still halts dispatch at its first occurrence. An encounter\'s own '
+                   'anomaly is recorded instead of halting: the attempt keeps its status, and a technical failure '
+                   'keeps its fresh retry in the batch within the retry limit of the lineage. A model call that '
+                   'returned an unusable response (a completion cut at its length limit, reasoning returned when '
+                   'disabled, an invalid final-channel boundary) is the encounter\'s own anomaly; the run records '
+                   'the reason code of a failed model call. A rate breaker halts dispatch when a one-sided '
+                   'binomial test finds that one reason code, or all encounter anomalies together, recur more '
+                   'often than a tolerated rate among the attempts settled in a session. '
+                   'Earlier code halted at the first classified anomaly and counted every failed model call as a '
+                   'model service interruption.'),
+        'rerun': ('No attempt is altered: the change decides which assignments are dispatched and records the '
+                  'reason code of a failed model call, never how an attempt runs. The usual reruns apply to the '
+                  'latest record of every assignment of the lineage.'),
         'preconsult_workflows': None,
         'attempt_affected': None,
     },
@@ -508,6 +528,25 @@ def merge_halt_counts(earlier, current):
                                        for key in current['counts'][category]}
                             for category in current['counts']}
     return merged
+
+
+def merge_anomaly_counts(earlier, current):
+    """Sum the per-assignment anomalies that batches recorded. A batch under the first-anomaly halt policy
+    recorded none: the sum then covers the other batches and names that batch."""
+    batches = [*earlier.get('by_batch', [earlier]), current]
+    unrecorded = [row.get('batch') for row in batches if row.get('status') == 'not_recorded_by_policy']
+    recorded = [row for row in batches if row.get('status') == 'observed']
+    merged = {'by_batch': batches, 'batches_without_anomaly_recording': unrecorded, 'counts': None}
+    failed = next((row['status'] for row in batches if row.get('status') not in {'observed', 'not_recorded_by_policy'}),
+                  None)
+    if failed or not recorded:
+        return {'status': failed or 'not_recorded_by_policy', **merged}
+    shape = {category: set(codes) for category, codes in recorded[-1]['counts'].items()}
+    if any({category: set(codes) for category, codes in row['counts'].items()} != shape for row in recorded):
+        raise ValueError('Batches recorded anomalies under different halt rules.')
+    merged['counts'] = {category: {code: sum(row['counts'][category][code] for row in recorded) for code in codes}
+                        for category, codes in recorded[-1]['counts'].items()}
+    return {'status': 'partially_recorded' if unrecorded else 'observed', **merged}
 
 
 def recovery_summary(earlier, plan, batch_name):

@@ -10,7 +10,7 @@ from sandbox.experiments.linked.contracts import WorkflowFailure
 from sandbox.experiments.linked.emergency import receipt, verified_closure
 from sandbox.experiments.linked.formulary_search import directory_for_case
 from sandbox.experiments.linked.scenario_design import EMERGENCY_V2, execution_checks
-from sandbox.experiments.linked.workflow_events import HALT_CATEGORIES, HALT_CODES
+from sandbox.experiments.linked.workflow_events import ENCOUNTER_ANOMALIES, HALT_CATEGORIES, HALT_CODES
 
 from .ed_metrics import (coherence_measures, coherence_summary, compare_ed_disposition, compare_initial_ed_diagnosis,
                          disposition_summary, initial_ed_diagnosis_summary, medication_name_paired_contrasts,
@@ -141,6 +141,44 @@ def workflow_halt_summary(batch, spec, assignments, batch_summary):
     return {'status': 'observed', 'dispatched_cases_by_group': {group: started[group] for group in DISEASE_GROUPS},
             'counts': {category: {**{group: counts[category][group] for group in DISEASE_GROUPS},
                                   'total': counts[category].total()} for category in HALT_CATEGORIES}}, incidents
+
+
+def workflow_anomaly_summary(batch, spec, assignments, batch_summary):
+    """Encounter anomalies that the dispatcher recorded without halting, by category and reason code."""
+    execution = spec.get('execution_policy', {})
+    label = execution.get('app_iii_halt_logging')
+    journal = batch / 'batch_sessions.jsonl'
+    row = {'batch': spec.get('batch'), 'halt_policy': label}
+    if not label or not journal.is_file():
+        return {**row, 'status': 'anomaly_log_unavailable', 'counts': None}
+    if label != ENCOUNTER_ANOMALIES:
+        # The first-anomaly policy halts instead; its anomalies appear only as halts.
+        return {**row, 'status': 'not_recorded_by_policy', 'counts': None}
+    categories = execution['encounter_anomaly_dispatch']['recorded_categories']
+    counts, attempts, sessions, recording = Counter(), set(), defaultdict(set), set()
+    with journal.open() as stream:
+        for line in stream:
+            event = json.loads(line)
+            kind, session = event['event'], event.get('session_id')
+            if kind in {'batch_session_started', 'batch_session_finished'}:
+                sessions[session].add(kind)
+            elif kind == 'workflow_anomaly_recorded':
+                attempt = (session, event['case_id'], event['profile'], event['attempt_number'])
+                if (not assignments.get((event['case_id'], event['config_id'])) or attempt in attempts
+                        or event['category'] not in categories
+                        or HALT_CODES.get(event['reason_code']) != event['category']):
+                    raise ValueError('A recorded anomaly must identify one valid reason code and assignment attempt.')
+                attempts.add(attempt)
+                recording.add(session)
+                counts[event['category'], event['reason_code']] += 1
+    closed = {'batch_session_started', 'batch_session_finished'}
+    if (sessions.get(batch_summary.get('session_started_at')) != closed
+            or any(sessions[s] != closed for s in recording)):
+        return {**row, 'status': 'anomaly_log_incomplete', 'counts': None}
+    codes = {category: [code for code, owner in HALT_CODES.items() if owner == category] for category in categories}
+    return {**row, 'status': 'observed', 'counts': {
+        category: {**{code: counts[category, code] for code in codes[category]},
+                   'total': sum(counts[category, code] for code in codes[category])} for category in categories}}
 
 
 def _load_reference(path, frozen, directory, *, validate_medications=True):
@@ -275,6 +313,7 @@ def _assignment_rows(batch, case_rows, reference_path, medication_reference_path
         if billing is not None:
             row['billing_quantity'] = billing
     halt_counts, incidents = workflow_halt_summary(batch, spec, expected, summary)
+    anomaly_counts = workflow_anomaly_summary(batch, spec, expected, summary)
     recovery = None
     if batch_recovery.is_recovery(spec):
         plan = spec['linked_acceptance']['assignment_plan']
@@ -283,11 +322,12 @@ def _assignment_rows(batch, case_rows, reference_path, medication_reference_path
                                    medication_reference_path=medication_reference_path)
         expected = batch_recovery.merge_rows(earlier['rows'], expected, plan, spec['batch'])
         halt_counts = batch_recovery.merge_halt_counts(earlier['halts'], halt_counts)
+        anomaly_counts = batch_recovery.merge_anomaly_counts(earlier['anomalies'], anomaly_counts)
         incidents = earlier['incidents'] + incidents
         recovery = batch_recovery.recovery_summary(earlier['recovery'], plan, spec['batch'])
     return {'spec': spec, 'profiles': profiles, 'directory': directory, 'reference_bytes': reference_bytes,
-            'medication_reference_bytes': med_reference_bytes,
-            'rows': expected, 'halts': halt_counts, 'incidents': incidents, 'recovery': recovery}
+            'medication_reference_bytes': med_reference_bytes, 'rows': expected, 'halts': halt_counts,
+            'anomalies': anomaly_counts, 'incidents': incidents, 'recovery': recovery}
 
 
 def _group_rows(rows, profiles, task):
@@ -426,6 +466,7 @@ def write_medication_name_report(batch, case_rows, reference_path, output, *, me
                   label: paper_work_summary(subset) for label, subset in sorted(work_by_configuration.items())
               },
               'app_iii_workflow_halts': halt_counts,
+              'app_iii_workflow_anomalies': scored['anomalies'],
               'note_consistency': note_counts,
               'verified_openhis_note_medication_plans': sum(
                   row.get('openhis_note_medication_plan_verified', False) for row in rows),
