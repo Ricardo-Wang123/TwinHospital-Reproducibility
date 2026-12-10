@@ -688,6 +688,12 @@ def _name_contrast_measures(row):
     primary = comp_fields(row.get('primary_problem_comparison'), 'primary')
     all_signed = comp_fields(row.get('comparison'), 'all_signed')
     correct = dx_group is True
+    ingredient = {
+        **comp_fields(row.get('primary_problem_ingredient_comparison'), 'primary_ingredient'),
+        **comp_fields(row.get('ingredient_comparison'), 'all_signed_ingredient'),
+    }
+    conditioned = {f'{metric}_given_correct_diagnosis': ingredient[metric] if correct else None
+                   for metric in INGREDIENT_CONDITIONED_MEASURES}
     return {
         'verified_closure': float(row.get('status') == 'completed'),
         'initial_diagnosis_group_match': float(dx_group) if dx_group is not None else None,
@@ -707,7 +713,15 @@ def _name_contrast_measures(row):
         'primary_recall_given_correct_diagnosis': primary['primary_recall'] if correct else None,
         'primary_precision_given_correct_diagnosis': primary['primary_precision'] if correct else None,
         'all_signed_exact_match_given_correct_diagnosis': all_signed['all_signed_exact_match'] if correct else None,
+        **ingredient, **conditioned,
     }
+
+
+INGREDIENT_CONDITIONED_MEASURES = ('primary_ingredient_exact_match', 'primary_ingredient_recall',
+                                   'primary_ingredient_precision', 'all_signed_ingredient_exact_match')
+INGREDIENT_CONTRAST_METRICS = (*INGREDIENT_CONDITIONED_MEASURES, 'primary_ingredient_has_additional')
+INGREDIENT_CORRECT_DIAGNOSIS_METRICS = tuple(f'{metric}_given_correct_diagnosis'
+                                             for metric in INGREDIENT_CONDITIONED_MEASURES)
 
 
 def medication_name_paired_contrasts(rows, profiles):
@@ -720,15 +734,17 @@ def medication_name_paired_contrasts(rows, profiles):
         'all_signed_exact_match', 'physician_actions', 'pharmacist_actions', 'patient_reply_turns',
     )
     task_metrics = {
-        'preconsult': ('initial_diagnosis_group_match',),
+        'preconsult': ('initial_diagnosis_group_match', *INGREDIENT_CONTRAST_METRICS),
         'prescription': (
             'primary_exact_match_given_correct_diagnosis', 'primary_recall_given_correct_diagnosis',
             'primary_precision_given_correct_diagnosis', 'all_signed_exact_match_given_correct_diagnosis',
+            *INGREDIENT_CONTRAST_METRICS, *INGREDIENT_CORRECT_DIAGNOSIS_METRICS,
         ),
         'documentation': (
             'draft_confirmed_unchanged', 'note_revision_count',
             'primary_exact_match_given_correct_diagnosis', 'primary_recall_given_correct_diagnosis',
             'primary_precision_given_correct_diagnosis', 'all_signed_exact_match_given_correct_diagnosis',
+            *INGREDIENT_CONTRAST_METRICS, *INGREDIENT_CORRECT_DIAGNOSIS_METRICS,
         ),
     }
     outputs = []

@@ -227,6 +227,17 @@ The retry limit covers the whole chain. Each plan row records `prior_technical_a
 - A recovery batch can itself be closed and recovered.
 - Audit each batch with its own configuration. `audit --observe-native` checks only that batch's encounters.
 
+**Several parts of one comparison**
+- A comparison can run as several parts, each with its own cases, batch chain and OpenHIS instance. Batches on one instance queue behind each other, so parts run faster.
+- `report --merge CONFIG` reports the parts as one comparison. Give the last configuration of each chain, one `--merge` per further part, and an `--output` folder apart from each part's own results.
+- The parts must share code, models, inputs, policies, profiles, catalogue and references, and no case may appear in two parts. The report then counts every assignment once, and each case keeps all its workflows for the within-case contrasts.
+- The summary's `merged_parts` lists each part's last batch, cases and assignments. `interruption_recovery` holds each part's chain, and `app_iii_workflow_halts` sums the halts with each part's counts under `by_part`.
+
+```sh
+.venv/bin/python -m handoff.run --config "$PART1_LAST" report --merge "$PART2_LAST" --merge "$PART3_LAST" \
+  --reference "$ED_COHORT/reference.private.json" --medication-reference "$CLINICIAN_FORM" --output "$MERGED"
+```
+
 ### Baseline visits and alternative references
 
 In the name-based ED protocol, the
@@ -243,7 +254,9 @@ clinician reference with a `medication_names` array for each case ID to score th
 Signed names preserve catalogue capitalization. The outcome comparison uses the canonicalized spelling defined by the [name scorer](handoff/prescription_reference.py). The MIMIC report also
 compares the active ingredients in the documented primary regimen with those of the signed
 catalogue products. It reports coverage gaps separately for literal names and active ingredients.
-Agreement at the ingredient level does not establish agreement on dose, route or formulation.
+With either reference, the report also scores the signed catalogue names by active ingredient under
+`catalogue-ingredients-v2`. Name-only orders carry no signed route. Use a fresh `--output` directory
+to rescore an older report. [Ingredient agreement and denominators](../results/README.md#emergency-department-study)
 
 Adding `--quick` to `handoff.inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. Set `--workers` at configuration time to select parallelism. With more than five workers, a remote endpoint must space request starts at least one second apart. A loopback endpoint, such as local Ollama or an SSH tunnel to a vLLM server, is not paced. [Workflow definitions](../study/README.md)
 

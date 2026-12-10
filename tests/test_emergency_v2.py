@@ -48,25 +48,20 @@ def test_cross_system_diagnosis_counts_toward_group_agreement_only():
     assert summary['exact_code_matches'] == 1 and summary['exact_code_agreement'] == 1.0
 
 
-def test_emergency_v2_report_scores_dual_references_primary_lines_and_decision_measures(tmp_path):
+def run_two_drug_batch(tmp_path, base_catalogue):
+    """Run three diagonal emergency-v2 workflows of one fictional case on this catalogue and freeze them as a batch.
+
+    Returns the batch folder, the case rows for the report and the directory.
+    """
     from copy import deepcopy
     import json
-    import openpyxl
 
-    from handoff.medication_name_results import write_medication_name_report
     from sandbox.experiments.linked.contracts import digest, runtime_case
     from sandbox.experiments.linked.formulary_search import FormularyDirectory
     from sandbox.experiments.linked.linked_acceptance import linked_profiles
     from test_medication_names import MODELS
     from test_soap_visit import SoapActors, SoapHIS, SoapRole, soap_case, soap_runner
 
-    base_catalogue = {
-        'version': 'fixture', 'native_mapping_sha256': 'fixture',
-        'official_names': ['DrugPrimary', 'DrugSecondary', 'DrugAlt'],
-        'official_formulary_codes': ['fixture'],
-        'products': [{'drug_code': f'MIM-{i}', 'name': name, 'source_formulary_code': 'fixture'}
-                     for i, name in enumerate(['DrugPrimary', 'DrugSecondary', 'DrugAlt'])],
-    }
     directory = FormularyDirectory(base_catalogue)
 
     class TwoDrugHIS(SoapHIS):
@@ -204,6 +199,23 @@ def test_emergency_v2_report_scores_dual_references_primary_lines_and_decision_m
         'cases': [{'case_id': 'example', 'group': 'copd', 'runtime_input_hash': digest(runtime_case(case))}],
         'linked_acceptance': {'profiles': profile_rows, 'planned_unique_encounters': 3},
     }), encoding='utf-8')
+    return batch, [{**case, 'path': str(case_path)}], directory
+
+
+def test_emergency_v2_report_scores_dual_references_primary_lines_and_decision_measures(tmp_path):
+    import json
+    import openpyxl
+
+    from handoff.medication_name_results import write_medication_name_report
+
+    base_catalogue = {
+        'version': 'fixture', 'native_mapping_sha256': 'fixture',
+        'official_names': ['DrugPrimary', 'DrugSecondary', 'DrugAlt'],
+        'official_formulary_codes': ['fixture'],
+        'products': [{'drug_code': f'MIM-{i}', 'name': name, 'source_formulary_code': 'fixture'}
+                     for i, name in enumerate(['DrugPrimary', 'DrugSecondary', 'DrugAlt'])],
+    }
+    batch, case_rows, directory = run_two_drug_batch(tmp_path, base_catalogue)
 
     # Source reference supplies diagnosis (ICD-10 COPD) and disposition (admit), plus a deliberately different MIMIC drug
     # that must NOT be used when --medication-reference is supplied.
@@ -226,8 +238,8 @@ def test_emergency_v2_report_scores_dual_references_primary_lines_and_decision_m
     med_ref = tmp_path / 'clinician.xlsx'
     workbook.save(med_ref)
 
-    report = write_medication_name_report(batch, [{**case, 'path': str(case_path)}],
-                                          source_ref, tmp_path / 'results', medication_reference_path=med_ref)
+    report = write_medication_name_report(batch, case_rows, source_ref, tmp_path / 'results',
+                                          medication_reference_path=med_ref)
     assert report['medication_reference_sha256'] is not None
     assert report['initial_ed_diagnosis']['group_matches'] == 2
     assert report['final_disposition']['matches'] == 2
@@ -261,6 +273,16 @@ def test_emergency_v2_report_scores_dual_references_primary_lines_and_decision_m
     assert all_signed['end_to_end']['overall']['categories']['additional_only'] == 2
     assert all_signed['end_to_end']['overall']['categories']['omission_and_additional'] == 1
     assert v2['paired_contrasts']['contrasts'] == []  # diagonal runs share no two-factor block
+
+    # Each invented name in this fixture resolves to a different ingredient.
+    for scope in ('primary_problem', 'all_signed'):
+        for split in ('end_to_end', 'given_correct_diagnosis'):
+            assert (v2[f'{scope}_ingredient_agreement'][split]['overall']
+                    == v2[f'{scope}_medication_agreement'][split]['overall'])
+        assert f'{scope}_ingredient_route_agreement' not in v2
+    by_ingredient = report['medication_ingredient_agreement']
+    assert by_ingredient['ingredient']['overall']['categories'] == report['medication_name_discrepancies']['categories']
+    assert by_ingredient['identity']['names_with_declared_ingredient'] == 0
 
 
 def test_name_based_paired_contrasts_match_within_case_and_bootstrap_across_cases():

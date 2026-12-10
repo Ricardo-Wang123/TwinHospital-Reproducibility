@@ -30,7 +30,9 @@ import statistics
 from sandbox.experiments.linked.emergency import table_records
 from sandbox.experiments.linked.scenario_design import BASELINES, WORKFLOWS
 
-VERSION = 'timeline_reconstruction_v1'
+# v1.1 reads an emergency-v2 note once, by its sections and not again as their rendered text, and classifies the
+# emergency-v2 keys below; v1 counted the note twice and the keys' prose as chart reading.
+VERSION = 'timeline_reconstruction_v1.1'
 TIMING_SOURCE = 'reconstructed_from_trace'
 HUMAN_ROLES = ('doctor', 'patient', 'pharmacist')
 AI_ROLES = frozenset({'preconsult_ai', 'rx_ai', 'scribe'})
@@ -42,20 +44,23 @@ DICTATION_ACTIONS = frozenset({'write_brief', 'dictate_addendum'})
 
 # Observation keys, by what a person does with them.
 PROTOCOL_KEYS = frozenset({
-    'action', 'allowed_decisions', 'allowed_problem_ids', 'allowed_response_actions', 'allowed_source_scope',
-    'current_episode', 'current_note_identity', 'data_kind', 'decision_instruction', 'diagnosis_scope',
+    'action', 'allergy_dialogue', 'allowed_decisions', 'allowed_problem_ids', 'allowed_response_actions', 'allowed_source_scope',
+    'current_episode', 'current_note_identity', 'data_kind', 'decision_instruction', 'diagnosis_coding_scope',
+    'diagnosis_scope',
     'documentation_fact_instruction', 'ed_chart_as_of', 'ed_chart_interpretation', 'ed_clock_interpretation',
-    'ed_order_scope', 'ed_prescribing_task', 'encounter_setting', 'evidence_use', 'input_mode', 'instruction',
+    'ed_order_scope', 'ed_prescribing_task', 'encounter_setting', 'evidence_use', 'fixed_allergy_history',
+    'input_mode', 'instruction',
     'interview_scope', 'ips_on_demand', 'is_final_prefix', 'prescribing_scope', 'previous_review_index',
     'question_recipients', 'remaining_history_queries', 'remaining_interactions', 'remaining_note_revisions',
     'repeat_review', 'required_response', 'response_contract_version', 'review_context_policy',
-    'review_followup', 'schema_correction', 'simulation_scope', 'soa_note_template', 'version', 'version_id',
+    'review_followup', 'schema_correction', 'simulation_scope', 'soa_note_template', 'source_quote_required',
+    'stage_of_visit', 'version', 'version_id',
     'work_continuation'})
 # Pick lists and search indexes stand in for a hospital system's search box; using them is a look-up.
 INTERFACE_KEYS = frozenset({
     'available_chart_sections', 'available_medication_names', 'catalogue_lookup', 'chart_search_receipts',
     'diagnosis_catalogue', 'documentation_facts', 'formulary_search', 'medication_name_search_results',
-    'medication_rationale_sources'})
+    'medication_rationale_sources', 'source_inventory'})
 DIALOGUE_KEYS = frozenset({'conversation', 'transcript', 'question'})
 PROSE_KEYS = frozenset({
     'answered_requests', 'clinical_addendum', 'clinical_brief', 'content', 'handoff', 'medication_name_advice',
@@ -66,12 +71,14 @@ PROSE_KEYS = frozenset({
 CHART_KEYS = frozenset({
     'clinical_context', 'consultation', 'current_ed_medication_activity', 'current_encounter_measurements',
     'demographics', 'ed_results', 'elicited_facts', 'hospital_history', 'opening_summary', 'patient_memory',
-    'prescribing_record', 'recorded_problems', 'unanswered_questions'})
+    'prescribing_record', 'recorded_problems', 'triage_record', 'unanswered_questions'})
 
 # Fields inside a record that carry readable content, and fields that never do.
 CONTENT_FIELDS = frozenset({
     'assessment', 'basis', 'comment', 'description', 'display', 'excerpt', 'finding', 'flag_raw', 'label',
-    'name', 'plan', 'question', 'reason', 'record_label', 'summary', 'text', 'title', 'unit', 'unit_raw',
+    'lab_comment_raw', 'risk_flags', 'statement', 'unanswered_questions', 'unresolved',
+    'name', 'plan', 'question', 'reason', 'record_label', 'recorded_reasons', 'summary', 'text', 'title', 'unit',
+    'unit_raw',
     'value', 'value_raw'})
 NUMERIC_FIELDS = frozenset({'value', 'value_raw'})
 METADATA_FIELDS = frozenset({
@@ -84,7 +91,7 @@ METADATA_FIELDS = frozenset({
     'available_at', 'event_offset_hours', 'event_time_known', 'history_offset_origin', 'kind', 'observed_at',
     'queried_after_sequence', 'recorded_offset_hours', 'source_operation', 'source_section', 'stage',
     # Reading guidance that the chart view gives the model, not chart content.
-    'access', 'clinical_interpretation', 'derived_time_rule', 'instruction', 'local_raw_verification', 'meaning',
+    'access', 'age_status', 'attribution', 'clinical_interpretation', 'derived_time_rule', 'origin', 'instruction', 'local_raw_verification', 'meaning',
     'reading_guide', 'record_defaults_apply_to', 'time_basis', 'time.basis'})
 # Containers whose contents qualify a record's time rather than state a finding.
 METADATA_CONTAINERS = frozenset({'time', 'time_basis'})
@@ -154,6 +161,10 @@ def text_units(value, unknown, key=None, content=False):
     elif isinstance(value, dict):
         if key in METADATA_CONTAINERS and not content:
             return
+        if 'sections' in value and isinstance(value.get('text'), str):
+            # An emergency-v2 note holds its sections and their rendering as text (soap_visit.render_note). It is
+            # read, written or edited once, by its sections.
+            value = {field: item for field, item in value.items() if field != 'text'}
         if {'common', 'columns', 'rows'} <= set(value):
             # A chart table: one record per row, each with the fields the rows share.
             for record in table_records(value):
@@ -181,6 +192,20 @@ def text_units(value, unknown, key=None, content=False):
 
 def _words_of(units):
     return sum(count_words(unit) for unit in units)
+
+
+def note_renderings(value):
+    """The lines of every emergency-v2 note's rendered text in a value. Whoever reads or writes the note has seen
+    them, so a later view of the same note as text alone is not new reading."""
+    if isinstance(value, dict):
+        if 'sections' in value and isinstance(value.get('text'), str):
+            yield from _lines(value['text'])
+        for item in value.values():
+            if isinstance(item, (dict, list)):
+                yield from note_renderings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from note_renderings(item)
 
 
 def _field_texts(value, field):
@@ -296,6 +321,7 @@ def workload(run):
                 if normal and normal not in seen:
                     seen.add(normal)
                     quantities[kind] += count_words(unit)
+            seen.update(_normal(line) for line in note_renderings(value))
         if role == 'patient':
             # The patient's time is the dialogue; reading its own memory is not work.
             quantities.clear()
@@ -328,7 +354,7 @@ def workload(run):
             elif role == 'pharmacist' and isinstance(response.get('reason'), str):
                 quantities['writing'] += count_words(response['reason'])
         if isinstance(response, (dict, list)):
-            seen.update(_normal(u) for u in text_units(response, set()))
+            seen.update(_normal(u) for u in (*text_units(response, set()), *note_renderings(response)))
         entry.update(kind='human', quantities=dict(quantities))
         if action in PRESCRIBING_ACTIONS and role != 'patient':
             last_prescribing[role] = len(actions)
