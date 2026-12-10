@@ -35,12 +35,15 @@ import statistics
 from sandbox.experiments.linked.emergency import NOTE_HEADINGS, table_records
 from sandbox.experiments.linked.scenario_design import BASELINES, WORKFLOWS
 
-# v1.2 charges typing only for new words: text copied from the role's own earlier responses, or pulled from the
-# chart into a note's Objective, costs one pull per item instead. Short rows of chart tables are read as result
-# rows, not word by word, and reading a note draft is documentation. v1.1 read an emergency-v2 note once, by its
-# sections, and classified the emergency-v2 keys below; v1 counted the note twice and the keys' prose as chart
-# reading.
-VERSION = 'timeline_reconstruction_v1.2'
+# v1.3 classifies the emergency-v3 inputs: output limits and the design name are protocol, the formulary page
+# feedback is a look-up, and the primary binding the physician confirms is chart reading. The echoed chart search
+# term and the chart view's interpretation notes are metadata; a product strength is content. v1.2 read the
+# first four as chart text and reported them as unclassified. v1.2 charges typing only for new words: text copied
+# from the role's own earlier responses, or pulled from the chart into a note's Objective, costs one pull per item
+# instead. Short rows of chart tables are read as result rows, not word by word, and reading a note draft is
+# documentation. v1.1 read an emergency-v2 note once, by its sections, and classified the emergency-v2 keys below;
+# v1 counted the note twice and the keys' prose as chart reading.
+VERSION = 'timeline_reconstruction_v1.3'
 TIMING_SOURCE = 'reconstructed_from_trace'
 HUMAN_ROLES = ('doctor', 'patient', 'pharmacist')
 AI_ROLES = frozenset({'preconsult_ai', 'rx_ai', 'scribe'})
@@ -58,15 +61,18 @@ PROTOCOL_KEYS = frozenset({
     'documentation_fact_instruction', 'ed_chart_as_of', 'ed_chart_interpretation', 'ed_clock_interpretation',
     'ed_order_scope', 'ed_prescribing_task', 'encounter_setting', 'evidence_use', 'fixed_allergy_history',
     'input_mode', 'instruction',
-    'interview_scope', 'ips_on_demand', 'is_final_prefix', 'prescribing_scope', 'previous_review_index',
+    'interview_scope', 'ips_on_demand', 'is_final_prefix', 'output_limits', 'prescribing_scope',
+    'previous_review_index',
     'question_recipients', 'remaining_history_queries', 'remaining_interactions', 'remaining_note_revisions',
     'repeat_review', 'required_response', 'response_contract_version', 'review_context_policy',
-    'review_followup', 'schema_correction', 'simulation_scope', 'soa_note_template', 'source_quote_required',
+    'review_followup', 'scenario_design', 'schema_correction', 'simulation_scope', 'soa_note_template',
+    'source_quote_required',
     'stage_of_visit', 'version', 'version_id',
     'work_continuation'})
 # Pick lists and search indexes stand in for a hospital system's search box; using them is a look-up.
 INTERFACE_KEYS = frozenset({
-    'available_chart_sections', 'available_medication_names', 'catalogue_lookup', 'chart_search_receipts',
+    'available_chart_sections', 'available_medication_names', 'catalogue_lookup', 'catalogue_page_feedback',
+    'chart_search_receipts',
     'diagnosis_catalogue', 'documentation_facts', 'formulary_search', 'medication_name_search_results',
     'medication_rationale_sources', 'source_inventory'})
 DIALOGUE_KEYS = frozenset({'conversation', 'transcript', 'question'})
@@ -85,13 +91,15 @@ DRAFT_KEYS = frozenset({('finalize_note', 'content'), ('document', 'previous_dra
 CHART_KEYS = frozenset({
     'clinical_context', 'consultation', 'current_ed_medication_activity', 'current_encounter_measurements',
     'demographics', 'ed_results', 'elicited_facts', 'hospital_history', 'opening_summary', 'patient_memory',
-    'prescribing_record', 'recorded_problems', 'triage_record', 'unanswered_questions'})
+    'prescribing_record', 'primary_binding_confirmation', 'recorded_problems', 'triage_record',
+    'unanswered_questions'})
 
 # Fields inside a record that carry readable content, and fields that never do.
 CONTENT_FIELDS = frozenset({
     'assessment', 'basis', 'comment', 'description', 'display', 'excerpt', 'finding', 'flag_raw', 'label',
     'lab_comment_raw', 'risk_flags', 'statement', 'unanswered_questions', 'unresolved',
-    'name', 'plan', 'question', 'reason', 'record_label', 'recorded_reasons', 'summary', 'text', 'title', 'unit',
+    'name', 'plan', 'prod_strength', 'question', 'reason', 'record_label', 'recorded_reasons', 'summary', 'text',
+    'title', 'unit',
     'unit_raw',
     'value', 'value_raw'})
 NUMERIC_FIELDS = frozenset({'value', 'value_raw'})
@@ -103,9 +111,10 @@ METADATA_FIELDS = frozenset({
     'source_kind', 'source_locator', 'source_ref', 'speaker_role', 'status', 'system', 'template', 'time',
     'time_origin', 'topic', 'total', 'total_count', 'unexpanded_count', 'version', 'view', 'view_type',
     'available_at', 'event_offset_hours', 'event_time_known', 'history_offset_origin', 'kind', 'observed_at',
-    'queried_after_sequence', 'recorded_offset_hours', 'source_operation', 'source_section', 'stage',
+    'queried_after_sequence', 'recorded_offset_hours', 'source_operation', 'source_section', 'stage', 'term',
     # Reading guidance that the chart view gives the model, not chart content.
-    'access', 'age_status', 'attribution', 'clinical_interpretation', 'derived_time_rule', 'origin', 'instruction', 'local_raw_verification', 'meaning',
+    'access', 'age_status', 'attribution', 'clinical_interpretation', 'derived_time_rule', 'origin', 'instruction',
+    'interpretation', 'local_raw_verification', 'meaning',
     'reading_guide', 'record_defaults_apply_to', 'time_basis', 'time.basis'})
 # Containers whose contents qualify a record's time rather than state a finding.
 METADATA_CONTAINERS = frozenset({'time', 'time_basis'})
