@@ -23,6 +23,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 
 PLAN_VERSION = 'twinhospital.interrupted-assignment-recovery/1'
@@ -39,6 +40,28 @@ NOT_STARTED = frozenset({
 INTERRUPTED = frozenset({'interrupted_process_exit', 'interrupted_requires_audit',
                          'stopped_provider', 'stopped_budget'})
 SERVICE_STOPS = frozenset({'ProviderUnavailable', 'BudgetExceeded'})
+# An OpenHIS request that fails or goes unanswered quarantines the instance until its effect is
+# reconciled. Every other attempt in flight then fails at its next write, which is never sent: that
+# failure comes from the instance, not from the attempt's own work.
+QUARANTINE_BLOCK = 'Instance observation unresolved; no new native write dispatched'
+# The message of a request that OpenHIS answered with an HTTP error status (native_his.py).
+OPENHIS_REFUSAL = re.compile(r'HTTP \d{3} on /\S+')
+
+
+def blocked_by_quarantine(record):
+    """True when the attempt failed only because another request had quarantined OpenHIS."""
+    return (record.get('status') == 'failed' and record.get('error_type') in {'NativeError', 'ObservationUnknown'}
+            and str(record.get('failure_reason') or '').startswith(QUARANTINE_BLOCK))
+
+
+def technical_failure_code(record):
+    """The technical failure code of an attempt: the recorded one, or a refusal by OpenHIS."""
+    if record.get('technical_failure_code'):
+        return record['technical_failure_code']
+    if (record.get('status') == 'failed' and record.get('error_type') == 'NativeError'
+            and OPENHIS_REFUSAL.fullmatch(str(record.get('failure_reason') or ''))):
+        return 'openhis_request_refused'
+    return None
 
 # Specification fields that may differ between a batch and its recovery batch.
 # Every other field, including code hashes, inputs, models and policies, must match.
@@ -62,7 +85,8 @@ def _report_reading_rejected(batch, attempt):
 
 # Registered changes to code that ran earlier batches of a lineage. ``files`` are the code-hash
 # names that may differ. An attempt for which ``attempt_affected`` is true, in a profile whose
-# preconsultation workflow is listed, could have run differently under the new code.
+# preconsultation workflow is listed (every profile when None), could have run differently under the
+# new code. An amendment that only changes how recorded attempts are classified alters no attempt.
 AMENDMENTS = {
     'report_reading_fact_excerpt_v1': {
         'files': ('batch_recovery.py', 'emergency.py'),
@@ -73,6 +97,17 @@ AMENDMENTS = {
                   "rejected in any attempt of the lineage, whatever that attempt's result."),
         'preconsult_workflows': ('report_before_consultation', 'report_during_consultation'),
         'attempt_affected': _report_reading_rejected,
+    },
+    'openhis_quarantine_recovery_v1': {
+        'files': ('batch_recovery.py',),
+        'change': ('An attempt that failed only because another request had quarantined OpenHIS is an '
+                   'interruption, and an attempt whose OpenHIS request was refused with an HTTP error status is a '
+                   'technical failure; earlier code kept both as final failures. A plan counts the technical '
+                   'failures before a batch as that batch\'s own plan recorded them.'),
+        'rerun': ('No attempt is altered; the usual reruns, which now include those failures, apply to the '
+                  "latest record of every assignment of the lineage."),
+        'preconsult_workflows': None,
+        'attempt_affected': None,
     },
 }
 
@@ -101,18 +136,20 @@ def recovery_reason(record, max_fresh_retries=0, prior_technical_attempts=0):
         return None if record.get('same_encounter_retry_limit_reached') else 'interrupted'
     if status in INTERRUPTED or (status == 'failed' and record.get('error_type') in SERVICE_STOPS):
         return 'interrupted'
+    if blocked_by_quarantine(record):
+        return 'interrupted'
     within_limit = prior_technical_attempts + record.get('attempt_number', 1) <= max_fresh_retries
     if record.get('fresh_retry_queued'):
         # The runner queued the retry by this batch's count; earlier batches can exhaust the limit.
         unfinished = 'queued_retry_not_started' in record or 'queued_retry_interrupted' in record
         return 'retry_not_finished' if unfinished and (not prior_technical_attempts or within_limit) else None
-    if record.get('technical_failure_code') and status != 'completed' and within_limit:
+    if technical_failure_code(record) and status != 'completed' and within_limit:
         return 'retry_not_finished'
     return None
 
 
 def _technical_failure(attempt):
-    return attempt.get('status') == 'failed' and bool(attempt.get('technical_failure_code'))
+    return attempt.get('status') == 'failed' and bool(technical_failure_code(attempt))
 
 
 def _attempts(summary):
@@ -156,6 +193,15 @@ def technical_attempts_before(spec):
     # A plan written before the count was recorded: count along the lineage.
     history = lineage_attempts(lineage(plan['source_batch']))
     return {key: sum(_technical_failure(attempt) for _, attempt in history.get(key, ())) for key in keys}
+
+
+def _recorded_priors(batch):
+    """The earlier technical failures that a recovery batch's plan recorded per assignment, or None for a
+    first batch or a plan written before the count existed."""
+    plan = (_read(Path(batch) / 'specification.json').get('linked_acceptance') or {}).get('assignment_plan') or {}
+    if plan.get('version') != PLAN_VERSION or not all('prior_technical_attempts' in row for row in plan['assignments']):
+        return None
+    return {(row['case_id'], row['profile']): row['prior_technical_attempts'] for row in plan['assignments']}
 
 
 def _saved_result(directory):
@@ -262,11 +308,12 @@ def _amendment_scope(batch, spec, name):
     if not changed <= set(rule['files']):
         raise ValueError('The code differs from the source batch beyond the amendment: '
                          + ', '.join(sorted(changed - set(rule['files']))))
+    workflows, altered = rule['preconsult_workflows'], rule['attempt_affected']
     readers = {profile['label'] for profile in spec['linked_acceptance']['profiles']
-               if ((profile.get('conditions') or {}).get('preconsult') or {}).get('workflow')
-               in rule['preconsult_workflows']}
+               if workflows is None
+               or ((profile.get('conditions') or {}).get('preconsult') or {}).get('workflow') in workflows}
     batches = lineage(batch)
-    history = {key: [(where, attempt, key[1] in readers and rule['attempt_affected'](where, attempt))
+    history = {key: [(where, attempt, altered is not None and key[1] in readers and altered(where, attempt))
                      for where, attempt in entries]
                for key, entries in lineage_attempts(batches).items()}
     affected = {key for key, entries in history.items() if any(hit for _, _, hit in entries)}
@@ -307,6 +354,20 @@ def build_plan(batch, amendment=None):
     else:
         declared, batches, history, affected = _amendment_scope(batch, spec, amendment)
         pairs = planned_pairs(_read(batches[0] / 'specification.json'))
+    recorded = {}
+
+    def failures_before(key, entries, index):
+        """Technical failures of an assignment before its attempt ``entries[index]``. For the batches
+        before that attempt's batch, the count its own plan recorded, which an earlier amendment may
+        have reduced; counted along the lineage when the plan recorded none."""
+        where = entries[index][0]
+        if where not in recorded:
+            recorded[where] = _recorded_priors(where)
+        prior = (recorded[where] or {}).get(key)
+        if prior is None:
+            return sum(_technical_failure(attempt) for _, attempt, _ in entries[:index])
+        return prior + sum(_technical_failure(attempt) for there, attempt, _ in entries[:index] if there == where)
+
     rows, kept, overrun = [], Counter(), 0
     for case_id, label in pairs:
         key = (case_id, label)
@@ -317,11 +378,10 @@ def build_plan(batch, amendment=None):
         if key in affected:
             # The new code reruns it from its first altered attempt; earlier failures still count.
             reason = 'amendment_rerun'
-            first = next(index for index, (_, _, hit) in enumerate(entries) if hit)
-            prior = sum(_technical_failure(attempt) for _, attempt, _ in entries[:first])
+            prior = failures_before(key, entries, next(index for index, (_, _, hit) in enumerate(entries) if hit))
         else:
-            earlier = (before.get(key, 0) if amendment is None else
-                       sum(_technical_failure(attempt) for where, attempt, _ in entries if where != latest))
+            earlier = (before.get(key, 0) if amendment is None else failures_before(
+                key, entries, next(index for index, (where, _, _) in enumerate(entries) if where == latest)))
             reason = recovery_reason(record, retries, earlier)
             prior = earlier + sum(_technical_failure(attempt) for where, attempt, _ in entries if where == latest)
             if reason is None and amendment is not None and record.get('status') == 'completed' and prior > retries:

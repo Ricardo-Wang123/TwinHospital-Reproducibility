@@ -563,3 +563,209 @@ def test_report_merges_a_recovery_batch_into_its_source(tmp_path, monkeypatch):
     assert report['interruption_recovery']['recoveries'][1]['code_amendment']['id'] == 'fixture_amendment'
     merged = json.loads((tmp_path / 'amended' / 'medication_names_workflow' / 'assignments.private.json').read_text())
     assert sorted(row.get('recovered_in_batch') for row in merged) == ['pilot-r1', 'pilot-r2']
+
+
+BLOCKED = {'status': 'failed', 'error_type': 'NativeError', 'attempt_number': 1,
+           'failure_reason': 'Instance observation unresolved; no new native write dispatched'}
+REFUSED = {'status': 'failed', 'error_type': 'NativeError', 'attempt_number': 1,
+           'failure_reason': 'HTTP 400 on /outpatientRegistration/payRegisterFee'}
+
+
+def test_a_quarantine_interrupts_the_attempts_in_flight_and_a_refusal_is_a_technical_failure():
+    assert batch_recovery.recovery_reason(BLOCKED, 1, prior_technical_attempts=5) == 'interrupted'
+    assert batch_recovery.technical_failure_code(BLOCKED) is None
+    assert batch_recovery.technical_failure_code(REFUSED) == 'openhis_request_refused'
+    assert batch_recovery.recovery_reason(REFUSED, 1) == 'retry_not_finished'
+    assert batch_recovery.recovery_reason(REFUSED, 1, prior_technical_attempts=1) is None
+    # A business rejection and any other failure keep their final result.
+    assert batch_recovery.recovery_reason({**REFUSED, 'failure_reason': '/document/save rejected E1: x'}, 1) is None
+    assert batch_recovery.recovery_reason({**BLOCKED, 'error_type': 'WorkflowFailure'}, 1) is None
+
+
+def test_the_quarantine_amendment_reruns_those_failures_along_the_lineage(tmp_path, monkeypatch):
+    from sandbox.experiments.linked import run_batch
+
+    old = {'batch_recovery.py': '1' * 64, 'run_batch.py': '3' * 64}
+    new = {**old, 'batch_recovery.py': '4' * 64}
+    amendment = 'openhis_quarantine_recovery_v1'
+    source = closed_batch(tmp_path, 'source', {
+        ('fixture-a', 'P1'): {**REFUSED, 'config_id': 'c1'}, ('fixture-a', 'P2'): {'status': 'completed', 'config_id': 'c2'},
+        ('fixture-b', 'P1'): {**BLOCKED, 'config_id': 'c1'}, ('fixture-b', 'P2'): {'status': 'not_run_workflow_halt',
+                                                                                  'config_id': 'c2'}}, code=old)
+    # Code without the amendment kept both failures final and reran only the unstarted assignment.
+    kept_final = {'version': batch_recovery.PLAN_VERSION, 'source_batch': str(source), 'assignments': [
+        {'case_id': 'fixture-b', 'profile': 'P2', 'config_id': 'c2', 'source_status': 'not_run_workflow_halt',
+         'recovery_reason': 'not_started', 'prior_technical_attempts': 0}]}
+    later = closed_batch(tmp_path, 'source-r1', {('fixture-b', 'P2'): {'status': 'completed', 'config_id': 'c2'}},
+                         plan=kept_final, code=old)
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: new)
+    plan = batch_recovery.build_plan(later, amendment=amendment)
+    assert {(row['case_id'], row['profile']): (row['recovery_reason'], row['prior_technical_attempts'])
+            for row in plan['assignments']} == {('fixture-a', 'P1'): ('retry_not_finished', 1),
+                                               ('fixture-b', 'P1'): ('interrupted', 0)}
+    assert plan['kept_final_statuses'] == {'completed': 2}
+    assert plan['code_amendment']['files'] == ['batch_recovery.py']
+    later_spec = json.loads((later / 'specification.json').read_text())
+    batch_recovery.require_same_setup(later_spec, {
+        **later_spec, 'batch': 'source-r2', 'code_hashes': new,
+        'linked_acceptance': {**later_spec['linked_acceptance'], 'assignment_plan': plan}})
+
+
+def test_a_later_amendment_keeps_the_retry_count_an_earlier_amendment_recorded(tmp_path, monkeypatch):
+    from sandbox.experiments.linked import run_batch
+
+    original = {'batch_recovery.py': '1' * 64, 'emergency.py': '2' * 64, 'run_batch.py': '3' * 64}
+    excerpt = {**original, 'batch_recovery.py': '4' * 64, 'emergency.py': '5' * 64}
+    quarantine = {**excerpt, 'batch_recovery.py': '6' * 64}
+    path = tmp_path / 'runs' / 'rejected' / 'run.json'
+    write(path, {'events': [{'event': 'role_response_schema_invalid', 'phase': 'report_reading_before_consultation'}]})
+    rejected = {**TECHNICAL, 'config_id': 'c2', 'result_path': str(path)}
+    halted = {'status': 'not_run_workflow_halt', 'config_id': 'c2'}
+    source = closed_batch(tmp_path, 'source', {
+        ('fixture-a', 'P1'): {'status': 'completed', 'config_id': 'c1'},
+        ('fixture-a', 'P2'): {**rejected, 'attempt_number': 2},
+        ('fixture-b', 'P1'): {'status': 'completed', 'config_id': 'c1'}, ('fixture-b', 'P2'): halted},
+        profiles=READING[:2], code=original, prior={('fixture-a', 'P2'): [rejected]})
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: excerpt)
+    first = batch_recovery.build_plan(source, amendment='report_reading_fact_excerpt_v1')
+    assert {(row['case_id'], row['profile']): row['prior_technical_attempts'] for row in first['assignments']} == {
+        ('fixture-a', 'P2'): 0, ('fixture-b', 'P2'): 0}
+    # The rerun completed; the other assignment was cut off by a halt again.
+    rerun = closed_batch(tmp_path, 'source-r1', {('fixture-a', 'P2'): {'status': 'completed', 'config_id': 'c2'},
+                                                 ('fixture-b', 'P2'): halted},
+                         plan=first, profiles=READING[:2], code=excerpt)
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: quarantine)
+    second = batch_recovery.build_plan(rerun, amendment='openhis_quarantine_recovery_v1')
+    # The two rejected report readings do not count again: the completion is within the limit.
+    assert [(row['case_id'], row['profile'], row['recovery_reason']) for row in second['assignments']] == [
+        ('fixture-b', 'P2', 'not_started')]
+    assert second['kept_final_statuses'] == {'completed': 3}
+
+
+class QuarantinedDB:
+    """An OpenHIS observation database that one failed request left quarantined."""
+
+    def __init__(self, deployment_dir, session):
+        self.deployment_dir = deployment_dir
+        self.state = {'session_id': session, 'request_id': 'request_bad', 'quarantined': True}
+        self.window, self.rows, self.ended = [], {'adm_patient': []}, None
+
+    def control(self):
+        return dict(self.state)
+
+    def request_events(self, session, request):
+        return [row for row in self.window if row['request_window_id'] == request]
+
+    def snapshot(self, scope):
+        return json.loads(json.dumps(self.rows))
+
+    def sql(self, text):
+        assert 'quarantined=false' in text and "status='active'" in text
+        self.state.update(request_id=None, quarantined=False)
+        return ''
+
+    def coverage(self):
+        return {'fixture': 'coverage'}
+
+    def events(self, session):
+        return []
+
+    def end(self, session, unresolved=False):
+        self.ended = (session, unresolved)
+        self.state['session_id'] = None
+
+
+def quarantined_batch(tmp_path):
+    """A closed batch whose refused registration quarantined OpenHIS, with the instance it ran on."""
+    from sandbox.experiments.linked.batch_observation import deployment_metadata
+
+    deploy = tmp_path / 'deploy'
+    for name in ('manage.py', 'compose.yaml', 'observation-v1.sql'):
+        write(deploy / name, {'fixture': name})
+    (deploy / 'runtime').mkdir()
+    batch = closed_batch(tmp_path, 'held', {
+        ('fixture-a', 'P1'): {**REFUSED, 'config_id': 'c1'}, ('fixture-a', 'P2'): {**BLOCKED, 'config_id': 'c2'},
+        ('fixture-b', 'P1'): {'status': 'completed', 'config_id': 'c1'},
+        ('fixture-b', 'P2'): {'status': 'completed', 'config_id': 'c2'}})
+    spec = json.loads((batch / 'specification.json').read_text())
+    spec['native_observation'] = deployment_metadata(deploy)
+    write(batch / 'specification.json', spec)
+    summary = json.loads((batch / 'batch_summary.json').read_text())
+    summary['native_observation'] = {'status': 'quarantined_unresolved'}
+    write(batch / 'batch_summary.json', summary)
+    folder = batch / 'native_observation'
+    ended = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    journal = [{'event': 'capture_started', 'at': ended},
+               {'event': 'business_request_intent', 'request_id': 'request_ok', 'operation': '/patient/createPatient',
+                'scope': {}, 'at': ended},
+               {'event': 'business_request_outcome', 'request_id': 'request_ok',
+                'status': 'response_and_readback_observed', 'at': ended},
+               {'event': 'business_request_intent', 'request_id': 'request_bad',
+                'operation': '/outpatientRegistration/payRegisterFee', 'scope': {'patient_id': '1'}, 'at': ended},
+               {'event': 'business_request_outcome', 'request_id': 'request_bad', 'status': 'unresolved_quarantined',
+                'error_type': 'NativeError', 'at': ended}]
+    folder.mkdir()
+    (folder / 'observation_intents.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in journal))
+    write(folder / 'observation_session.json', {'session_id': 'capture_fixture', 'status': 'quarantined_unresolved',
+                                                'coverage': {'fixture': 'coverage'}})
+    write(folder / 'request_bad_before.json', {'adm_patient': []})
+    write(folder / 'request_bad_uncertain_after.json', {'adm_patient': []})
+    return batch, spec, QuarantinedDB(deploy, 'capture_fixture')
+
+
+def test_reconciliation_releases_a_quarantine_that_left_no_native_effect(tmp_path):
+    from handoff.native_reconcile import reconcile_batch
+
+    batch, spec, db = quarantined_batch(tmp_path)
+    with pytest.raises(ValueError, match='Reconcile'):
+        batch_recovery.build_plan(batch)
+    result = reconcile_batch(batch, spec, db)
+    assert result == {'status': 'closed', 'previous_status': 'quarantined_unresolved', 'reconciled_requests': 1,
+                      'operations': ['/outpatientRegistration/payRegisterFee']}
+    assert db.state == {'session_id': None, 'request_id': None, 'quarantined': False}
+    assert db.ended == ('capture_fixture', False)
+    meta = json.loads((batch / 'native_observation' / 'observation_session.json').read_text())
+    assert meta['status'] == 'closed' and meta['end_reason'] == 'reconciled_no_native_effect'
+    assert meta['reconciliation']['requests'][0]['window_rows'] == 0
+    events = [json.loads(line)['event'] for line in
+              (batch / 'native_observation' / 'observation_intents.jsonl').read_text().splitlines()]
+    assert events[-2:] == ['business_request_reconciled', 'capture_ended']
+    summary = json.loads((batch / 'batch_summary.json').read_text())
+    assert summary['native_observation']['status'] == 'closed'
+    assert summary['native_observation']['reconciliation']['requests'] == 1
+    plan = batch_recovery.build_plan(batch)
+    assert {(row['case_id'], row['profile']): row['recovery_reason'] for row in plan['assignments']} == {
+        ('fixture-a', 'P1'): 'retry_not_finished', ('fixture-a', 'P2'): 'interrupted'}
+    with pytest.raises(ValueError, match='no quarantined observation session'):
+        reconcile_batch(batch, spec, db)
+
+
+@pytest.mark.parametrize(('change', 'message'), [
+    (lambda db, batch, spec: db.window.append({'request_window_id': 'request_bad'}), 'committed 1 native rows'),
+    (lambda db, batch, spec: db.rows['adm_patient'].append({'id': 1}), 'changed'),
+    (lambda db, batch, spec: db.state.update(quarantined=False), 'not quarantined by this batch'),
+    (lambda db, batch, spec: db.state.update(request_id='request_other'), 'does not show as unresolved'),
+    (lambda db, batch, spec: spec['native_observation']['source_hashes'].update({'manage.py': '0' * 64}),
+     'deployment differs'),
+])
+def test_reconciliation_leaves_the_quarantine_when_an_effect_is_not_ruled_out(tmp_path, change, message):
+    from handoff.native_reconcile import reconcile_batch
+
+    batch, spec, db = quarantined_batch(tmp_path)
+    change(db, batch, spec)
+    before = (batch / 'batch_summary.json').read_bytes()
+    with pytest.raises(ValueError, match=message):
+        reconcile_batch(batch, spec, db)
+    assert (batch / 'batch_summary.json').read_bytes() == before and db.ended is None
+    assert json.loads((batch / 'native_observation' / 'observation_session.json').read_text())['status'] == (
+        'quarantined_unresolved')
+
+
+def test_reconciliation_waits_for_a_late_commit(tmp_path):
+    from handoff.native_reconcile import SETTLE_SECONDS, reconcile_batch
+
+    batch, spec, db = quarantined_batch(tmp_path)
+    early = datetime.now(timezone.utc) - timedelta(hours=1) + timedelta(seconds=SETTLE_SECONDS // 2)
+    with pytest.raises(ValueError, match='wait'):
+        reconcile_batch(batch, spec, db, now=early)
+    assert db.state['quarantined'] is True

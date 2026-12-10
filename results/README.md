@@ -34,6 +34,7 @@ For `emergency-v2` runs, `handoff.run report` accepts `--reference` (source diag
 - Each planned assignment appears once. Its row comes from the last batch that ran it, and a recovered row records `recovered_in_batch` and its `source_status`.
 - The denominator stays the source batch's planned assignments.
 - Only assignments without a final result are rerun, so the source batch's completions and failures stay in the denominator unchanged. A technical failure gets one fresh retry across the whole chain.
+- An attempt that failed only because another request had quarantined OpenHIS has no final result and is rerun. An OpenHIS reply with an HTTP error status is a technical failure.
 - A batch under a code amendment also reruns the assignments the amendment could have altered, whatever their result. Their rows come from the amended code. All other rows come from code that the amendment leaves unchanged on their path.
 - Workflow halts are summed across batches. Each batch keeps its own dispatch counts under `by_batch`.
 - `interruption_recovery` lists the batch chain and names any code amendment. [Recovery procedure](../simulator/README.md#recover-an-interrupted-comparison)

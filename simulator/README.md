@@ -139,6 +139,8 @@ A comparison can end early in two ways:
 ```sh
 # After a runner exit only:
 .venv/bin/python -m handoff.run --config "$RUN" close
+# Only when the batch left its OpenHIS instance quarantined:
+.venv/bin/python -m handoff.run --config "$RUN" reconcile
 # After any early end:
 .venv/bin/python -m handoff.run --config "$RUN" plan-recovery --batch ed_01_r1 --output "$WORK/ed_01_r1"
 RUN_R1="$WORK/ed_01_r1/run.local.json"
@@ -155,6 +157,15 @@ RUN_R1="$WORK/ed_01_r1/run.local.json"
 - An assignment that was in flight is recorded as `interrupted_process_exit`. It is never continued, because its hospital effects are unknown.
 - It ends the observation session only if no OpenHIS request was in flight. Otherwise the instance stays quarantined until the write is reconciled, and `plan-recovery` refuses.
 
+**`reconcile`**
+- A write that OpenHIS refuses, or that goes unanswered, quarantines the instance during a run too. The runner halts; every attempt still in flight fails at its next write, which is never sent.
+- `reconcile` releases the quarantine and closes the batch's observation session as usual only when every unresolved request left no trace:
+  - its request window holds no committed row (the window stays framed, so a late commit would land there);
+  - the rows in its scope equal the snapshot taken before it;
+  - at least 10 minutes have passed since it ended.
+- Otherwise it changes nothing, and a person reconciles the instance. It refuses a batch that a runner holds and an instance that belongs to another batch or deployment.
+- The observation journal records the evidence (`business_request_reconciled`), and the batch summary's `native_observation` records the reconciliation. [Module](handoff/native_reconcile.py)
+
 **`plan-recovery`**
 - It writes a new run configuration.
 - The configuration reuses the source configuration's inputs, provider profile, key file, OpenHIS instance and budget ledger. The cost cap therefore covers the whole chain, and a recovery after a budget stop does not launch until the ledger is reviewed.
@@ -168,7 +179,8 @@ The recovery batch reruns, as new encounters, only assignments without a final r
 | --- | --- |
 | `not_run_*`: never started | Yes |
 | `interrupted_process_exit`, `interrupted_requires_audit`, `waiting_retry`, `stopped_provider` or `stopped_budget`, or a failure from `ProviderUnavailable` or `BudgetExceeded` | Yes |
-| A technical failure within the retry limit whose fresh retry did not finish, or was never queued because the batch ended first | Yes |
+| A failure only because another request had quarantined OpenHIS (`Instance observation unresolved`) | Yes |
+| A technical failure within the retry limit whose fresh retry did not finish, or was never queued because the batch ended first. An OpenHIS reply with an HTTP error status counts as a technical failure (`openhis_request_refused`). | Yes |
 | `completed`, `failed`, `incomplete_clinical_decision`, `driver_error`, or `waiting_retry` at its retry limit | No |
 
 An assignment with a final result is never rerun, including a failed one. Choosing reruns by outcome would bias the comparison.
@@ -184,12 +196,14 @@ The retry limit covers the whole chain. Each plan row records `prior_technical_a
 - `plan-recovery` refuses the amendment if the current code differs from the source batch in any file the amendment does not list, or does not differ at all.
 - The plan records the amendment and the old and new hashes of its files. The runner and `report` accept that code difference and no other.
 - The plan covers every assignment of the chain's first batch and reads each one's latest record anywhere in the chain. Besides the usual reruns, it reruns every assignment whose attempts in the chain the change could have altered, whatever their result. Every other result stays final.
-- Technical failures before the first altered attempt still count against the retry limit.
+- Technical failures before the first altered attempt still count against the retry limit. The failures before a recovery batch count as that batch's plan recorded them, so a later amendment keeps an earlier amendment's count.
 - `plan-recovery` stops if an assignment outside the amendment completed only after more technical retries than the limit. A person decides how to count those assignments.
+- An amendment may change only how recorded attempts are classified. It then alters no attempt, and its plan applies the new rules to every assignment's latest record in the chain.
 
 | Amendment | Change | Reruns |
 | --- | --- | --- |
 | `report_reading_fact_excerpt_v1` | A report-reading receipt that selects an intake fact and quotes a verbatim excerpt of it is accepted. The excerpt ignores case and spacing, and may not start or end inside a Latin word or a number. Earlier code accepted only the whole fact value. The retry limit counts across the chain. | Every A2 or A3 assignment with a rejected physician report-reading reply in any attempt of the chain |
+| `openhis_quarantine_recovery_v1` | A failure only because another request had quarantined OpenHIS is an interruption. An OpenHIS reply with an HTTP error status is a technical failure. Earlier code kept both as final failures. Earlier technical failures count as each batch's plan recorded them. | None beyond the usual reruns, applied to the latest record of every assignment in the chain |
 
 **Reports and audits**
 - `report` on the recovery configuration merges the chain. Each assignment's row comes from the last batch that ran it.

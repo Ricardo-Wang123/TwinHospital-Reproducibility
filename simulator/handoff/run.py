@@ -1,8 +1,9 @@
 """Check, start, audit and report a frozen TwinHospital experiment.
 
 An existing batch is never resumed or overwritten. Outpatient batches can run an audited recovery plan.
-An interrupted ED comparison is closed, then a new recovery batch reruns only its assignments that
-never produced a final result (sandbox/experiments/linked/batch_recovery.py).
+An interrupted ED comparison is closed, its OpenHIS instance reconciled if the batch left it quarantined
+(native_reconcile.py), then a new recovery batch reruns only its assignments that never produced a final
+result (sandbox/experiments/linked/batch_recovery.py).
 """
 
 import argparse
@@ -406,6 +407,8 @@ def main():
     actions.add_parser('status', help='Show closed-batch counts without printing case data.')
     actions.add_parser('close', help='Write the summary of a batch whose runner exited without one '
                        '(power loss, crash or kill). Dispatches nothing.')
+    actions.add_parser('reconcile', help='Release the OpenHIS instance a closed batch left quarantined, only when '
+                       'no unresolved request left a native effect. Dispatches nothing.')
     recovery_parser = actions.add_parser('plan-recovery', help='Prepare a new ED run configuration whose batch '
                                          'reruns the closed batch’s assignments that have no final result.')
     recovery_parser.add_argument('--batch', required=True, help='Name of the new recovery batch.')
@@ -437,6 +440,9 @@ def main():
         return save_key(cfg.path('key_file'))
     if args.action == 'plan-recovery':
         return plan_recovery(cfg, args.batch, args.output, amendment=args.amendment)
+    if args.action == 'reconcile':
+        from .native_reconcile import reconcile
+        return reconcile(cfg)
     if cfg.scenario_design in ED_DESIGNS and args.action in {'audit', 'report'}:
         from .emergency_results import write_report
         if args.action == 'audit' and args.observe_native:
