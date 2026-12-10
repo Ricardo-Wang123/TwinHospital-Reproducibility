@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Manage the isolated experiment project without touching another deployment."""
-import argparse, importlib.util, subprocess, sys, os, re, secrets
+import argparse, fcntl, importlib.util, json, subprocess, sys, os, re, secrets
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -50,11 +51,11 @@ def ensure_secrets():
 def sql(args=None, text=None):
     check_project_ownership()
     return subprocess.run(COMPOSE+['exec','-T','postgres','psql','-X','-q','-U','postgres','-d','openhis_205_local','-v','ON_ERROR_STOP=1']+(args or []), input=text,text=True,capture_output=True,check=True)
-def provision(fixtures=()):
+def provision_project(account_root, fixtures):
     source=assets()
     sys.path.insert(0,str(source/'tools/runtime'))
     sp=importlib.util.spec_from_file_location('isolated_provision',source/'tools/runtime/provision.py'); mod=importlib.util.module_from_spec(sp); sp.loader.exec_module(mod)
-    mod.ROOT=HERE
+    mod.ROOT=account_root
     mod.sql_command=lambda: COMPOSE+['exec','-T','postgres','psql','-X','-U','postgres','-d','openhis_205_local','-v','ON_ERROR_STOP=1']
     sys.argv=['provision','--daily']; mod.main()
     seed=source/'openhis-seed'
@@ -67,6 +68,56 @@ def provision(fixtures=()):
     sql(text=(HERE/'experiment-fixtures.sql').read_text())
     for fixture in fixtures:
         sql(text=fixture.read_text())
+
+
+@contextmanager
+def provision_account_root():
+    """Serialize the first complete provision; every isolated project still runs its own SQL."""
+    accounts = HERE / 'runtime/accounts'
+    accounts.mkdir(mode=0o700, parents=True, exist_ok=True)
+    credentials = accounts / 'credentials.json'
+    ready = accounts / '.provision-ready-v1'
+    lock = accounts / '.provision.lock'
+    if not ready.exists():
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(fd, 'rb') as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            if not ready.exists():
+                # Upstream first writes directly to credentials.json before touching the DB.
+                # Its subsequent updates after committing each project's account transaction are atomic.
+                pending = None
+                account_root = HERE
+                if not credentials.exists():
+                    stage = accounts / '.bootstrap'
+                    pending = stage / 'runtime/accounts/credentials.json'
+                    pending.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    if pending.exists():
+                        try:
+                            json.loads(pending.read_bytes())
+                        except (ValueError, UnicodeError):
+                            # Only a file in our private staging area can be left half-written by
+                            # the first generator. Keep it private and let upstream check its DB
+                            # contains no existing identities before generating any replacements.
+                            pending.rename(pending.with_name(f'.incomplete-{secrets.token_hex(12)}.json'))
+                    account_root = stage
+                yield account_root
+                if pending is not None:
+                    with pending.open('rb') as result:
+                        if os.fstat(result.fileno()).st_mode & 0o077:
+                            raise RuntimeError('Private credentials.json must have mode 0600')
+                        os.fsync(result.fileno())
+                    os.link(pending, credentials)
+                    pending.unlink()
+                ready.touch(mode=0o600, exist_ok=False)
+                return
+    if not credentials.is_file():
+        raise RuntimeError('Previously provisioned accounts require their original private credentials.json')
+    yield HERE
+
+
+def provision(fixtures=()):
+    with provision_account_root() as account_root:
+        provision_project(account_root, fixtures)
     print('Isolated role identities and daily synthetic schedule ready; existing desktop runtime untouched.')
 def main():
     p=argparse.ArgumentParser()
