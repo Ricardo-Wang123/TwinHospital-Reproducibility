@@ -387,6 +387,25 @@ def _amendment_scope(batch, spec, name):
     return declared, batches, history, affected
 
 
+def continued_amendment(spec):
+    """The code amendment that a recovery of this batch continues under, or None.
+
+    A batch that ran under a declared amendment passes the declaration on to its own recovery, which runs the
+    same amended code. The runner, a registered study and the merged report then still see the code the
+    comparison was planned under. Recovering it with other code is refused.
+    """
+    declared = ((spec.get('linked_acceptance') or {}).get('assignment_plan') or {}).get('code_amendment')
+    if declared is None:
+        return None
+    from .run_batch import code_fingerprint
+
+    current = code_fingerprint()
+    if any(current.get(key) != declared['code_hashes'].get(key) for key in declared['files']):
+        raise ValueError(f'The batch ran under code amendment {declared["id"]}; recover it with the code of '
+                         'that amendment.')
+    return declared
+
+
 def build_plan(batch, amendment=None):
     """Plan a recovery batch from a closed batch: rerun only assignments without a final result.
 
@@ -409,7 +428,7 @@ def build_plan(batch, amendment=None):
     retries = ((spec.get('execution_policy') or {}).get('technical_attempt_recovery') or {}).get(
         'maximum_fresh_retries_per_assignment', 0)
     if amendment is None:
-        declared, affected, pairs = None, set(), planned_pairs(spec)
+        declared, affected, pairs = continued_amendment(spec), set(), planned_pairs(spec)
         before = technical_attempts_before(spec)
         history = defaultdict(list)
         for key, attempt in _attempts(summary):

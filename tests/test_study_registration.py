@@ -478,3 +478,23 @@ def test_registered_amendment_recovery_through_the_normal_cli(server, tmp_path, 
     assert design['study_amendment']['sha256'] == checksum
     assert renewed['study_comparison'] == spec['study_comparison'] and renewed['formal_experiment'] is True
     assert NativePartitionPlan(s.plan).comparison_view(renewed)['code_hashes'] == spec['code_hashes']
+
+    # The model service stops before the rerun. The amendment batch's own recovery continues under the amendment.
+    amended = RunConfig(recovery/'run.local.json')
+    put(amended.batch/'specification.json', renewed)
+    row = design['assignment_plan']['assignments'][0]
+    put(amended.batch/'batch_summary.json', {'batch': amended.name, 'native_observation': {'status': 'closed'}, 'cases': [
+        {'case_id': row['case_id'], 'attempts': {row['profile']: {'config_id': row['config_id'],
+                                                                  'status': 'not_run_provider_unavailable'}}}]})
+    follow_dir = s.work/'cli_amendment_follow'
+    monkeypatch.setattr(sys, 'argv', ['handoff.run', '--config', str(recovery/'run.local.json'), 'plan-recovery',
+                                      '--batch', cfg.name + '_r2', '--output', str(follow_dir)])
+    handoff.main()
+    command = RunConfig(follow_dir/'run.local.json').command(target/'provider.local.json')
+    capsys.readouterr()
+    monkeypatch.setattr(sys, 'argv', ['run_batch', *command[3:], '--dry-run'])
+    run_batch.main()
+    follow = json.loads(capsys.readouterr().out)['specification']
+    assert follow['linked_acceptance']['assignment_plan']['rerun_reasons'] == {'not_started': 1}
+    assert follow['linked_acceptance']['study_amendment']['sha256'] == checksum
+    assert NativePartitionPlan(s.plan).comparison_view(follow)['code_hashes'] == spec['code_hashes']

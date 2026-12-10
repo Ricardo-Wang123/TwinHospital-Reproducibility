@@ -217,6 +217,7 @@ The encounter journal holds an exclusive directory lock through each dispatch an
 - `plan-recovery --amendment NAME` plans a recovery batch that runs under a code change registered in `batch_recovery.AMENDMENTS`.
 - `plan-recovery` refuses the amendment if the current code differs from the source batch in any file the amendment does not list, or does not differ at all.
 - The plan records the amendment and the old and new hashes of its files. The runner and `report` accept that code difference and no other.
+- A recovery of a batch that ran under an amendment continues under it: plain `plan-recovery` carries the declaration forward and refuses other code. Declaring the amendment again is refused, because it would rerun assignments the amendment batch already finished.
 - The plan covers every assignment of the chain's first batch and reads each one's latest record anywhere in the chain. Besides the usual reruns, it reruns every assignment whose attempts in the chain the change could have altered, whatever their result. Every other result stays final.
 - Technical failures before the first altered attempt still count against the retry limit. The failures before a recovery batch count as that batch's plan recorded them, so a later amendment keeps an earlier amendment's count.
 - `plan-recovery` stops if an assignment outside the amendment completed only after more technical retries than the limit. A person decides how to count those assignments.
