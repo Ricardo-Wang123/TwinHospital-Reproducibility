@@ -180,3 +180,80 @@ def test_the_review_workbook_names_no_arm_and_its_key_maps_every_item_back(tmp_p
              for row in sheet.iter_rows(values_only=True) for cell in row if cell is not None]
     hidden = {run['config_id'], run['run_id'], *selection['conditions'][run['config_id']].values()}
     assert not any(secret in cell for cell in cells for secret in hidden)
+
+
+def _replicate_world(tmp_path):
+    """Fictional factorial runs of four cases in two groups: the diagnosis code follows A, the signed ingredients
+    and their recall follow C, and the S/O support rate follows B."""
+    tasks = ('preconsult', 'documentation', 'prescription')
+    conditions = {'|'.join(combo): dict(zip(tasks, combo))
+                  for combo in product(*(scenario_design.WORKFLOWS[task] for task in tasks))}
+    index = {task: {workflow: i for i, workflow in enumerate(scenario_design.WORKFLOWS[task])} for task in tasks}
+
+    def row(case_id, group, config_id, code=None):
+        a, b, c = (index[task][conditions[config_id][task]] for task in tasks)
+        return {'case_id': case_id, 'group': group, 'config_id': config_id, 'status': 'completed',
+                'initial_ed_diagnosis': {'status': 'scored', 'group_match': True,
+                                         'initial_primary': {'code': code or f'X{a}.1', 'system': 'ICD-10-CM'}},
+                'primary_problem_ingredient_comparison': {'exact_match': False, 'matched': [f'drug {c}'],
+                                                          'additional': [], 'recall': (1.0, 0.5, 0.0)[c]},
+                'final_disposition': {'observed': 'admit'}}
+
+    def note(config_id):
+        supported = (4, 2, 3)[index['documentation'][conditions[config_id]['documentation']]]
+        return {'signed': True, 'statements': [
+            {'claim': f's{i}', 'soap': 'S', 'heading': 'History', 'label': 'supported' if i < supported else 'unsupported',
+             'detail_code': 'x', 'verbatim': False} for i in range(4)]}
+
+    def report(name, rows):
+        selection = {'final': [{'case_id': r['case_id'], 'config_id': r['config_id'], 'status': 'completed',
+                                'run_id': f"{name}:{r['case_id']}:{r['config_id']}"} for r in rows],
+                     'conditions': conditions}
+        scores = {'policy': nv.POLICY, 'notes': {e['run_id']: note(e['config_id']) for e in selection['final']}}
+        paths = []
+        for part, payload in (('rows', rows), ('selection', selection), ('notes', scores)):
+            paths.append(tmp_path / f'{name}.{part}.json')
+            paths[-1].write_text(json.dumps(payload))
+        return paths
+
+    cases = (('case-1', 'copd'), ('case-2', 'copd'), ('case-3', 'uti'), ('case-4', 'uti'))
+    baseline = '|'.join(scenario_design.WORKFLOWS[task][0] for task in tasks)
+    factorial = report('factorial', [row(c, g, config) for c, g in cases for config in conditions])
+    first = report('repeat1', [row(c, g, baseline, code='Y0.1' if c == 'case-4' else None) for c, g in cases])
+    second = report('repeat2', [row(c, g, baseline) for c, g in cases])
+    return factorial, (first, second), baseline
+
+
+def test_replicates_set_rerun_variation_beside_each_factor_and_the_natural_replicates(tmp_path):
+    factorial, repeats, baseline = _replicate_world(tmp_path)
+    output = tmp_path / 'replicates.private.json'
+    pra.main(['replicates', '--rows', str(factorial[0]), '--selection', str(factorial[1]), '--notes',
+              str(factorial[2]), *[x for paths in repeats for x in ('--repeat', *map(str, paths))],
+              '--output', str(output)])
+    outcomes = json.loads(output.read_bytes())['outcomes']
+    code = outcomes['diagnosis_code']
+    # Only case-4's first repeat disagrees: two of its three pairs differ.
+    assert code['replicate']['estimate'] == pytest.approx((2 / 3) / 4)
+    assert (code['replicate']['cases'], code['replicate']['pairs']) == (4, 12)
+    assert code['replicate']['status'] == 'estimated' and len(code['replicate']['ci_95']) == 2
+    assert (code['A']['estimate'], code['B']['estimate'], code['C']['estimate']) == (1.0, 0.0, 0.0)
+    # The diagnosis precedes B and C, so every pair of runs that shares A is a natural replicate.
+    assert code['natural_replicate']['estimate'] == 0.0 and code['natural_replicate']['pairs'] == 4 * 3 * 36
+    assert outcomes['primary_ingredients']['C']['estimate'] == 1.0
+    assert 'natural_replicate' not in outcomes['primary_ingredients']
+    assert outcomes['primary_ingredient_recall']['C']['estimate'] == pytest.approx(2 / 3)
+    support = outcomes['so_support']
+    assert support['B']['estimate'] == pytest.approx(1 / 3) and support['A']['estimate'] == 0.0
+    # S and O precede prescribing: runs that share A and B differ only in C and give the same note.
+    assert support['natural_replicate']['estimate'] == 0.0 and support['natural_replicate']['pairs'] == 4 * 9 * 3
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+
+
+def test_replicates_refuse_a_repeat_batch_with_another_workflow(tmp_path):
+    factorial, repeats, baseline = _replicate_world(tmp_path)
+    rows = json.loads(repeats[0][0].read_bytes())
+    other = next(config for config in json.loads(factorial[1].read_bytes())['conditions'] if config != baseline)
+    rows[0]['config_id'] = other
+    repeats[0][0].write_text(json.dumps(rows))
+    with pytest.raises(ValueError, match='other than A1-B1-C1'):
+        pra.replicates(*factorial, repeats, tmp_path / 'out.json')

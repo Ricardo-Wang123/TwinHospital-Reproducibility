@@ -12,6 +12,10 @@ Every step writes one private file (mode 0600) and prints counts only, never pat
    release's gives v3.1. It keeps labels, never statement text.
 3. ``analyze`` computes the plan's results from the registered report's assignment rows
    (``assignments.private.json``), the selection and the note scores.
+4. ``review`` writes the blinded clinician review workbook and its private key.
+5. ``replicates`` compares runs of the same case two at a time: the repeat batches' A1-B1-C1 runs beside the case's
+   final A1-B1-C1 run, and the factorial runs that differ in one factor or share every factor acting before an
+   outcome (study/EMERGENCY_V3.md#replicate-runs).
 
 Code letters: A consultation (``preconsult``), B prescribing (``prescription``), C documentation
 (``documentation``). Output keys use the plan's visit-order letters: A consultation, B documentation, C prescribing.
@@ -595,6 +599,125 @@ def _choices(sheet, options, count):
         choice.add(f'E2:E{count + 1}')
 
 
+# 5. replicates -------------------------------------------------------------------------------------------------
+
+# How a pair of runs compares each outcome: whether it differs, or by how much.
+REPLICATE_OUTCOMES = {'diagnosis_code': 'differs', 'diagnosis_group_match': 'differs',
+                      'primary_ingredients': 'differs', 'disposition': 'differs',
+                      'primary_ingredient_recall': 'absolute_difference', 'so_support': 'absolute_difference'}
+# The factors that act before an outcome is recorded. The diagnosis follows A and precedes B and C; the S and O
+# sections follow A and B and precede C. Two factorial runs that share these levels are natural replicates.
+RECORDED_AFTER = {'diagnosis_code': 'A', 'diagnosis_group_match': 'A', 'so_support': 'AB'}
+BASELINE_LEVELS = {'A': 'A1', 'B': 'B1', 'C': 'C1'}
+
+
+def run_outcomes(row, note):
+    """One run's outcomes for the pair comparison, from its report row and note score; None where it has none."""
+    from handoff import ed_metrics
+    measures = ed_metrics._name_contrast_measures(row)
+    diagnosis = row.get('initial_ed_diagnosis') or {}
+    code = ((diagnosis.get('initial_primary') or {}).get('code')
+            if diagnosis.get('status') in ('scored', 'different_icd_system') else None)
+    comparison = row.get('primary_problem_ingredient_comparison') or {}
+    return {'diagnosis_code': ''.join(ch for ch in code.upper() if ch.isalnum()) if isinstance(code, str) else None,
+            'diagnosis_group_match': measures['initial_diagnosis_group_match'],
+            'primary_ingredients': (None if comparison.get('exact_match') is None
+                                    else sorted({*comparison.get('matched', ()), *comparison.get('additional', ())})),
+            'disposition': (row.get('final_disposition') or {}).get('observed'),
+            'primary_ingredient_recall': measures['primary_ingredient_recall'],
+            'so_support': note_measures(note)['so_support']}
+
+
+def _report_runs(rows, selection, note_scores):
+    """(case_id, group, plan levels, outcomes) of every row of one report."""
+    level = _levels()
+    final = {(e['case_id'], e['config_id']): e for e in selection['final']}
+    for row in rows:
+        entry = final.get((row['case_id'], row['config_id'])) or {}
+        note = note_scores.get(entry.get('run_id')) if row.get('status') == 'completed' else None
+        levels = {level[workflow][0]: level[workflow] for workflow in selection['conditions'][row['config_id']].values()}
+        yield row['case_id'], row['group'], levels, run_outcomes(row, note)
+
+
+def _difference(outcome, first, second):
+    if first is None or second is None:
+        return None
+    return float(first != second) if REPLICATE_OUTCOMES[outcome] == 'differs' else abs(first - second)
+
+
+def _pair_summary(differences, groups, plan):
+    from statistics import fmean
+    from results.summarize_paid_runs import matched_effort_interval
+    means = {case_id: fmean(values) for case_id, values in differences.items() if values}
+    interval = matched_effort_interval(means, groups, plan)
+    return {'estimate': fmean(means.values()) if means else None, 'ci_95': interval['ci'],
+            'status': interval['status'], 'cases': len(means), 'pairs': sum(map(len, differences.values()))}
+
+
+def replicate_variability(factorial, repeats):
+    """Each outcome's mean pair difference by kind of pair: replicate (a case's A1-B1-C1 runs), natural replicate
+    (factorial runs sharing every factor that acts before the outcome) and each factor alone. A case's pairs are
+    averaged, then the cases with equal weight, with the registered estimator's bootstrap interval."""
+    from itertools import combinations
+    from results.summarize_paid_runs import heldout_effort_plan
+    runs, groups = defaultdict(list), {}
+    for case_id, group, levels, outcomes in factorial:
+        runs[case_id].append((levels, outcomes))
+        groups[case_id] = group
+    repeated = defaultdict(list)
+    for batch in repeats:
+        for case_id, group, levels, outcomes in batch:
+            if levels != BASELINE_LEVELS:
+                raise ValueError('A repeat batch holds a workflow other than A1-B1-C1.')
+            repeated[case_id].append(outcomes)
+            groups.setdefault(case_id, group)
+    plan = heldout_effort_plan()
+    result = {}
+    for outcome, compared_by in REPLICATE_OUTCOMES.items():
+        pairs = defaultdict(lambda: defaultdict(list))
+        for case_id, case_runs in runs.items():
+            for (first_levels, first), (second_levels, second) in combinations(case_runs, 2):
+                difference = _difference(outcome, first[outcome], second[outcome])
+                if difference is None:
+                    continue
+                changed = [factor for factor in 'ABC' if first_levels[factor] != second_levels[factor]]
+                if len(changed) == 1:
+                    pairs[changed[0]][case_id].append(difference)
+                if outcome in RECORDED_AFTER and all(f not in changed for f in RECORDED_AFTER[outcome]):
+                    pairs['natural_replicate'][case_id].append(difference)
+        for case_id, extra in repeated.items():
+            anchor = [outcomes for levels, outcomes in runs.get(case_id, ()) if levels == BASELINE_LEVELS]
+            for first, second in combinations(anchor + extra, 2):
+                difference = _difference(outcome, first[outcome], second[outcome])
+                if difference is not None:
+                    pairs['replicate'][case_id].append(difference)
+        kinds = ('replicate', 'natural_replicate', 'A', 'B', 'C') if outcome in RECORDED_AFTER else (
+            'replicate', 'A', 'B', 'C')
+        result[outcome] = {'compared_by': compared_by,
+                           **{kind: _pair_summary(pairs[kind], groups, plan) for kind in kinds}}
+    return result
+
+
+def replicates(rows_path, selection_path, notes_path, repeat_inputs, output):
+    note_scores = read_json(notes_path)
+    factorial = list(_report_runs(read_json(rows_path), read_json(selection_path), note_scores['notes']))
+    repeats, statuses = [], []
+    for rows_file, selection_file, notes_file in repeat_inputs:
+        scores = read_json(notes_file)
+        if scores['policy'] != note_scores['policy']:
+            raise ValueError('The repeat batches and the complete set need note scores of one verifier version.')
+        rows = read_json(rows_file)
+        repeats.append(list(_report_runs(rows, read_json(selection_file), scores['notes'])))
+        statuses.append(dict(Counter(row['status'] for row in rows)))
+    outcomes = replicate_variability(factorial, repeats)
+    write_private(output, {'plan': 'study/EMERGENCY_V3.md#replicate-runs', 'note_policy': note_scores['policy'],
+                           'repeat_batch_statuses': statuses, 'outcomes': outcomes})
+    counts = {'note_policy': note_scores['policy'], 'repeat_batch_statuses': statuses,
+              'cases_with_replicate_pairs': {name: value['replicate']['cases'] for name, value in outcomes.items()}}
+    print(json.dumps(counts, sort_keys=True))
+    return counts
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     steps = parser.add_subparsers(dest='step', required=True)
@@ -621,6 +744,13 @@ def main(argv=None):
     p.add_argument('--notes', type=Path, required=True)
     p.add_argument('--notes-v31', type=Path, required=True)
     p.add_argument('--output-dir', type=Path, required=True)
+    p = steps.add_parser('replicates', help='run-to-run variation from the repeat batches, beside the factorial pairs')
+    p.add_argument('--rows', type=Path, required=True, help="the complete set's assignments.private.json")
+    p.add_argument('--selection', type=Path, required=True)
+    p.add_argument('--notes', type=Path, required=True)
+    p.add_argument('--repeat', nargs=3, action='append', type=Path, required=True,
+                   metavar=('ROWS', 'SELECTION', 'NOTES'), help="one repeat batch's report rows, selection and note scores")
+    p.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
     if args.step == 'select':
         return select(args.tips, args.output, args.partition_plan)
@@ -628,6 +758,8 @@ def main(argv=None):
         return notes(args.selections, args.output, args.workers)
     if args.step == 'review':
         return review(args.selection, args.notes, args.notes_v31, args.rows, args.output_dir)
+    if args.step == 'replicates':
+        return replicates(args.rows, args.selection, args.notes, args.repeat, args.output)
     return analyze(args.rows, args.selection, args.notes, args.output, summary_path=args.summary,
                    notes_v31_path=args.notes_v31, corrected_reference_path=args.corrected_reference)
 

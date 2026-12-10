@@ -127,6 +127,23 @@ One outcome per factor, so six primary contrasts.
 
 **Exploratory, C:** by C arm, the share of runs that sign a basal or prandial insulin analogue for a hyperglycemia primary problem.
 
+### Replicate runs
+
+An exploratory addition, made after the third interim look ([change 6](#changes-after-the-interim-looks)). The replicates never enter the primary, secondary or sensitivity analyses, where each case keeps one result per workflow.
+
+- **Purpose:** measure how much two runs of the same case and workflow differ, so that each factor's effect is read beside run-to-run variation. The model samples at temperature 0.2 with no fixed seed.
+- **Runs:** each case's A1–B1–C1 workflow runs twice more, in two batches of new isolated encounters (`handoff.inputs configure --mode repeat`, plan `twinhospital.same-assignment-rerun/1`). Each plan row names the trace of the case's final A1–B1–C1 run in the complete set. A case without that trace is left out and reported.
+- **Setup:** the study's frozen inputs, model services, generation settings, data policies and OpenHIS deployment, each case on its partition's model replica. The batches run from the amendment release `eec6dbb`, whose encounter code is the registered release's, after the lock reruns and both reports.
+- **Losses:** a technical failure gets the usual fresh retry. No run is repeated or dropped for its outcome. Losses are reported.
+- **Outcomes:** a pair of runs is compared on whether the primary diagnosis code, agreement with the reference diagnosis group, the set of ingredients signed for the primary problem and the disposition differ, and on the absolute difference in primary-problem ingredient recall and in the S/O support rate (verifier v3.2).
+- **Pairs:**
+  - replicate pairs: any two of a case's three A1–B1–C1 runs, its final run and the two replicates;
+  - single-factor pairs: two factorial runs of a case that differ in one factor only, by factor;
+  - natural replicates: two factorial runs of a case that share every factor acting before the outcome is recorded. The diagnosis is recorded after A and before B and C; the S and O sections after A and B and before C.
+- **Estimate:** average a case's pair differences, then average over cases with equal weight. The interval is the estimator's bootstrap ([Estimand and estimator](#estimand-and-estimator)).
+- **Reading:** descriptive. A factor whose pairs differ about as much as replicate pairs changes that outcome no more than a rerun does.
+- **Code:** `handoff/post_run_analysis.py replicates`.
+
 ### What the results do not establish
 
 - **Clinical correctness and safety:** these need blinded clinician review. That review covers a sample of flagged and unflagged note statements, the ingredient grouping boundaries, and the Assessment reasoning, which the verifier leaves unresolved.
@@ -167,6 +184,7 @@ The session that wrote verifier v3.2 saw the results of the first two looks. The
    - Report by C arm the share of runs that sign a basal or prandial insulin analogue for a hyperglycemia primary problem.
    - Report as a limitation that the order prompt asks for medications for this ED visit without separating ED treatment from an inpatient regimen. The prompt does not change in this study.
 5. **Factor letters.** A labeling change: the plan letters the factors in visit order ([Factor letters](#factor-letters)). The analyses are the same.
+6. **Replicate runs** ([Replicate runs](#replicate-runs)). The third look found that a case's runs differ about as often when only a factor acting after an outcome changes as when the factor before it changes. Two more runs of each case's A1–B1–C1 workflow measure that variation directly, prescribing included, which has no natural replicates. Adopted as an exploratory analysis; the registered analyses do not change.
 
 ### Decisions
 
@@ -179,3 +197,4 @@ The session that wrote verifier v3.2 saw the results of the first two looks. The
 | Denominator of B | Every S and O statement, as registered, with the two sensitivity analyses of change 3 | Author, 2026-12-10 about 15:33 UTC; relayed by the operating session |
 | Factor letters | Visit order in study-facing text: A consultation, B documentation, C prescribing. Code and records keep their letters. | Author, 2026-12-10 about 15:33 UTC; relayed by the operating session |
 | Additions after the interim looks | Changes 2 and 4 adopted | Author, 2026-12-10 about 15:49 UTC |
+| Replicate runs | Each case's A1–B1–C1 workflow twice more, exploratory (change 6) | Author, 2026-12-10 about 17:07 UTC, after the third interim look and before any replicate ran |

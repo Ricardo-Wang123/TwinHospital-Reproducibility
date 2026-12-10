@@ -272,6 +272,7 @@ PYTHONPATH="$RELEASE/simulator" .venv/bin/python $A notes selection.private.json
 - `select` follows attempt records as the report does, so it never reads a saved trace that no record links. The note verifier's own command scores every `run.json` in a folder, so give it explicit files for study data.
 - `analyze` checks that its A and C estimates and 95% intervals equal the registered report's, and takes the Bonferroni-adjusted intervals from the same draws.
 - `review` takes the same inputs as `analyze` with `--output-dir` and writes the blinded clinician workbook and its private key. The workbook shows sampled statements with the evidence visible when they were written, and the reference label of each case that most workflows miss. It names no arm or workflow.
+- `replicates` takes the complete set's report rows, selection and v3.2 note scores, and the same three files of each repeat batch (`--repeat ROWS SELECTION NOTES`, once per batch). It compares runs of one case two at a time: replicate pairs of A1–B1–C1, single-factor pairs and natural replicates ([replicate runs](../study/EMERGENCY_V3.md#replicate-runs)).
 - Every step writes a private file and prints counts only.
 
 ### Run a comparison as recovery chains
