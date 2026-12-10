@@ -1,6 +1,6 @@
 # Structured note verification
 
-**Status:** lightweight NME-aligned verifier built and tested on fictional fixtures (2026-12-09): itemized [note format](#note-format) (`soap_visit.render_note`, `ollama.soa_content_format`), pure-rule [key-fact checklist drafter](#gold-key-facts) (`data/preparation/draft_key_facts.py`) and offline scorer with a fictional error-injection harness ([v3.2 scoring policy](#offline-scoring-policy-v32)) (`note_verifier.py`, `tests/test_note_verifier.py`). Pilot scoring on the 15-encounter local trial and clinician audit follow. Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
+**Status:** lightweight NME-aligned verifier built and tested on fictional fixtures (2026-12-09): itemized [note format](#note-format) (`soap_visit.render_note`, `vllm.soa_content_format`), pure-rule [key-fact checklist drafter](#gold-key-facts) (`data/preparation/draft_key_facts.py`) and offline scorer with a fictional error-injection harness ([v3.2 scoring policy](#offline-scoring-policy-v32)) (`note_verifier.py`, `tests/test_note_verifier.py`). Pilot scoring on the 15-encounter local trial and clinician audit follow. Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
 
 Companion proposal: [SOAP-ordered ED workflow](SOAP_WORKFLOW.md).
 
@@ -55,7 +55,7 @@ The last two are known gaps, and the code does not change for now (decided 2026-
 
 ## Note format
 
-The note keeps the four SOAP headings (`emergency.NOTE_HEADINGS`) and aligns its Subjective and Objective subheadings with the MIMIC-Note-Extract arrival tables. Structure is enforced at decoding time by JSON Schema (`ollama.soa_content_format`, used by both Ollama and vLLM) and validated in `soap_visit.normalized_note_content`, rather than left to prose prompts.
+The note keeps the four SOAP headings (`emergency.NOTE_HEADINGS`) and aligns its Subjective and Objective subheadings with the MIMIC-Note-Extract arrival tables. Structure is enforced at decoding time by JSON Schema (`vllm.soa_content_format`) and validated in `soap_visit.normalized_note_content`, rather than left to prose prompts.
 
 | Section | Headings | JSON type | Rendered by application |
 | --- | --- | --- | --- |
@@ -238,7 +238,7 @@ As in v2, a draft is scored against the writer's visible sources, and a signed n
 ## Relation to existing code
 
 - **Built (2026-12-09):**
-  - itemized S/O note schema enforced by JSON Schema (`soap_visit.render_note`, `ollama.soa_content_format`);
+  - itemized S/O note schema enforced by JSON Schema (`soap_visit.render_note`, `vllm.soa_content_format`);
   - pure-rule key-fact drafter and clinician review sheet (`data/preparation/draft_key_facts.py`, `tests/test_key_facts.py`);
   - offline verifier v3 scorer (`simulator/sandbox/experiments/linked/note_verifier.py`, `tests/test_note_verifier.py`): checklist-to-note omission and contradiction rules + pluggable independent judge with deduplication cache, item-level note-to-source verification with full-record boundary leak separation, commit drift check, lightweight provenance and synthetic 5-error injection validation harness.
 - **Pending live data:** pilot on the 15-encounter local trial traces, clinician review of `ed100_key_fact_review.private.xlsx`, and stratified human audit (30–50 notes).
