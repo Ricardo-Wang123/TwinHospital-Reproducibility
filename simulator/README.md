@@ -352,7 +352,7 @@ With either reference, the report also scores the signed catalogue names by acti
 `catalogue-ingredients-v2`. Name-only orders carry no signed route. Use a fresh `--output` directory
 to rescore an older report. [Ingredient agreement and denominators](../results/README.md#emergency-department-study)
 
-Adding `--quick` to `handoff.inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. Set `--workers` at configuration time to select parallelism. With more than five workers, a remote endpoint must space request starts at least one second apart. A loopback endpoint, such as a locally served vLLM endpoint, is not paced. [Workflow definitions](../study/README.md)
+Adding `--quick` to `handoff.inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. `--assignment-plan PLAN` runs only the plan's assignments, for example repeated runs of chosen cases and workflows. Its rows name the case, workflow, configuration and source trace (`twinhospital.same-assignment-rerun/1`, `assignment_repeat.py`). A registered study partition refuses a plan. Set `--workers` at configuration time to select parallelism. With more than five workers, a remote endpoint must space request starts at least one second apart. A loopback endpoint, such as a locally served vLLM endpoint, is not paced. [Workflow definitions](../study/README.md)
 
 ### Development tests
 

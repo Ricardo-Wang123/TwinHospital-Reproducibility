@@ -218,6 +218,18 @@ def configure(args):
         provider['data_policy'] = read(args.data_policy)
     for kind in {row['data_kind'] for row in manifest['cases']}:
         check_data_policy(kind, provider.get('data_policy', {}), provider['endpoint'], formal=True)
+    assignment_plan = getattr(args, 'assignment_plan', None)
+    if assignment_plan is not None:
+        # A plan replaces the crossing with its own assignments, as a recovery plan does.
+        if args.quick:
+            raise ValueError('An assignment plan names its own assignments; leave out --quick.')
+        from sandbox.experiments.linked.assignment_repeat import from_file
+        from sandbox.experiments.linked.linked_acceptance import freeze_design, linked_profiles
+
+        profiles, _ = linked_profiles(provider['tool_models'], factorial=True, scenario_design=scenario_design)
+        design = freeze_design(manifest['cases'], provider['tool_models'], patients_per_group=args.patients_per_disease,
+                               workers=args.workers or 1, scenario_design=scenario_design)
+        from_file(design, assignment_plan, manifest['cases'], profiles)
     target = args.output.resolve()
     fields = {
         'mode': args.mode, 'batch': args.batch, 'scenario_design': scenario_design,
@@ -270,12 +282,15 @@ def configure(args):
         from sandbox.experiments.linked.study_registration import pin
         registration = pin(plan, os.environ.get('TH_COMPARISON_PART'))
         if registration:
-            if args.mode != 'comparison' or args.quick or not registration['part']:
+            if args.mode != 'comparison' or args.quick or assignment_plan is not None or not registration['part']:
                 raise ValueError('A registered study partition requires the full comparison.')
             fields['study_comparison'] = registration
     target.mkdir(parents=True, mode=0o700)
     write(target / 'manifest.local.json', manifest)
     write(target / 'provider.local.json', provider)
+    if assignment_plan is not None:
+        fields['assignment_plan'] = 'assignment_plan.json'
+        shutil.copyfile(assignment_plan, target / fields['assignment_plan'])
     write(target / 'workflow.local.json', window)
     config = target / 'run.local.json'
     write(config, fields)
@@ -306,6 +321,9 @@ def main():
     setup.add_argument('--mode', choices=('comparison',), default='comparison')
     setup.add_argument('--scenario-design', choices=DESIGNS, default=DESIGNS[0])
     setup.add_argument('--quick', action='store_true', help='Run three predefined whole-visit configurations.')
+    setup.add_argument('--assignment-plan', type=Path,
+                       help='Run only the assignments of a twinhospital.same-assignment-rerun/1 plan, '
+                            'such as repeated runs of chosen cases and workflows.')
     setup.add_argument('--medication-names-only', action='store_true', default=True,
                        help='Sign exact catalogue names for the ED medication-list pilot.')
     setup.add_argument('--prescribing-diagnosis', choices=('own_assessment', 'assigned'),

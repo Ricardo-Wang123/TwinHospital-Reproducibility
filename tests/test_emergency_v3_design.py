@@ -116,12 +116,11 @@ def test_v3_cache_and_physician_binding_require_matching_trace_events(tmp_path):
     assert not design.execution_checks(altered, profile, MODELS)['v3_primary_bindings_confirmed']
 
 
-def test_v3_pack_configure_and_runner_preflight(tmp_path, monkeypatch):
-    import json
+def packed_v3_bundle(tmp_path, monkeypatch):
     import sys
-    from handoff import inputs, prepare_synthetic_ed, run as handoff_run
+    from handoff import inputs, prepare_synthetic_ed
 
-    source, bundle, assets, dest = (tmp_path/name for name in ('source', 'bundle', 'assets', 'dest'))
+    source, bundle, assets = (tmp_path/name for name in ('source', 'bundle', 'assets'))
     prepare_synthetic_ed.write(source)
     for name in inputs.RELEASE_REQUIRED:
         file = assets / name
@@ -132,11 +131,27 @@ def test_v3_pack_configure_and_runner_preflight(tmp_path, monkeypatch):
                               '--diagnosis-catalog', source/'diagnosis_mapping.json', '--fixture', source/'products.sql',
                               '--fixture', source/'conditions.sql'])))
     inputs.main()
+    return bundle, assets
+
+
+def configure_v3(monkeypatch, bundle, assets, dest, *extra):
+    import sys
+    from handoff import inputs
+
     monkeypatch.setattr(sys, 'argv', list(map(str, ['inputs', 'configure', '--bundle', bundle, '--assets', assets,
                              '--output', dest, '--batch', 'fictional-ed-v3', '--mode', 'comparison',
                              '--scenario-design', design.EMERGENCY_V3, '--medication-names-only',
-                             '--verify-document-facts', '--prescribing-diagnosis', 'own_assessment'])))
+                             '--verify-document-facts', '--prescribing-diagnosis', 'own_assessment', *extra])))
     inputs.main()
+
+
+def test_v3_pack_configure_and_runner_preflight(tmp_path, monkeypatch):
+    import json
+    from handoff import run as handoff_run
+
+    dest = tmp_path/'dest'
+    bundle, assets = packed_v3_bundle(tmp_path, monkeypatch)
+    configure_v3(monkeypatch, bundle, assets, dest)
     cfg = handoff_run.RunConfig(dest/'run.local.json')
     assert cfg.scenario_design == design.EMERGENCY_V3 and cfg.fields['prescribing_diagnosis'] == 'own_assessment'
     cmd = cfg.command(dest/'provider.local.json')
@@ -161,3 +176,39 @@ def test_v3_pack_configure_and_runner_preflight(tmp_path, monkeypatch):
     assert follow['scenario_design'] == design.EMERGENCY_V3
     assert follow['linked_acceptance']['planned_unique_encounters'] == 1
     assert follow['linked_acceptance']['assignment_plan']['kept_final_statuses'] == {'completed': 26}
+
+
+def test_v3_comparison_runs_only_the_assignments_of_a_replicate_plan(tmp_path, monkeypatch):
+    import json
+    from handoff import run as handoff_run
+    from sandbox.experiments.linked import assignment_repeat
+    from sandbox.experiments.linked.contracts import linked_config_id
+
+    bundle, assets = packed_v3_bundle(tmp_path, monkeypatch)
+    cases = json.loads((bundle/'manifest.json').read_text())['cases']
+    tool_models = json.loads((handoff_run.ROOT/'config/provider.example.json').read_text())['tool_models']
+    profiles, _ = linked_profiles(tool_models, factorial=True, scenario_design=design.EMERGENCY_V3)
+    baseline = next(label for label, conditions in profiles.items()
+                    if all(condition.workflow in design.BASELINES for condition in conditions.values()))
+    row = {'case_id': cases[0]['case_id'], 'group': cases[0]['group'], 'profile': baseline,
+           'config_id': linked_config_id(profiles[baseline]), 'source_trace_sha256': 'a' * 64}
+    plan = tmp_path/'plan.json'
+    plan.write_text(json.dumps({'version': assignment_repeat.PLAN_VERSION, 'source_case_count': len(cases),
+                                'selected_case_count': 1, 'planned_assignments': 1, 'assignments': [row]}))
+    dest = tmp_path/'dest'
+    configure_v3(monkeypatch, bundle, assets, dest, '--assignment-plan', plan)
+    cfg = handoff_run.RunConfig(dest/'run.local.json')
+    assert (dest/cfg.fields['assignment_plan']).read_bytes() == plan.read_bytes()
+    cmd = cfg.command(dest/'provider.local.json')
+    assert '--reader-comparison' in cmd and cmd[cmd.index('--assignment-plan') + 1] == str(cfg.path('assignment_plan'))
+    frozen = handoff_run.preflight(cfg, cmd, dest/'preflight.log')['linked_acceptance']
+    assert frozen['version'] == assignment_repeat.VERSION and frozen['planned_unique_encounters'] == 1
+    assert frozen['assignment_plan']['assignments'] == [row]
+
+    # A row whose configuration differs from the frozen workflow is refused before any configuration is written.
+    plan.write_text(json.dumps({'version': assignment_repeat.PLAN_VERSION, 'source_case_count': len(cases),
+                                'selected_case_count': 1, 'planned_assignments': 1,
+                                'assignments': [{**row, 'config_id': 'other'}]}))
+    with pytest.raises(SystemExit):
+        configure_v3(monkeypatch, bundle, assets, tmp_path/'refused', '--assignment-plan', plan)
+    assert not (tmp_path/'refused').exists()
