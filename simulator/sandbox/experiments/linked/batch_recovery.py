@@ -83,6 +83,23 @@ def _report_reading_rejected(batch, attempt):
                and str(event.get('phase', '')).startswith('report_reading_') for event in run.get('events', []))
 
 
+# continuation.py refuses a second holder of an encounter's dispatch lock with this message. Before the lock
+# release fix, a helper process forked while the lock was held kept it after the dispatcher closed its descriptor,
+# so the next step of the same encounter could be refused.
+CONTINUATION_LOCK_REFUSAL = 'Another dispatcher is using this encounter continuation'
+
+
+def _continuation_lock_refused(batch, attempt):
+    """True when the attempt failed because its encounter continuation lock was still held."""
+    if attempt.get('status') != 'failed':
+        return False
+    reason = attempt.get('failure_reason')
+    if reason is None and attempt.get('result_path'):
+        path = Path(attempt['result_path'])
+        reason = _read(path if path.is_absolute() else Path(batch) / path).get('failure_reason')
+    return CONTINUATION_LOCK_REFUSAL in str(reason or '')
+
+
 # Registered changes to code that ran earlier batches of a lineage. ``files`` are the code-hash
 # names that may differ. An attempt for which ``attempt_affected`` is true, in a profile whose
 # preconsultation workflow is listed (every profile when None), could have run differently under the
@@ -140,6 +157,20 @@ AMENDMENTS = {
                   'The usual recovery rules apply to the latest record of each assignment.'),
         'preconsult_workflows': None,
         'attempt_affected': None,
+    },
+    'continuation_lock_release_v1': {
+        'files': ('batch_recovery.py', 'continuation.py', 'native_partition.py', 'study_registration.py'),
+        'change': ('An encounter continuation releases its file locks explicitly when a critical section ends. '
+                   'Earlier code only closed the descriptor, and a helper process forked in that window kept the '
+                   'lock, so the next step of the same encounter could fail with "' + CONTINUATION_LOCK_REFUSAL
+                   + '". A registered server study may run the recovery batch from a separately installed '
+                   'amendment release that the study registered (native_partition register-amendment), on its '
+                   'registered OpenHIS deployment.'),
+        'rerun': ('Every assignment with an attempt that failed with that refusal reruns as a new isolated '
+                  'encounter. The refusal comes from the runner\'s file locking, never from the clinical work of the '
+                  'attempt. Every other recorded result stays final.'),
+        'preconsult_workflows': None,
+        'attempt_affected': _continuation_lock_refused,
     },
 }
 
@@ -356,6 +387,25 @@ def _amendment_scope(batch, spec, name):
     return declared, batches, history, affected
 
 
+def continued_amendment(spec):
+    """The code amendment that a recovery of this batch continues under, or None.
+
+    A batch that ran under a declared amendment passes the declaration on to its own recovery, which runs the
+    same amended code. The runner, a registered study and the merged report then still see the code the
+    comparison was planned under. Recovering it with other code is refused.
+    """
+    declared = ((spec.get('linked_acceptance') or {}).get('assignment_plan') or {}).get('code_amendment')
+    if declared is None:
+        return None
+    from .run_batch import code_fingerprint
+
+    current = code_fingerprint()
+    if any(current.get(key) != declared['code_hashes'].get(key) for key in declared['files']):
+        raise ValueError(f'The batch ran under code amendment {declared["id"]}; recover it with the code of '
+                         'that amendment.')
+    return declared
+
+
 def build_plan(batch, amendment=None):
     """Plan a recovery batch from a closed batch: rerun only assignments without a final result.
 
@@ -378,7 +428,7 @@ def build_plan(batch, amendment=None):
     retries = ((spec.get('execution_policy') or {}).get('technical_attempt_recovery') or {}).get(
         'maximum_fresh_retries_per_assignment', 0)
     if amendment is None:
-        declared, affected, pairs = None, set(), planned_pairs(spec)
+        declared, affected, pairs = continued_amendment(spec), set(), planned_pairs(spec)
         before = technical_attempts_before(spec)
         history = defaultdict(list)
         for key, attempt in _attempts(summary):
@@ -455,6 +505,26 @@ def source_specification(plan):
             or file_sha256(source / 'batch_summary.json') != plan['source_summary_sha256']):
         raise ValueError('The source batch changed after its recovery plan was made.')
     return _read(source / 'specification.json')
+
+
+def planned_code_hashes(spec):
+    """The code a batch's comparison was planned under: its code hashes, with the files of a declared code
+    amendment at their source hashes. Parts of one comparison compare on these when only some parts reran
+    assignments under the amendment."""
+    hashes = dict(spec.get('code_hashes') or {})
+    declared = ((spec.get('linked_acceptance') or {}).get('assignment_plan') or {}).get('code_amendment')
+    if declared is None:
+        return hashes
+    rule = AMENDMENTS.get(declared.get('id'))
+    if (rule is None or declared.get('files') != list(rule['files'])
+            or any(hashes.get(key) != declared['code_hashes'].get(key) for key in rule['files'])):
+        raise ValueError('The code amendment of a batch disagrees with its registered rule or with its code.')
+    for key in rule['files']:
+        if declared['source_code_hashes'].get(key) is None:
+            hashes.pop(key, None)
+        else:
+            hashes[key] = declared['source_code_hashes'][key]
+    return hashes
 
 
 def declared_amendment(source, current):

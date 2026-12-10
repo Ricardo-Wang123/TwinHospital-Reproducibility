@@ -803,3 +803,83 @@ def test_reconciliation_waits_for_a_late_commit(tmp_path):
     with pytest.raises(ValueError, match='wait'):
         reconcile_batch(batch, spec, db, now=early)
     assert db.state['quarantined'] is True
+
+
+def test_the_lock_release_amendment_reruns_only_lock_refusals(tmp_path, monkeypatch):
+    from sandbox.experiments.linked import continuation, run_batch
+
+    amendment = 'continuation_lock_release_v1'
+    files = batch_recovery.AMENDMENTS[amendment]['files']
+    assert set(files) == {'batch_recovery.py', 'continuation.py', 'native_partition.py', 'study_registration.py'}
+    # The rule matches the message the continuation actually raises.
+    assert batch_recovery.CONTINUATION_LOCK_REFUSAL in Path(continuation.__file__).read_text(encoding='utf-8')
+    old = {**dict.fromkeys(files, '1' * 64), 'run_batch.py': '3' * 64}
+    new = {**old, **dict.fromkeys(files, '2' * 64)}
+    refused = tmp_path / 'runs' / 'refused' / 'run.json'
+    write(refused, {'status': 'failed', 'failure_reason': batch_recovery.CONTINUATION_LOCK_REFUSAL})
+    other = tmp_path / 'runs' / 'other' / 'run.json'
+    write(other, {'status': 'failed', 'failure_reason': 'The prescriber reached the lookup limit'})
+    records = {
+        ('fixture-a', 'P1'): {'status': 'completed', 'config_id': 'c1'},
+        # The summary keeps the reason, or only the saved run does.
+        ('fixture-a', 'P2'): {'status': 'failed', 'config_id': 'c2', 'error_type': 'ValueError',
+                              'failure_reason': batch_recovery.CONTINUATION_LOCK_REFUSAL},
+        ('fixture-b', 'P1'): {'status': 'failed', 'config_id': 'c1', 'result_path': str(refused)},
+        ('fixture-b', 'P2'): {'status': 'failed', 'config_id': 'c2', 'result_path': str(other)}}
+    source = closed_batch(tmp_path, 'source', records, code=old)
+    with pytest.raises(ValueError, match='nothing to recover'):
+        batch_recovery.build_plan(source)
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: new)
+    plan = batch_recovery.build_plan(source, amendment=amendment)
+    assert {(row['case_id'], row['profile']): (row['recovery_reason'], row['source_status'])
+            for row in plan['assignments']} == {('fixture-a', 'P2'): ('amendment_rerun', 'failed'),
+                                               ('fixture-b', 'P1'): ('amendment_rerun', 'failed')}
+    assert plan['kept_final_statuses'] == {'completed': 1, 'failed': 1}
+    assert plan['code_amendment']['source_code_hashes'] == dict.fromkeys(files, '1' * 64)
+
+    # A part whose last batch reran under the amendment compares with a part that needed no rerun on the code
+    # both were planned under.
+    source_spec = json.loads((source / 'specification.json').read_text())
+    current = {**source_spec, 'batch': 'source-r1', 'code_hashes': new,
+               'linked_acceptance': {**source_spec['linked_acceptance'], 'assignment_plan': plan}}
+    batch_recovery.require_same_setup(source_spec, current)
+    assert batch_recovery.planned_code_hashes(current) == old == batch_recovery.planned_code_hashes(source_spec)
+    with pytest.raises(ValueError, match='disagrees'):
+        batch_recovery.planned_code_hashes({**current, 'code_hashes': {**new, 'continuation.py': '9' * 64}})
+
+
+def test_a_recovery_of_an_amendment_batch_continues_under_its_amendment(tmp_path, monkeypatch):
+    from sandbox.experiments.linked import run_batch
+
+    amendment = 'continuation_lock_release_v1'
+    files = batch_recovery.AMENDMENTS[amendment]['files']
+    old = {**dict.fromkeys(files, '1' * 64), 'run_batch.py': '3' * 64}
+    new = {**old, **dict.fromkeys(files, '2' * 64)}
+    refusal = {'status': 'failed', 'error_type': 'ValueError', 'failure_reason': batch_recovery.CONTINUATION_LOCK_REFUSAL}
+    source = closed_batch(tmp_path, 'source', {
+        ('fixture-a', 'P1'): {'status': 'completed', 'config_id': 'c1'},
+        ('fixture-a', 'P2'): {**refusal, 'config_id': 'c2'},
+        ('fixture-b', 'P1'): {**refusal, 'config_id': 'c1'},
+        ('fixture-b', 'P2'): {'status': 'completed', 'config_id': 'c2'}}, code=old)
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: new)
+    plan = batch_recovery.build_plan(source, amendment=amendment)
+    # The amendment batch completes one rerun; the model service stops before the other.
+    amended = closed_batch(tmp_path, 'source-r1', {
+        ('fixture-a', 'P2'): {'status': 'completed', 'config_id': 'c2'},
+        ('fixture-b', 'P1'): {'status': 'not_run_provider_unavailable', 'config_id': 'c1'}}, plan=plan, code=new)
+    follow = batch_recovery.build_plan(amended)
+    assert [(row['case_id'], row['profile'], row['recovery_reason']) for row in follow['assignments']] == [
+        ('fixture-b', 'P1', 'not_started')]
+    assert follow['code_amendment'] == plan['code_amendment']
+    amended_spec = json.loads((amended / 'specification.json').read_text())
+    current = {**amended_spec, 'batch': 'source-r2',
+               'linked_acceptance': {**amended_spec['linked_acceptance'], 'assignment_plan': follow}}
+    batch_recovery.require_same_setup(amended_spec, current)
+    assert batch_recovery.planned_code_hashes(current) == old
+    assert batch_recovery.recovery_summary(None, follow, 'source-r2')['recoveries'][0]['code_amendment']['id'] == amendment
+    # Declaring the amendment again would rescope it over reruns the amendment batch completed.
+    with pytest.raises(ValueError, match='no amendment to declare'):
+        batch_recovery.build_plan(amended, amendment=amendment)
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: old)
+    with pytest.raises(ValueError, match='ran under code amendment'):
+        batch_recovery.build_plan(amended)

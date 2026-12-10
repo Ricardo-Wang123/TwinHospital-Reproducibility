@@ -170,16 +170,15 @@ def test_registration_requires_unstarted_complete_bound_evidence(server,change):
     assert not (folder/study.DECLARATION).exists()
 
 
-def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, capsys):
-    """Execute the real CLI parsers with fictional cases and inert native assets; dispatch nothing."""
+def configured_part(s, monkeypatch, before_registration=None):
+    """Pack part p1 of the fictional study, register the study and configure p1's first batch through the real CLI
+    parsers. Dispatches nothing. ``before_registration`` may change the fictional release first."""
     import shutil
     import sys
     from handoff import inputs, prepare_synthetic_ed as fictional
     from handoff.mimic_formulary import fixture as product_fixture
-    from sandbox.experiments.linked import run_batch
     from sandbox.experiments.linked.formulary_search import FILENAME, FormularyDirectory, NAME_SYSTEM
 
-    s = server
     plan = study.read(s.plan)
     part = plan['parts'][0]
     fixture = s.work/'fictional_inputs'
@@ -235,6 +234,8 @@ def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, c
         receipt=s.plan.with_name(name);data=study.read(receipt);data['plan_sha256']=study.sha(s.plan)
         if name.startswith('preparation'):data['source_manifest_sha256']=plan['source_manifest_sha256']
         put(receipt,data)
+    if before_registration:
+        before_registration()
     registration=study.register(s.plan)
     target=s.work/'cli_run'
     monkeypatch.setattr(sys,'argv',['inputs','configure',*common,'--bundle',str(bundle),'--output',str(target),
@@ -242,6 +243,16 @@ def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, c
         '--medication-names-only','--verify-document-facts','--prescribing-diagnosis','own_assessment',
         '--batch',part['first_batch'],'--provider',part['route']['provider'],'--data-policy',part['route']['data_policy']])
     inputs.main()
+    return target, registration, generated
+
+
+def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, capsys):
+    """Execute the real CLI parsers with fictional cases and inert native assets; dispatch nothing."""
+    import sys
+    from sandbox.experiments.linked import run_batch
+
+    s = server
+    target, registration, generated = configured_part(s, monkeypatch)
     cfg=RunConfig(target/'run.local.json')
     assert cfg.fields['study_comparison']['sha256']==registration
     command=cfg.command(target/'provider.local.json')
@@ -295,3 +306,195 @@ def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, c
                                     '--reference',str(s.primary),'--medication-reference',str(s.medication)])
     with pytest.raises(ValueError,match='original registered'):
         handoff.main()
+
+
+AMENDMENT = 'continuation_lock_release_v1'
+FILES = batch_recovery.AMENDMENTS[AMENDMENT]['files']
+
+
+def install(root, manifest_path, files):
+    """Install files in a release, fictional JSON text or given bytes, and list them in its manifest."""
+    manifest = study.read(manifest_path) if manifest_path.exists() else {}
+    for name, content in files.items():
+        if isinstance(content, bytes):
+            (root/name).parent.mkdir(parents=True, exist_ok=True)
+            (root/name).write_bytes(content)
+        else:
+            put(root/name, content)
+        manifest[name] = study.sha(root/name)
+    put(manifest_path, manifest)
+    return manifest
+
+
+def registered_release_with_amendment_files(s):
+    """Before registration: the fictional registered release also holds the amendment's files and one other source."""
+    chain = s.plan.parent
+    files = {study.code_path(name): f'registered {name}' for name in FILES if name != 'study_registration.py'}
+    manifest = install(study.ROOT, chain/'release_code_sha256.json', {**files, 'simulator/handoff/run.py': 'unchanged'})
+    receipt = study.read(chain/'release_receipt.json')
+    put(chain/'release_receipt.json', {**receipt, 'frozen_files': len(manifest),
+                                       'tracked_code_manifest_sha256': study.sha(chain/'release_code_sha256.json')})
+    return manifest
+
+
+def install_amendment_release(s, tmp_path, changed=None):
+    """A separately installed fictional release that changes the amendment's files and one document."""
+    root, folder = tmp_path/'amend', s.plan.parent/'amendments'/AMENDMENT
+    files = {**{study.code_path(name): f'amended {name}' for name in FILES},
+             'simulator/handoff/run.py': 'unchanged', 'simulator/README.md': 'fictional amendment notes', **(changed or {})}
+    manifest = install(root, folder/'release_code_sha256.json', files)
+    archive = put(s.work/'amendment-archive', 'offline amendment archive')
+    put(folder/'release_receipt.json', {'git_commit': 'b'*40, 'release_root': str(root), 'plan_sha256': study.sha(s.plan),
+        'tracked_code_manifest': str(folder/'release_code_sha256.json'),
+        'tracked_code_manifest_sha256': study.sha(folder/'release_code_sha256.json'),
+        'archive': str(archive), 'archive_sha256': study.sha(archive), 'frozen_files': len(manifest)})
+    return root
+
+
+def test_a_registered_amendment_release_runs_only_its_declared_recovery(server, tmp_path, monkeypatch):
+    from handoff.medication_name_results import require_same_comparison
+
+    s = server
+    registered_root = study.ROOT
+    registered = registered_release_with_amendment_files(s)
+    s.args.study_registration_sha256 = study.register(s.plan)
+    source = {name: registered[study.code_path(name)] for name in FILES}
+    original = deepcopy(s.spec)
+    original['code_hashes'] = {**source, 'run_batch.py': '3'*64}
+    study.bind(original, s.args, s.config)
+
+    with pytest.raises(ValueError, match='from the amendment release'):
+        study.register_amendment(s.plan, AMENDMENT)
+    root = install_amendment_release(s, tmp_path, {'simulator/handoff/run.py': 'patched'})
+    monkeypatch.setattr(study, 'ROOT', root)
+    with pytest.raises(ValueError, match='beyond the amendment: simulator/handoff/run.py'):
+        study.register_amendment(s.plan, AMENDMENT)
+    target = s.plan.parent/'amendments'/AMENDMENT/study.AMENDMENT_DECLARATION
+    assert not target.exists()
+    install_amendment_release(s, tmp_path)
+    checksum = study.register_amendment(s.plan, AMENDMENT)
+    assert study.register_amendment(s.plan, AMENDMENT) == checksum
+    record, pinned = study.pinned_amendment(s.plan, AMENDMENT)
+    assert pinned == checksum and record['source_code_hashes'] == source
+    assert sorted(record['changed_files']) == sorted([*map(study.code_path, FILES), 'simulator/README.md'])
+    assert study.read(s.plan.with_name('state.json'))['study_amendments'] == {AMENDMENT: checksum}
+    amended = record['code_hashes']
+
+    def recovery(**declared):
+        spec = deepcopy(s.spec)
+        spec['batch'] += '_r1'
+        spec['code_hashes'] = {**original['code_hashes'], **amended}
+        spec['linked_acceptance'].update(
+            version='linked_fixed_assignment_repeat_v1', planned_unique_encounters=2,
+            assignment_plan={'version': batch_recovery.PLAN_VERSION, 'code_amendment': {
+                'id': AMENDMENT, 'files': list(FILES), 'source_code_hashes': source, 'code_hashes': amended, **declared}})
+        return spec
+
+    recovered = recovery()
+    study.bind(recovered, s.args, s.config)
+    release = record['amendment_release']
+    assert recovered['linked_acceptance']['study_amendment'] == {
+        'id': AMENDMENT, 'sha256': checksum, 'git_commit': 'b'*40, 'archive_sha256': release['archive_sha256'],
+        'code_manifest_sha256': release['code_manifest_sha256']}
+    assert recovered['study_comparison'] == original['study_comparison'] and recovered['formal_experiment'] is True
+    batch_recovery.require_same_setup(original, recovered)
+    native = NativePartitionPlan(s.plan)
+    assert native.comparison_view(recovered)['code_hashes'] == original['code_hashes']
+    # A part whose last batch reran under the amendment merges with a part that needed no rerun, and with no other code.
+    require_same_comparison(original, recovered, native)
+    with pytest.raises(ValueError, match='code_hashes'):
+        require_same_comparison(original, {**recovered, 'code_hashes': {**recovered['code_hashes'],
+                                                                        'run_batch.py': '4'*64}}, native)
+
+    # Outside the registered release only the recovery under the registered amendment may run.
+    with pytest.raises(ValueError, match='Outside the registered release'):
+        study.bind(deepcopy(s.spec), s.args, s.config)
+    with pytest.raises(ValueError, match='differs from the registered amendment'):
+        study.bind(recovery(code_hashes={**amended, 'continuation.py': '9'*64}), s.args, s.config)
+    tampered = deepcopy(recovered)
+    tampered['linked_acceptance']['study_amendment']['sha256'] = '0'*64
+    with pytest.raises(ValueError, match='registered study amendment'):
+        native.comparison_view(tampered)
+    monkeypatch.setattr(study, 'ROOT', tmp_path/'elsewhere')
+    with pytest.raises(ValueError, match='installed release'):
+        study.bind(recovery(), s.args, s.config)
+    monkeypatch.setattr(study, 'ROOT', root)
+    put(registered_root/'simulator/handoff/run.py', 'changed after registration')
+    with pytest.raises(ValueError, match='Installed source differs'):
+        study.bind(recovery(), s.args, s.config)
+    put(registered_root/'simulator/handoff/run.py', 'unchanged')
+    put(target, {**study.read(target), 'rerun': 'every assignment'})
+    with pytest.raises(ValueError, match='declaration changed'):
+        study.bind(recovery(), s.args, s.config)
+    with pytest.raises(ValueError, match='declaration changed'):
+        native.comparison_view(recovered)
+
+
+def test_registered_amendment_recovery_through_the_normal_cli(server, tmp_path, monkeypatch, capsys):
+    """plan-recovery --amendment and the runner's dry run from the amendment release, as the server runs them."""
+    import sys
+    from handoff import run as handoff
+    from sandbox.experiments.linked import run_batch
+
+    s = server
+    target, registration, generated = configured_part(s, monkeypatch, lambda: registered_release_with_amendment_files(s))
+    cfg = RunConfig(target/'run.local.json')
+    command = cfg.command(target/'provider.local.json')
+    capsys.readouterr()
+    monkeypatch.setattr(sys, 'argv', ['run_batch', *command[3:], '--dry-run'])
+    run_batch.main()
+    spec = json.loads(capsys.readouterr().out)['specification']
+    current = run_batch.code_fingerprint()
+    assert spec['code_hashes'] == current
+    # The registered run had the amendment's files at their registered hashes, and lost one assignment to the lock.
+    registered = study.read(s.plan.parent/'release_code_sha256.json')
+    spec['code_hashes'] = {**current, **{name: registered[study.code_path(name)] for name in FILES}}
+    put(cfg.batch/'specification.json', spec)
+    refusal = {'status': 'failed', 'error_type': 'ValueError', 'failure_reason': batch_recovery.CONTINUATION_LOCK_REFUSAL}
+    profiles = spec['linked_acceptance']['profiles']
+    indexed = [{'case_id': case['case_id'], 'attempts': {p['label']: {
+        'config_id': p['config_id'], **(refusal if i == j == 0 else {'status': 'completed'})} for j, p in enumerate(profiles)}}
+        for i, case in enumerate(spec['cases'])]
+    put(cfg.batch/'batch_summary.json', {'batch': cfg.name, 'cases': indexed, 'native_observation': {'status': 'closed'}})
+
+    # The amendment release holds this checkout's code of the amendment's files.
+    linked = Path(run_batch.__file__).parent
+    root = install_amendment_release(s, tmp_path, {study.code_path(name): (linked/name).read_bytes() for name in FILES})
+    monkeypatch.setattr(study, 'ROOT', root)
+    checksum = study.register_amendment(s.plan, AMENDMENT)
+    recovery = s.work/'cli_amendment'
+    monkeypatch.setattr(sys, 'argv', ['handoff.run', '--config', str(target/'run.local.json'), 'plan-recovery',
+                                      '--batch', cfg.name + '_r1', '--output', str(recovery), '--amendment', AMENDMENT])
+    handoff.main()
+    command = RunConfig(recovery/'run.local.json').command(target/'provider.local.json')
+    capsys.readouterr()
+    monkeypatch.setattr(sys, 'argv', ['run_batch', *command[3:], '--dry-run'])
+    run_batch.main()
+    renewed = json.loads(capsys.readouterr().out)['specification']
+    design = renewed['linked_acceptance']
+    assert design['planned_unique_encounters'] == 1
+    assert design['assignment_plan']['rerun_reasons'] == {'amendment_rerun': 1}
+    assert design['assignment_plan']['kept_final_statuses'] == {'completed': len(generated)*27 - 1}
+    assert design['study_amendment']['sha256'] == checksum
+    assert renewed['study_comparison'] == spec['study_comparison'] and renewed['formal_experiment'] is True
+    assert NativePartitionPlan(s.plan).comparison_view(renewed)['code_hashes'] == spec['code_hashes']
+
+    # The model service stops before the rerun. The amendment batch's own recovery continues under the amendment.
+    amended = RunConfig(recovery/'run.local.json')
+    put(amended.batch/'specification.json', renewed)
+    row = design['assignment_plan']['assignments'][0]
+    put(amended.batch/'batch_summary.json', {'batch': amended.name, 'native_observation': {'status': 'closed'}, 'cases': [
+        {'case_id': row['case_id'], 'attempts': {row['profile']: {'config_id': row['config_id'],
+                                                                  'status': 'not_run_provider_unavailable'}}}]})
+    follow_dir = s.work/'cli_amendment_follow'
+    monkeypatch.setattr(sys, 'argv', ['handoff.run', '--config', str(recovery/'run.local.json'), 'plan-recovery',
+                                      '--batch', cfg.name + '_r2', '--output', str(follow_dir)])
+    handoff.main()
+    command = RunConfig(follow_dir/'run.local.json').command(target/'provider.local.json')
+    capsys.readouterr()
+    monkeypatch.setattr(sys, 'argv', ['run_batch', *command[3:], '--dry-run'])
+    run_batch.main()
+    follow = json.loads(capsys.readouterr().out)['specification']
+    assert follow['linked_acceptance']['assignment_plan']['rerun_reasons'] == {'not_started': 1}
+    assert follow['linked_acceptance']['study_amendment']['sha256'] == checksum
+    assert NativePartitionPlan(s.plan).comparison_view(follow)['code_hashes'] == spec['code_hashes']
