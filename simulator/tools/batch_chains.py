@@ -141,6 +141,12 @@ def part_routes(entries, parts):
     return routes
 
 
+def binds_study_inputs(plan, part):
+    """Previously prepared routed v3 plans can have bundle hashes without a release root."""
+    return bool(plan.get('scenario_design') == 'emergency-v3' and part and part.get('route')
+                and (plan.get('release_root') or 'bundle_receipt_sha256' in part))
+
+
 def frozen_bundle(folder, route):
     """Bind the exact per-case runtime inputs and endpoint policy provenance used by run_batch."""
     from sandbox.experiments.linked.contracts import digest
@@ -407,7 +413,7 @@ class Chains:
         # A recovery wrapper is a new process. Recreate the binding from its own plan and part.
         env.pop('TH_COMPARISON_PLAN', None)
         env.pop('TH_COMPARISON_PART', None)
-        if env['TH_SCENARIO_DESIGN'] == 'emergency-v3' and spec and spec.get('route'):
+        if binds_study_inputs(plan, spec):
             env['TH_COMPARISON_PLAN'] = str(self.dir / 'plan.json')
             env['TH_COMPARISON_PART'] = spec['part']
         env['TZ'] = 'Asia/Shanghai'
@@ -761,7 +767,7 @@ class Chains:
 
     def launch_first(self, plan, spec, part):
         """Run the part's first batch with native_batch.sh, which configures and provisions its instance first."""
-        if plan.get('scenario_design') == 'emergency-v3' and spec.get('route'):
+        if binds_study_inputs(plan, spec):
             if hashlib.sha256(Path(plan['manifest']).read_bytes()).hexdigest() != plan['source_manifest_sha256']:
                 raise ValueError('The source manifest changed since preparation.')
             folder = self.work / spec['bundle']
@@ -844,7 +850,10 @@ class Chains:
             return self._prepare(manifest, parts, first_port, inherit, split, options, routes, scenario_design, release_root)
 
     def _prepare(self, manifest, parts, first_port, inherit, split, options, routes, scenario_design, release_root):
-        design, options = design_options(scenario_design, options)
+        options = list(options)
+        design, configure_options = design_options(scenario_design, options)
+        # An explicit design historically opted a routed part into native partition binding.
+        bind_partition = release_root is not None or scenario_design is not None or configure_options != options
         routes = part_routes(routes, parts)
         environment = {key: os.environ[key] for key in (*REQUIRED_ENV, *OPTIONAL_ENV) if os.environ.get(key)}
         required = [key for key in REQUIRED_ENV if not routes or key not in ('TH_PROVIDER', 'TH_DATA_POLICY')]
@@ -880,7 +889,7 @@ class Chains:
             taken = sorted({row['port'] for row in read_json(other)['parts']} & set(ports))
             if taken and other.parent.name != self.tag:
                 raise ValueError(f'Port {taken[0]} belongs to chains {other.parent.name}.')
-        if SET_BY_WRAPPER & {option.split('=', 1)[0] for option in options}:
+        if SET_BY_WRAPPER & {option.split('=', 1)[0] for option in configure_options}:
             raise ValueError('native_batch.sh sets ' + ', '.join(sorted(SET_BY_WRAPPER)) + ' itself.')
         for k in range(1, parts + 1):
             if (self.work / f'{self.tag}_p{k}').exists():
@@ -932,7 +941,7 @@ class Chains:
                     raise ValueError(f'{bundle} does not hold the cases of part {name}.')
                 self.log(name, f'packed {bundle}: {len(ids)} cases ({groups})')
             binding = {'route': routes[name]} if routes else {}
-            if routes and design == 'emergency-v3':
+            if routes and bind_partition:
                 binding = frozen_bundle(target, routes[name])
             plan_parts.append({'part': name, 'first_batch': f'{self.tag}_{name}', 'port': ports[k - 1],
                                'bundle': bundle, 'cases': len(ids), **binding})
@@ -940,7 +949,7 @@ class Chains:
                 'source_manifest_sha256': hashlib.sha256(source_manifest).hexdigest(), 'scenario_design': design,
                 **({'release_root': str(Path(release_root).resolve())} if release_root else {}),
                 'split': split, 'inherit_native': str(inherit) if inherit else None,
-                'configure_options': list(options), 'environment': environment, 'parts': plan_parts}
+                'configure_options': configure_options, 'environment': environment, 'parts': plan_parts}
         write_json(self.dir / 'state.json', {'version': VERSION, 'tag': self.tag, 'updated_at': utc_now(),
                                              'parts': {spec['part']: new_part(spec) for spec in plan_parts}})
         write_json(self.dir / 'plan.json', plan)

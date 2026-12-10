@@ -251,7 +251,7 @@ The encounter journal holds an exclusive directory lock through each dispatch an
 
 ### Frozen emergency-v3 server run
 
-Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed native plan binds each part to its cases and authorized endpoint before model calls. For the 100-case paper comparison, run `python -m sandbox.experiments.linked.native_partition register-study --plan PLAN` from the installed release's simulator directory before starting any part. Supply the same `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)
+Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed plan pins the provider and data policy of each part. Giving `--scenario-design emergency-v3` or `--release-root` also binds the source manifest, per-part bundle receipts and runtime case hashes for partition reporting. Study registration requires the frozen release. For the 100-case paper comparison, run `python -m sandbox.experiments.linked.native_partition register-study --plan PLAN` from the installed release's simulator directory before starting any part. Supply the same `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)
 
 After `final` and the reports, compute the [analysis plan](../study/EMERGENCY_V3.md#analysis-plan) with `handoff/post_run_analysis.py`. Run it by path from `simulator/`. `PYTHONPATH` names the simulator folder whose code a step uses: main's verifier is v3.2, and the registered release's is v3.1.
 
