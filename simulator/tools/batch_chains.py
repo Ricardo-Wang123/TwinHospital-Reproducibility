@@ -117,6 +117,8 @@ def absolute_paths(environment):
 
 
 def part_routes(entries, parts):
+    from sandbox.experiments.linked.contracts import digest
+
     routes = {}
     for name, provider_file, policy_file in entries:
         provider, policy = Path(provider_file).resolve(), Path(policy_file).resolve()
@@ -124,14 +126,56 @@ def part_routes(entries, parts):
             raise ValueError('A part has more than one provider route.')
         profile_bytes, policy_bytes = provider.read_bytes(), policy.read_bytes()
         endpoint = json.loads(profile_bytes).get('endpoint')
-        if not isinstance(endpoint, str) or not endpoint or json.loads(policy_bytes).get('endpoint') != endpoint:
+        policy_record = json.loads(policy_bytes)
+        if not isinstance(endpoint, str) or not endpoint or policy_record.get('endpoint') != endpoint:
             raise ValueError('The part policy does not name its provider endpoint.')
         routes[name] = {'provider': str(provider), 'data_policy': str(policy), 'endpoint': endpoint,
                         'provider_sha256': hashlib.sha256(profile_bytes).hexdigest(),
-                        'data_policy_sha256': hashlib.sha256(policy_bytes).hexdigest()}
+                        'data_policy_sha256': hashlib.sha256(policy_bytes).hexdigest(), 'data_policy_hash': digest(policy_record)}
     if routes and set(routes) != {f'p{number}' for number in range(1, parts + 1)}:
         raise ValueError('Give exactly one provider route for every part.')
     return routes
+
+
+def frozen_bundle(folder, route):
+    """Bind the exact per-case runtime inputs and endpoint policy provenance used by run_batch."""
+    from sandbox.experiments.linked.contracts import digest
+    from sandbox.experiments.linked.provider import check_data_policy
+
+    manifest = (folder / 'manifest.json').read_bytes()
+    receipt = (folder / 'bundle.json').read_bytes()
+    rows = json.loads(manifest)['cases']
+    policy_bytes = Path(route['data_policy']).read_bytes()
+    if hashlib.sha256(policy_bytes).hexdigest() != route['data_policy_sha256']:
+        raise ValueError('The part policy changed during preparation.')
+    policy = json.loads(policy_bytes)
+    provenance = [check_data_policy(kind, policy, route['endpoint'].rstrip('/'))
+                  for kind in sorted({row['data_kind'] for row in rows})]
+    return {
+        'bundle_manifest_sha256': hashlib.sha256(manifest).hexdigest(),
+        'bundle_receipt_sha256': hashlib.sha256(receipt).hexdigest(),
+        'runtime_case_set_sha256': digest(sorted((row['case_id'], row['runtime_input_hash']) for row in rows)),
+        'route': {**route, 'data_policy_provenance_sha256': digest(provenance)},
+    }
+
+
+def design_options(design, options):
+    """Accept the historical configure passthrough as well as the prepare option."""
+    other = []
+    choices = {design} if design else set()
+    it = iter(options)
+    for option in it:
+        if option == '--scenario-design':
+            choices.add(next(it, ''))
+        elif option.startswith('--scenario-design='):
+            choices.add(option.partition('=')[2])
+        else:
+            other.append(option)
+    if not choices:
+        return 'emergency-v2', other
+    if len(choices) != 1 or not re.fullmatch(r'emergency-v[1-9][0-9]*', next(iter(choices))):
+        raise ValueError('Give one ED scenario design for all parts.')
+    return choices.pop(), other
 
 
 def error_line(text):
@@ -329,16 +373,20 @@ class Chains:
     def run_log(self, batch):
         return self.work / 'logs' / f'{batch}_run.log'
 
-    def load_plan(self):
+    def load_plan(self, *, executing=False):
         path = self.dir / 'plan.json'
         if not path.is_file():
             raise ValueError(f'No chains {self.tag} under {self.work}; run prepare first.')
-        return read_json(path)
+        plan = read_json(path)
+        if executing and plan.get('release_root') and Path(plan['release_root']).resolve() != REPOSITORY:
+            raise ValueError('Run these chains from their prepared release directory.')
+        return plan
 
     def environment(self, plan, spec=None, openhis=None):
         """Use the chain's recorded provider and native instance settings across shell sessions."""
         env = dict(os.environ)
-        for key in (*REQUIRED_ENV, *OPTIONAL_ENV, 'TH_OPENHIS_PROJECT', 'TH_OPENHIS_PORT'):
+        for key in (*REQUIRED_ENV, *OPTIONAL_ENV, 'TH_OPENHIS_PROJECT', 'TH_OPENHIS_PORT',
+                    'TH_SCENARIO_DESIGN', 'TH_COMPARISON_PLAN', 'TH_COMPARISON_PART'):
             env.pop(key, None)
         env.update(plan['environment'])
         if spec and (route := spec.get('route')):
@@ -351,6 +399,13 @@ class Chains:
                     or any(k in local and local[k] != env.get(k) for k in (*REQUIRED_ENV, *OPTIONAL_ENV))):
                 raise ValueError('openhis.env differs from the planned instance or its recorded settings.')
             env.update(local)
+        env['TH_SCENARIO_DESIGN'] = plan.get('scenario_design', 'emergency-v2')
+        # A recovery wrapper is a new process. Recreate the binding from its own plan and part.
+        env.pop('TH_COMPARISON_PLAN', None)
+        env.pop('TH_COMPARISON_PART', None)
+        if env['TH_SCENARIO_DESIGN'] == 'emergency-v3' and spec and spec.get('route'):
+            env['TH_COMPARISON_PLAN'] = str(self.dir / 'plan.json')
+            env['TH_COMPARISON_PART'] = spec['part']
         env['TZ'] = 'Asia/Shanghai'
         return env
 
@@ -496,7 +551,7 @@ class Chains:
 
     def tick(self):
         """Handle every part once, then reap finished children."""
-        plan = self.load_plan()
+        plan = self.load_plan(executing=True)
         for spec in plan['parts']:
             name = spec['part']
             with self.locked_state() as state:
@@ -702,6 +757,13 @@ class Chains:
 
     def launch_first(self, plan, spec, part):
         """Run the part's first batch with native_batch.sh, which configures and provisions its instance first."""
+        if plan.get('scenario_design') == 'emergency-v3' and spec.get('route'):
+            if hashlib.sha256(Path(plan['manifest']).read_bytes()).hexdigest() != plan['source_manifest_sha256']:
+                raise ValueError('The source manifest changed since preparation.')
+            folder = self.work / spec['bundle']
+            for filename, key in [('manifest.json', 'bundle_manifest_sha256'), ('bundle.json', 'bundle_receipt_sha256')]:
+                if hashlib.sha256((folder / filename).read_bytes()).hexdigest() != spec[key]:
+                    raise ValueError('The part bundle changed since preparation.')
         if route := spec.get('route'):
             for key in ('provider', 'data_policy'):
                 if hashlib.sha256(Path(route[key]).read_bytes()).hexdigest() != route[key + '_sha256']:
@@ -722,7 +784,7 @@ class Chains:
             self.deliver_pending()
 
     def watch(self, interval=60):
-        self.load_plan()
+        self.load_plan(executing=True)
         try:
             self.seams.processes()
         except ValueError as error:
@@ -768,15 +830,17 @@ class Chains:
 
     # Commands
 
-    def prepare(self, manifest, parts, first_port, inherit=None, split='interleave', options=(), routes=()):
+    def prepare(self, manifest, parts, first_port, inherit=None, split='interleave', options=(), routes=(),
+                scenario_design=None, release_root=None):
         # Prepare checks ports across tags. Keep the check and the published plan under one workspace lock.
         chain_dir = self.work / 'chains'
         chain_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (chain_dir / 'prepare.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return self._prepare(manifest, parts, first_port, inherit, split, options, routes)
+            return self._prepare(manifest, parts, first_port, inherit, split, options, routes, scenario_design, release_root)
 
-    def _prepare(self, manifest, parts, first_port, inherit, split, options, routes):
+    def _prepare(self, manifest, parts, first_port, inherit, split, options, routes, scenario_design, release_root):
+        design, options = design_options(scenario_design, options)
         routes = part_routes(routes, parts)
         environment = {key: os.environ[key] for key in (*REQUIRED_ENV, *OPTIONAL_ENV) if os.environ.get(key)}
         required = [key for key in REQUIRED_ENV if not routes or key not in ('TH_PROVIDER', 'TH_DATA_POLICY')]
@@ -818,7 +882,8 @@ class Chains:
             if (self.work / f'{self.tag}_p{k}').exists():
                 raise ValueError(f'{self.tag}_p{k} exists; use a new tag.')
         manifest = Path(manifest).resolve()
-        rows = read_json(manifest)['cases']
+        source_manifest = manifest.read_bytes()
+        rows = json.loads(source_manifest)['cases']
         if len({row['case_id'] for row in rows}) != len(rows):
             raise ValueError('A case appears more than once in the input manifest.')
         if len(rows) < parts:
@@ -862,9 +927,14 @@ class Chains:
                 if not bundle_matches(target, expected):
                     raise ValueError(f'{bundle} does not hold the cases of part {name}.')
                 self.log(name, f'packed {bundle}: {len(ids)} cases ({groups})')
+            binding = {'route': routes[name]} if routes else {}
+            if routes and design == 'emergency-v3':
+                binding = frozen_bundle(target, routes[name])
             plan_parts.append({'part': name, 'first_batch': f'{self.tag}_{name}', 'port': ports[k - 1],
-                               'bundle': bundle, 'cases': len(ids), **({'route': routes[name]} if routes else {})})
+                               'bundle': bundle, 'cases': len(ids), **binding})
         plan = {'version': VERSION, 'tag': self.tag, 'created_at': utc_now(), 'manifest': str(manifest),
+                'source_manifest_sha256': hashlib.sha256(source_manifest).hexdigest(), 'scenario_design': design,
+                **({'release_root': str(Path(release_root).resolve())} if release_root else {}),
                 'split': split, 'inherit_native': str(inherit) if inherit else None,
                 'configure_options': list(options), 'environment': environment, 'parts': plan_parts}
         write_json(self.dir / 'state.json', {'version': VERSION, 'tag': self.tag, 'updated_at': utc_now(),
@@ -873,14 +943,17 @@ class Chains:
         self.log('all', f'prepared {parts} parts ({split}) on ports {ports[0]}-{ports[-1]}')
         return 0
 
-    def start(self, watch=True):
-        plan = self.load_plan()
+    def start(self, watch=True, only=()):
+        plan = self.load_plan(executing=True)
+        selected = set(only) if only else {spec['part'] for spec in plan['parts']}
+        if len(only) != len(set(only)) or selected - {spec['part'] for spec in plan['parts']}:
+            raise ValueError('Select distinct part names from the frozen plan.')
         (self.work / 'logs').mkdir(mode=0o700, parents=True, exist_ok=True)
         launched = 0
         with self.locked_state() as state:
             for spec in plan['parts']:
                 name, part = spec['part'], state['parts'][spec['part']]
-                if part['state'] != 'new':
+                if name not in selected or part['state'] != 'new':
                     continue
                 try:
                     self.launch_first(plan, spec, part)
@@ -975,7 +1048,7 @@ class Chains:
         return 0
 
     def release(self, names=(), everything=False, amendment=None):
-        self.load_plan()
+        self.load_plan(executing=True)
         if amendment is not None:
             from sandbox.experiments.linked.batch_recovery import AMENDMENTS
 
@@ -1014,7 +1087,7 @@ class Chains:
         def note(message):
             print(f'{utc_now()} [{batch}] {message}'.rstrip(), flush=True)
 
-        plan = self.load_plan()
+        plan = self.load_plan(executing=True)
         folder = self.work / batch
         config = folder / 'run.local.json'
         if not re.fullmatch(re.escape(self.tag) + r'_p\d+(?:_r\d+)?', batch) or not config.is_file():
@@ -1117,12 +1190,15 @@ def build_parser():
     prepare.add_argument('--manifest', type=Path, required=True)
     prepare.add_argument('--parts', type=int, required=True)
     prepare.add_argument('--first-port', type=int, required=True)
+    prepare.add_argument('--release-root', type=Path, help='Repository path from which these parts will run.')
+    prepare.add_argument('--scenario-design', help='Freeze the ED design for every partition (default emergency-v2).')
     prepare.add_argument('--part-route', action='append', nargs=3, default=[], metavar=('PART', 'PROVIDER', 'POLICY'),
                          help='Existing provider and data-policy files for this part. Repeat for all parts.')
     prepare.add_argument('--inherit-native', type=Path, help='Packed bundle whose native catalogues the parts inherit.')
     prepare.add_argument('--split', choices=SPLITS, default='interleave')
-    command('start', "Run each new part's first batch with native_batch.sh, then start the watcher.").add_argument(
-        '--no-watch', action='store_true')
+    start = command('start', "Run selected new parts with native_batch.sh, then start the watcher.")
+    start.add_argument('--only', metavar='PART', nargs='+', default=[], help='Start only these frozen parts.')
+    start.add_argument('--no-watch', action='store_true')
     command('watch', 'Keep every part going until it is done or held.').add_argument(
         '--interval', type=int, default=60, help='Seconds between ticks (default 60).')
     command('status', 'One line per part with its state, batch, counts and hold code.').add_argument(
@@ -1156,9 +1232,9 @@ def main(argv=None, seams=None):
         chains = Chains(args.tag, seams=seams, echo=args.command not in {'watch', 'run-batch'})
         if args.command == 'prepare':
             return chains.prepare(args.manifest, args.parts, args.first_port, args.inherit_native, args.split, options,
-                                  args.part_route)
+                                  args.part_route, args.scenario_design, args.release_root)
         if args.command == 'start':
-            return chains.start(watch=not args.no_watch)
+            return chains.start(watch=not args.no_watch, only=args.only)
         if args.command == 'watch':
             return chains.watch(args.interval)
         if args.command == 'status':

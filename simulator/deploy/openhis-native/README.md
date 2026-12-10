@@ -83,3 +83,9 @@ Both launchers set `PATH` before their first command lookup. Each batch saves th
 | OpenJDK 17 and nginx from `install.sh` | `/usr/bin/java`, `/usr/sbin/nginx` |
 | PostgreSQL 16 server and client from `install.sh` | `initdb`, `pg_ctl`, `postgres`, `pg_isready`, `dropdb`, `createdb`, `pg_restore`, `psql` under `TH_NATIVE_PGBIN`. The client also supplies a `psql` command in `/usr/bin`. |
 | Optional NVIDIA driver utilities | `nvidia-smi` for `TH_GPUS`. GPU samples require this program on the system path. |
+
+### Starting partitions in stages
+
+For a routed comparison, prepare every part once with `--scenario-design emergency-v3`. Give each part its own OpenHIS port. Several parts may use the same GPU endpoint. Use `--part-route PART PROVIDER_JSON POLICY_JSON` for each part and optionally `--release-root REPOSITORY` to pin the execution checkout. Preparation records hashes of the source manifest, the bundle receipt and manifest, the runtime cases, and each route's provider and policy. The plan stores policy provenance separately for each part.
+
+Start the available parts with `python -m tools.batch_chains start TAG --only p1 p5 p9` from the chosen checkout's `simulator/` directory. The remaining parts stay new. The same command can be repeated safely, and `start TAG` starts all remaining new parts. Each routed v3 part receives its own partition identity from the plan when it runs or recovers. Use that same plan for the merged report.

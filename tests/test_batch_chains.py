@@ -960,3 +960,98 @@ def test_duplicate_source_case_in_manifest_is_rejected_before_packing(cohort):
     with pytest.raises(ValueError, match='more than once'):
         bc.Chains(TAG, work, host.seams()).prepare(manifest, 2, 28150)
     assert not host.calls
+
+def test_selected_parts_start_once_and_remaining_parts_join_the_same_plan(tmp_path):
+    host, chains = setup(tmp_path, parts=4, state='new')
+    original = (chains.dir / 'plan.json').read_bytes()
+    with pytest.raises(ValueError, match='distinct part'):
+        chains.start(watch=False, only=['p1', 'p5'])
+    assert host.launched == []
+    chains.start(watch=False, only=['p1', 'p3'])
+    chains.start(watch=False, only=['p1', 'p3'])
+    assert [row[0][2] for row in host.launched] == ['fict_p1', 'fict_p3']
+    assert part(chains, 'p2')['state'] == part(chains, 'p4')['state'] == 'new'
+    chains.start(watch=False)
+    assert [row[0][2] for row in host.launched] == ['fict_p1', 'fict_p3', 'fict_p2', 'fict_p4']
+    assert (chains.dir / 'plan.json').read_bytes() == original
+
+
+def test_v3_plan_binds_the_runtime_inputs_policy_and_release(cohort, monkeypatch):
+    from sandbox.experiments.linked.contracts import digest
+    from sandbox.experiments.linked.provider import check_data_policy
+
+    work, manifest = cohort
+    host = Host()
+    chains = bc.Chains(TAG, work, host.seams(), echo=False)
+    calls = chains.seams.call
+
+    def pack(argv, log, env):
+        status = calls(argv, log, env)
+        folder = Path(argv[argv.index('--output') + 1])
+        data = bc.read_json(folder / 'manifest.json')
+        for row in data['cases']:
+            row.update(data_kind='synthetic_independent', runtime_input_hash=digest(row['case_id']))
+        write(folder / 'manifest.json', data)
+        write(folder / 'bundle.json', {'version': 'fictional'})
+        return status
+
+    chains.seams.call = pack
+    routes = []
+    for i in range(2):
+        provider, policy = work / f'provider{i}.json', work / f'policy{i}.json'
+        endpoint = f'http://127.0.0.1:{22102 + i}/v1'
+        for file in (provider, policy):
+            write(file, {'endpoint': endpoint})
+        routes.append((f'p{i + 1}', provider, policy))
+    monkeypatch.setenv('TH_COMPARISON_PLAN', '/old/fixture.json')
+    monkeypatch.setenv('TH_COMPARISON_PART', 'stale')
+    assert chains.prepare(manifest, 2, 28155, routes=routes, scenario_design='emergency-v3',
+                          release_root=bc.REPOSITORY) == 0
+    plan = chains.load_plan()
+    assert plan['scenario_design'] == 'emergency-v3'
+    assert plan['source_manifest_sha256'] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+    for spec in plan['parts']:
+        route = spec['route']
+        bundle = work / spec['bundle']
+        assert spec['bundle_manifest_sha256'] == hashlib.sha256((bundle / 'manifest.json').read_bytes()).hexdigest()
+        assert spec['bundle_receipt_sha256'] == hashlib.sha256((bundle / 'bundle.json').read_bytes()).hexdigest()
+        cases = bc.read_json(bundle / 'manifest.json')['cases']
+        assert spec['runtime_case_set_sha256'] == digest(sorted((r['case_id'], r['runtime_input_hash']) for r in cases))
+        policy = bc.read_json(route['data_policy'])
+        assert route['data_policy_hash'] == digest(policy)
+        assert route['data_policy_provenance_sha256'] == digest([
+            check_data_policy('synthetic_independent', policy, route['endpoint'])])
+        env = chains.environment(plan, spec)
+        assert (env['TH_COMPARISON_PLAN'], env['TH_COMPARISON_PART']) == (str(chains.dir / 'plan.json'), spec['part'])
+        assert env['TH_SCENARIO_DESIGN'] == 'emergency-v3'
+        other = (({**plan, 'scenario_design': 'emergency-v2'}, spec),
+                 (plan, {k: v for k, v in spec.items() if k != 'route'}))
+        for other_plan, other_spec in other:
+            assert not {'TH_COMPARISON_PLAN', 'TH_COMPARISON_PART'} & chains.environment(other_plan, other_spec).keys()
+    chains.start(watch=False, only=['p2'])
+    assert len(host.launched) == 1 and host.launched[0][2]['TH_COMPARISON_PART'] == 'p2'
+    spec = plan['parts'][1]
+    batch = spec['first_batch'] + '_r1'
+    openhis = f"TH_OPENHIS_PROJECT=twinhospital-exp-smoke-fict-p2\nTH_OPENHIS_PORT={spec['port']}\n"
+    write(work / spec['first_batch'] / 'openhis.env', openhis)
+    write(work / batch / 'openhis.env', openhis)
+    write(work / batch / 'run.local.json', {'batch': batch})
+    chains.seams.call = calls
+    chains.handoff(plan, spec, batch, 'check')
+    assert chains.run_batch(batch) == 0
+    for action, _, env in host.calls:
+        if action != 'pack':
+            assert (env['TH_COMPARISON_PLAN'], env['TH_COMPARISON_PART']) == (str(chains.dir / 'plan.json'), 'p2')
+    monkeypatch.setattr(bc, 'REPOSITORY', work / 'unrelated-code')
+    with pytest.raises(ValueError, match='prepared release'):
+        chains.start(watch=False)
+    assert len(host.launched) == 1
+
+
+def test_freeze_design_accepts_older_passthrough_and_refuses_conflicts():
+    assert bc.design_options(None, ['--workers', '15', '--scenario-design=emergency-v3']) == (
+        'emergency-v3', ['--workers', '15'])
+    assert bc.design_options(None, ['--scenario-design', 'emergency-v1']) == ('emergency-v1', [])
+    assert bc.design_options(None, []) == ('emergency-v2', [])
+    with pytest.raises(ValueError, match='one ED scenario'):
+        bc.design_options('emergency-v3', ['--scenario-design', 'emergency-v2'])

@@ -17,7 +17,8 @@
 #   TH_REFERENCE, TH_MEDICATION_REFERENCE   report references (optional)
 #   TH_NATIVE_BIN      folder holding the docker stand-in (default: deploy/openhis-native/bin)
 #   TH_NATIVE_SYSTEM_PATH   system directories searched after the stand-in (optional)
-# The configuration is the ED comparison of the run guide: emergency-v2, fhir-r4,
+#   TH_SCENARIO_DESIGN   ED design selected by the chain (default: emergency-v2)
+# The configuration is the ED comparison of the run guide: the selected design, fhir-r4,
 # --medication-names-only --verify-document-facts --prescribing-diagnosis own_assessment, then the extra options.
 set -u
 umask 077
@@ -43,7 +44,7 @@ python3 -c "import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET
 [ -z "$(docker ps -aq --filter label=com.docker.compose.project=$NAME)" ] || { log "project $NAME exists"; exit 1; }
 .venv/bin/python -m handoff.inputs configure \
   --bundle "$W/$BUNDLE" --assets "$A" --provider "$TH_PROVIDER" --data-policy "$TH_DATA_POLICY" \
-  --mode comparison --scenario-design emergency-v2 --his-interface fhir-r4 --medication-names-only --verify-document-facts \
+  --mode comparison --scenario-design "${TH_SCENARIO_DESIGN:-emergency-v2}" --his-interface fhir-r4 --medication-names-only --verify-document-facts \
   --prescribing-diagnosis own_assessment "$@" \
   --batch "$B" --output "$W/$B" > "$W/logs/${B}_configure.log" 2>&1 || { log "configure failed"; err "$W/logs/${B}_configure.log"; exit 1; }
 chmod 700 "$W/$B"; install -m 600 "$TH_API_KEY_FILE" "$W/$B/api.key"
