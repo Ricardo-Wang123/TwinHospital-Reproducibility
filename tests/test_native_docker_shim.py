@@ -1,13 +1,19 @@
 """Native OpenHIS stand-in for hosts without Docker: commands, ports and the compose-derived backend."""
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 DEPLOY = Path(__file__).resolve().parents[1] / 'simulator' / 'deploy'
 COMPOSE = DEPLOY / 'openhis-experiment' / 'compose.yaml'
+DOCKER = DEPLOY / 'openhis-native' / 'bin' / 'docker'
 IDS_FORMAT = '{{ index .Config.Labels "com.docker.compose.project.config_files" }}'
+SMOKE = 'twinhospital-exp-smoke-test'
 
 
 @pytest.fixture
@@ -89,3 +95,80 @@ def test_stopped_postgres_is_reported_and_not_executed(shim, env_file, capsys):
     shim.main(smoke + ['ps', '-q', 'postgres'])
     assert capsys.readouterr().out == ''
     assert exit_code(shim, smoke + ['exec', '-T', 'postgres', 'psql', '-c', 'select 1']) == 1
+
+
+@pytest.mark.skipif(not Path('/proc/self/cmdline').exists(), reason='needs /proc')
+def test_a_pid_file_counts_only_while_its_process_is_the_service(shim, tmp_path):
+    project = shim.Project(SMOKE)
+    (project.dir / 'backend' / 'tmp').mkdir(parents=True)
+    # A stale pid file can name a recycled pid: here this test process, whose command line is not the backend.
+    (project.dir / 'backend.pid').write_text(str(os.getpid()))
+    assert project.running('backend') is None
+    backend = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)',
+                                f'-Djava.io.tmpdir={project.dir / "backend" / "tmp"}'])
+    try:
+        (project.dir / 'backend.pid').write_text(str(backend.pid))
+        assert project.running('backend') == backend.pid
+    finally:
+        backend.kill()
+        backend.wait()
+    assert project.running('backend') is None
+
+
+def test_saving_a_project_writes_the_fields_the_shell_path_reads(shim):
+    project = shim.Project(SMOKE)
+    project.meta.update(config_file=str(COMPOSE), pg_port=41150)
+    project.save()
+    assert json.loads((project.dir / 'project.json').read_text())['pg_port'] == 41150
+    assert (project.dir / 'config_file').read_text() == f'{COMPOSE}\n'
+    assert (project.dir / 'pg_port').read_text() == '41150\n'
+    assert not list(project.dir.glob('*.tmp'))
+
+
+@pytest.fixture
+def shell(shim, tmp_path):
+    """bin/docker as observation calls it, with a psql that reports its connection and arguments."""
+    if shutil.which('sh') is None or not Path('/usr/bin/python3').exists() or not Path('/proc').exists():
+        pytest.skip('needs sh, /usr/bin/python3 and /proc')
+    pgbin = tmp_path / 'pgbin'
+    pgbin.mkdir()
+    (pgbin / 'psql').write_text('#!/bin/sh\necho "$PGHOST|$PGPORT|${PGPASSWORD-unset}|$*"\n')
+    (pgbin / 'psql').chmod(0o755)
+    env = {'PATH': os.environ['PATH'], 'TH_NATIVE_STATE': os.environ['TH_NATIVE_STATE'], 'TH_NATIVE_PGBIN': str(pgbin),
+           'PGPASSWORD': 'not-for-the-socket'}
+
+    def run(*argv):
+        return subprocess.run(['sh', str(DOCKER), *argv], env=env, capture_output=True, text=True)
+    return run
+
+
+def test_the_shell_path_answers_like_the_stand_in(shim, shell, env_file):
+    listing = ['ps', '-aq', '--filter', f'label=com.docker.compose.project={SMOKE}']
+    first = shell(*listing)  # no project files yet: docker_shim.py answers
+    assert (first.returncode, first.stdout) == (0, '')
+    project = shim.Project(SMOKE)
+    project.meta.update(config_file=str(COMPOSE), pg_port=41150)
+    project.save()
+    ids = shell(*listing).stdout.split()
+    assert ids == [project.cid(s) for s in ('postgres', 'backend', 'gateway')]
+    assert shell('inspect', '--format', IDS_FORMAT, *ids).stdout.splitlines() == [str(COMPOSE)] * 3
+    assert shell('inspect', '--format', IDS_FORMAT, ids[0], 'native-other-postgres').returncode == 1
+    assert shell('compose', '-p', 'other-project', '--env-file', str(env_file), '-f', str(COMPOSE), 'ps').returncode == 2
+
+    smoke = ['compose', '-p', SMOKE, '--env-file', str(env_file), '-f', str(COMPOSE)]
+    pgdata = project.dir / 'pgdata'
+    pgdata.mkdir()
+    (pgdata / 'postmaster.pid').write_text(f'{os.getpid()}\n{pgdata}\n')  # a recycled pid
+    stopped = shell(*smoke, 'exec', '-T', 'postgres', 'psql', '-X', '-c', 'select 1')
+    assert (stopped.returncode, stopped.stdout) == (1, '') and 'not running' in stopped.stderr
+    assert shell(*smoke, 'ps', '-q', 'postgres').stdout == ''
+    postmaster = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)', '-D', str(pgdata)])
+    try:
+        (pgdata / 'postmaster.pid').write_text(f'{postmaster.pid}\n{pgdata}\n')
+        assert shell(*smoke, 'ps', '-q', 'postgres').stdout == f'{project.cid("postgres")}\n'
+        psql = shell(*smoke, 'exec', '-T', 'postgres', 'psql', '-X', '-c', 'select 1')
+        assert psql.returncode == 0
+        assert psql.stdout == f'{pgdata}|41150|unset|-X -c select 1\n'
+    finally:
+        postmaster.kill()
+        postmaster.wait()

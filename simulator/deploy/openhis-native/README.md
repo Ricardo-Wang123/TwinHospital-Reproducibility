@@ -24,11 +24,16 @@ python3 deploy/openhis-experiment/manage.py up
 | `postgres:16.2` image and its data volume | Distribution PostgreSQL 16, one cluster per project in `pgdata/`, run by `thpg` |
 | `upgrade` service | `openhis-seed/run-upgrades.sh` on every `up` |
 | `eclipse-temurin:17-jre` backend | Distribution OpenJDK 17 with the backend command and environment read from `compose.yaml` |
-| `nginx:1.27-alpine` gateway | Distribution nginx with `proxy.conf`, listening on the project's port |
+| `nginx:1.27-alpine` gateway | Distribution nginx with `proxy.conf`, listening on the project's port; workers run as `www-data` |
 | Isolated Docker networks | Loopback ports only |
 | Compose labels | `project.json`, which records the `compose.yaml` path of the first `up` |
+| `docker compose exec postgres psql` | `psql` over the cluster's Unix socket in `pgdata/`, where local connections are trusted |
 
 A project's first `up` binds it to the checkout that ran it, as Compose labels do. `manage.py` refuses that project from any other checkout.
+
+Native observation runs each SQL statement as three Docker calls: `docker ps` and `docker inspect` for the ownership check in `manage.py`, then `compose exec psql`. `bin/docker` answers these three forms in the shell, from the one-line files `config_file` and `pg_port` that `docker_shim.py` writes beside `project.json`; any other call goes to `docker_shim.py`. On the GPU server this cut the cost of one statement from about 98 ms (three Python starts and a password login over TCP) to about 14 ms.
+
+A service counts as running only while its pid file names a process whose command line holds the project's own folder (`pgdata`, `backend/tmp` or `nginx`). A stale pid file whose pid now belongs to another process is ignored, and `stop` never signals that process.
 
 ## Ports and state
 
@@ -45,6 +50,7 @@ Projects other than `twinhospital-exp` need a name `twinhospital-exp-smoke-*` an
 | `TH_NATIVE_STATE` | `/srv/twinhospital-native/projects` | Project state |
 | `TH_NATIVE_PGBIN` | `/usr/lib/postgresql/16/bin` | PostgreSQL programs |
 | `TH_NATIVE_PG_USER` | `thpg` | Account that runs PostgreSQL |
+| `TH_NATIVE_GATEWAY_USER` | `www-data` | Account of the nginx worker processes |
 
 `manage.py stop` (`docker compose stop`) stops the gateway, the backend and PostgreSQL, and keeps the state.
 

@@ -16,7 +16,9 @@ Supported:
   docker ps -aq --filter label=com.docker.compose.project=P
   docker inspect --format '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' ID...
 
-`bin/docker` runs this file; put that folder first on PATH. See README.md beside this file.
+`bin/docker` answers the docker ps, docker inspect and compose exec psql calls that native observation
+makes around every SQL statement itself, and runs this file for everything else; put that folder first
+on PATH. See README.md beside this file.
 """
 import json
 import os
@@ -29,6 +31,8 @@ from pathlib import Path
 STATE = Path(os.environ.get('TH_NATIVE_STATE', '/srv/twinhospital-native/projects'))
 PGBIN = Path(os.environ.get('TH_NATIVE_PGBIN', '/usr/lib/postgresql/16/bin'))
 PG_USER = os.environ.get('TH_NATIVE_PG_USER', 'thpg')
+# nginx workers drop root; they need only the loopback ports and their temp folders.
+GATEWAY_USER = os.environ.get('TH_NATIVE_GATEWAY_USER', 'www-data')
 DB = 'openhis_205_local'
 SERVICES = ('postgres', 'backend', 'gateway')
 PROJECT_NAME = r'twinhospital-exp(?:-smoke-[a-z0-9-]+)?'
@@ -43,6 +47,8 @@ def fail(message, code=2):
 def port_free(port):
     import socket
     with socket.socket() as s:
+        # The services set SO_REUSEADDR, so a port whose old connections are in TIME_WAIT is free for them.
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(('127.0.0.1', port))
         except OSError:
@@ -50,13 +56,18 @@ def port_free(port):
     return True
 
 
-def alive(pid_file):
+def alive(pid_file, marker):
+    """The pid in pid_file while that process is still the service: its command line names marker.
+
+    A pid file left behind by a crash or a container restart can name a pid that now belongs to
+    another user's process; that pid is never reported, so it is never signalled.
+    """
     try:
         pid = int(Path(pid_file).read_text().split()[0])
-        os.kill(pid, 0)
-        return pid
+        cmdline = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
     except (OSError, ValueError, IndexError):
         return None
+    return pid if marker in cmdline else None
 
 
 class Project:
@@ -70,23 +81,37 @@ class Project:
     def save(self):
         self.dir.mkdir(mode=0o711, parents=True, exist_ok=True)
         os.chmod(self.dir, 0o711)
-        tmp = self.meta_file.with_suffix('.tmp')
-        tmp.write_text(json.dumps(self.meta, indent=1))
-        tmp.replace(self.meta_file)
+        # project.json, plus one-line copies of the two fields that the shell path in bin/docker reads.
+        files = {'project.json': json.dumps(self.meta, indent=1),
+                 'config_file': f"{self.meta.get('config_file', '')}\n",
+                 'pg_port': f"{self.meta.get('pg_port', '')}\n"}
+        for name, text in files.items():
+            tmp = self.dir / (name + '.tmp')
+            tmp.write_text(text)
+            tmp.replace(self.dir / name)
 
     # Ids are stable strings, so manage.py can pass them back to inspect.
     def cid(self, service):
         return f'native-{self.name}-{service}'
 
     def running(self, service):
+        # Each service's command line names its own folder in this project: pgdata, backend/tmp, nginx.
         if service == 'postgres':
-            return alive(self.dir / 'pgdata' / 'postmaster.pid')
-        return alive(self.dir / f'{service}.pid')
+            return alive(self.dir / 'pgdata' / 'postmaster.pid', str(self.dir / 'pgdata'))
+        folder = {'backend': 'backend/tmp', 'gateway': 'nginx'}[service]
+        return alive(self.dir / f'{service}.pid', str(self.dir / folder))
 
-    def pg_env(self, secrets):
-        return {**os.environ, 'PGHOST': '127.0.0.1', 'PGPORT': str(self.meta['pg_port']),
-                'PGPASSWORD': secrets['DB_PASSWORD'], 'PGUSER': 'postgres', 'PGDATABASE': DB,
-                'TZ': 'Asia/Shanghai'}
+    def pg_env(self, secrets=None):
+        """With secrets, over TCP with the password, as the compose services connect. Without, over the
+        Unix socket in pgdata, where local connections are trusted, as psql in the container connects."""
+        env = {**os.environ, 'PGPORT': str(self.meta['pg_port']), 'PGUSER': 'postgres', 'PGDATABASE': DB,
+               'TZ': 'Asia/Shanghai'}
+        if secrets is None:
+            env.pop('PGPASSWORD', None)
+            env['PGHOST'] = str(self.dir / 'pgdata')
+        else:
+            env.update(PGHOST='127.0.0.1', PGPASSWORD=secrets['DB_PASSWORD'])
+        return env
 
 
 def read_env_file(path):
@@ -198,7 +223,9 @@ def up(project, compose_file, env_file):
         pgdata.mkdir(mode=0o700)
         shutil.chown(pgdata, PG_USER, PG_USER)
         pwfile = d / 'pw.tmp'
-        pwfile.write_text(secrets['DB_PASSWORD'] + '\n')
+        pwfile.unlink(missing_ok=True)
+        with os.fdopen(os.open(pwfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
+            f.write(secrets['DB_PASSWORD'] + '\n')
         shutil.chown(pwfile, PG_USER, PG_USER)
         try:
             run_as_pg([PGBIN / 'initdb', '-D', pgdata, '-U', 'postgres', '--pwfile', pwfile, '-E', 'UTF8',
@@ -223,6 +250,9 @@ def up(project, compose_file, env_file):
     env = project.pg_env(secrets)
     wait_for(lambda: subprocess.run([PGBIN / 'pg_isready', '-q'], env=env).returncode == 0, 'PostgreSQL', 120)
     if not meta.get('seed_restored'):
+        # A restore that stopped part-way leaves its database behind; that step starts again from empty.
+        subprocess.run([PGBIN / 'dropdb', '--if-exists', '-U', 'postgres', DB], env={**env, 'PGDATABASE': 'postgres'},
+                       check=True)
         subprocess.run([PGBIN / 'createdb', '-U', 'postgres', DB], env={**env, 'PGDATABASE': 'postgres'}, check=True)
         subprocess.run([PGBIN / 'pg_restore', '--exit-on-error', '--no-owner', '--no-privileges', '-U', 'postgres',
                         '-d', DB, source / 'openhis-seed/openhis_300_seed.dump'], env=env, check=True)
@@ -252,8 +282,11 @@ def up(project, compose_file, env_file):
     ngx = d / 'nginx'
     for sub in ('client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'):
         (ngx / sub).mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Workers buffer large request and response bodies here, such as the history import.
+        shutil.chown(ngx / sub, GATEWAY_USER)
     (ngx / 'nginx.conf').write_text(
-        f"user root;\nworker_processes 2;\npid {d / 'gateway.pid'};\nerror_log {d / 'logs' / 'gateway.log'} warn;\n"
+        f"user {GATEWAY_USER};\nworker_processes 2;\npid {d / 'gateway.pid'};\n"
+        f"error_log {d / 'logs' / 'gateway.log'} warn;\n"
         "events { worker_connections 1024; }\nhttp {\n"
         f"  client_body_temp_path {ngx / 'client_body'}; proxy_temp_path {ngx / 'proxy'};\n"
         f"  fastcgi_temp_path {ngx / 'fastcgi'}; uwsgi_temp_path {ngx / 'uwsgi'}; scgi_temp_path {ngx / 'scgi'};\n"
@@ -272,8 +305,9 @@ def up(project, compose_file, env_file):
             with opener.open(f'http://127.0.0.1:{meta["gateway_port"]}/actuator/health', timeout=5) as r:
                 return r.status == 200 and json.load(r).get('status') == 'UP'
         except Exception:
-            if not project.running('backend'):
-                fail('the backend exited; see ' + str(d / 'logs' / 'backend.log'), 1)
+            for service in ('backend', 'gateway'):
+                if not project.running(service):
+                    fail(f'the {service} exited; see ' + str(d / 'logs' / f'{service}.log'), 1)
             return False
     wait_for(healthy, 'OpenHIS backend', 600)
     print(f'{project.name}: postgres 127.0.0.1:{meta["pg_port"]}, backend 127.0.0.1:{meta["backend_port"]}, '
@@ -287,13 +321,22 @@ def stop(project):
     d = project.dir
     if project.running('gateway'):
         subprocess.run(['nginx', '-p', d / 'nginx', '-c', d / 'nginx' / 'nginx.conf', '-s', 'quit'], check=False)
+    # running() names only a pid whose command line is this project's service, so no other process is signalled.
     pid = project.running('backend')
-    if pid:
-        os.killpg(pid, signal.SIGTERM)
-        for _ in range(60):
-            if not project.running('backend'):
+    for sig, seconds in ((signal.SIGTERM, 60), (signal.SIGKILL, 10)):
+        if not pid:
+            break
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            break
+        for _ in range(seconds):
+            pid = project.running('backend')
+            if not pid:
                 break
             time.sleep(1)
+    if not project.running('backend'):
+        (d / 'backend.pid').unlink(missing_ok=True)
     if project.running('postgres'):
         run_as_pg([PGBIN / 'pg_ctl', '-D', d / 'pgdata', '-m', 'fast', '-w', 'stop'], stdout=subprocess.DEVNULL)
 
@@ -338,7 +381,7 @@ def compose(argv):
             fail('only "exec -T postgres psql ..." is supported')
         if not p.running('postgres'):
             fail('service "postgres" is not running', 1)
-        os.execve(str(PGBIN / 'psql'), ['psql', *rest[3:]], p.pg_env(read_env_file(env_file)))
+        os.execve(str(PGBIN / 'psql'), ['psql', *rest[3:]], p.pg_env())
     else:
         fail(f'unsupported compose command {cmd}')
 

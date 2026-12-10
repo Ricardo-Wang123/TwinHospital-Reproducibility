@@ -1,3 +1,97 @@
 #!/bin/sh
 # Docker stand-in for hosts without Docker: put this folder first on PATH. See ../README.md.
+#
+# Native observation runs every SQL statement as three calls: docker ps and docker inspect (the
+# ownership check in manage.py), then compose exec psql. Those forms are answered here, without
+# starting Python; any other call, and any form not recognised here, goes to docker_shim.py.
+# Both read the same project files, which docker_shim.py writes.
+state=${TH_NATIVE_STATE:-/srv/twinhospital-native/projects}
+state=${state%/}
+pgbin=${TH_NATIVE_PGBIN:-/usr/lib/postgresql/16/bin}
+
+# A project the stand-in manages: twinhospital-exp, or twinhospital-exp-smoke-<a-z, 0-9, ->.
+ours() {
+    case $1 in twinhospital-exp | twinhospital-exp-smoke-?*) ;; *) return 1 ;; esac
+    case $1 in *[!a-z0-9-]*) return 1 ;; esac
+}
+
+# Its PostgreSQL runs: the postmaster's command line names this project's pgdata, so a recycled pid
+# in a stale postmaster.pid does not count.
+pg_up() {
+    pid=
+    { read -r pid < "$state/$1/pgdata/postmaster.pid"; } 2>/dev/null
+    case $pid in '' | *[!0-9]*) return 1 ;; esac
+    case $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) in *"$state/$1/pgdata"*) return 0 ;; esac
+    return 1
+}
+
+field() {  # a one-line project file, or failure if docker_shim.py has not written it
+    value=
+    [ -f "$state/$1/$2" ] || return 1
+    read -r value < "$state/$1/$2" || :
+}
+
+case $1 in
+ps)
+    # docker ps -aq --filter label=com.docker.compose.project=P
+    if [ $# -eq 4 ] && [ "$2" = -aq ] && [ "$3" = --filter ]; then
+        p=${4#label=com.docker.compose.project=}
+        if [ "$p" != "$4" ] && ours "$p" && field "$p" config_file; then
+            [ -z "$value" ] || printf 'native-%s-%s\n' "$p" postgres "$p" backend "$p" gateway
+            exit 0
+        fi
+    fi ;;
+inspect)
+    # docker inspect --format '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' ID...
+    if [ $# -ge 4 ] && [ "$2" = --format ]; then
+        case $3 in *com.docker.compose.project.config_files*)
+            out= n=0 known=yes
+            for id do
+                n=$((n + 1))
+                [ $n -le 3 ] && continue
+                case $id in
+                    native-*-postgres) p=${id#native-}; p=${p%-postgres} ;;
+                    native-*-backend) p=${id#native-}; p=${p%-backend} ;;
+                    native-*-gateway) p=${id#native-}; p=${p%-gateway} ;;
+                    *) known=; break ;;
+                esac
+                if ours "$p" && field "$p" config_file; then
+                    out="$out$value
+"
+                else
+                    known=; break
+                fi
+            done
+            if [ -n "$known" ]; then
+                printf '%s' "$out"
+                exit 0
+            fi ;;
+        esac
+    fi ;;
+compose)
+    # docker compose -p P --env-file F -f C ps -q postgres
+    # docker compose -p P --env-file F -f C exec -T postgres psql ARGS...
+    if [ $# -ge 10 ] && [ "$2" = -p ] && [ "$4" = --env-file ] && [ "$6" = -f ] && ours "$3" \
+            && field "$3" pg_port && [ -n "$value" ]; then
+        port=$value
+        if [ $# -eq 10 ] && [ "$8" = ps ] && [ "$9" = -q ] && [ "${10}" = postgres ]; then
+            if pg_up "$3"; then
+                printf 'native-%s-postgres\n' "$3"
+            fi
+            exit 0
+        fi
+        if [ $# -ge 11 ] && [ "$8" = exec ] && [ "$9" = -T ] && [ "${10}" = postgres ] && [ "${11}" = psql ]; then
+            if ! pg_up "$3"; then
+                echo 'docker (native stand-in): service "postgres" is not running' >&2
+                exit 1
+            fi
+            # Like psql inside the container: the local socket, where connections are trusted.
+            PGHOST=$state/$3/pgdata PGPORT=$port PGUSER=postgres PGDATABASE=openhis_205_local TZ=Asia/Shanghai
+            export PGHOST PGPORT PGUSER PGDATABASE TZ
+            unset PGPASSWORD
+            shift 11
+            exec "$pgbin/psql" "$@"
+        fi
+    fi ;;
+esac
 exec /usr/bin/python3 -I -S "${0%/*}/../docker_shim.py" "$@"

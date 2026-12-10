@@ -26,7 +26,7 @@ R=${TH_REPO:-$(cd "$(dirname "$0")/../.." && pwd)}
 : "${TH_WORK:?}" "${TH_OPENHIS_ASSETS:?}" "${TH_PROVIDER:?}" "${TH_DATA_POLICY:?}" "${TH_API_KEY_FILE:?}"
 W=$TH_WORK
 A=$TH_OPENHIS_ASSETS
-NAME=twinhospital-exp-smoke-$(echo "$B" | tr '_' '-')
+NAME=twinhospital-exp-smoke-$(echo "$B" | tr 'A-Z_' 'a-z-')
 export PATH=${TH_NATIVE_BIN:-$R/simulator/deploy/openhis-native/bin}:$PATH TZ=Asia/Shanghai
 export TH_OPENHIS_PROJECT=$NAME TH_OPENHIS_PORT=$PORT TH_OPENHIS_ASSETS=$A
 cd "$R/simulator"
