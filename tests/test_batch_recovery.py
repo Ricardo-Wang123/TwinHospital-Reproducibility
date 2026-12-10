@@ -848,6 +848,49 @@ def test_the_lock_release_amendment_reruns_only_lock_refusals(tmp_path, monkeypa
         batch_recovery.planned_code_hashes({**current, 'code_hashes': {**new, 'continuation.py': '9' * 64}})
 
 
+def test_the_second_lock_release_amendment_also_reruns_refusals_recorded_as_driver_errors(tmp_path, monkeypatch):
+    from sandbox.experiments.linked import run_batch
+
+    first, second = 'continuation_lock_release_v1', 'continuation_lock_release_v2'
+    files = batch_recovery.AMENDMENTS[second]['files']
+    assert files == batch_recovery.AMENDMENTS[first]['files']
+    old = {**dict.fromkeys(files, '1' * 64), 'run_batch.py': '3' * 64}
+    new = {**old, **dict.fromkeys(files, '2' * 64)}
+    refusal = batch_recovery.CONTINUATION_LOCK_REFUSAL
+    refused = tmp_path / 'runs' / 'refused' / 'run.json'
+    write(refused, {'status': 'failed', 'failure_reason': refusal})
+
+    def driver_error(config_id, reason, attempt=1):
+        """run_batch's record of a dispatch that raised before the attempt saved a run: no result_path."""
+        return {'status': 'driver_error', 'config_id': config_id, 'error_type': 'ValueError',
+                'failure_reason': reason, 'dispatch_number': 2, 'attempt_number': attempt}
+
+    technical = {'status': 'failed', 'config_id': 'c1', 'error_type': 'ModelCallError', 'attempt_number': 1,
+                 'technical_failure_code': 'fixture_technical_failure', 'fresh_retry_queued': True}
+    records = {
+        # A fresh retry after a technical failure, refused at its second dispatch.
+        ('fixture-a', 'P1'): driver_error('c1', refusal, attempt=2),
+        ('fixture-a', 'P2'): driver_error('c2', refusal),
+        ('fixture-b', 'P1'): {'status': 'failed', 'config_id': 'c1', 'result_path': str(refused)},
+        ('fixture-b', 'P2'): driver_error('c2', 'Fictional dispatch fault')}
+    source = closed_batch(tmp_path, 'source', records, code=old, prior={('fixture-a', 'P1'): [technical]})
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: new)
+
+    def planned(name):
+        plan = batch_recovery.build_plan(source, amendment=name)
+        return plan, {(row['case_id'], row['profile']): (row['recovery_reason'], row['source_status'],
+                                                         row['prior_technical_attempts']) for row in plan['assignments']}
+
+    # The first rule saw only the failed run.
+    assert planned(first)[1] == {('fixture-b', 'P1'): ('amendment_rerun', 'failed', 0)}
+    plan, rows = planned(second)
+    assert rows == {('fixture-a', 'P1'): ('amendment_rerun', 'driver_error', 1),
+                    ('fixture-a', 'P2'): ('amendment_rerun', 'driver_error', 0),
+                    ('fixture-b', 'P1'): ('amendment_rerun', 'failed', 0)}
+    assert plan['kept_final_statuses'] == {'driver_error': 1}
+    assert plan['code_amendment']['id'] == second and plan['code_amendment']['files'] == list(files)
+
+
 def test_a_recovery_of_an_amendment_batch_continues_under_its_amendment(tmp_path, monkeypatch):
     from sandbox.experiments.linked import run_batch
 
