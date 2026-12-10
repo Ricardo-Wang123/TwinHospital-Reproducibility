@@ -496,7 +496,9 @@ def test_parameter_files_from_v11_keep_their_values_and_pick_up_the_two_new_cost
     assert loaded == {**P, 'writing_words_per_minute': 80}
 
 
-def test_final_batches_reports_only_the_latest_trace_for_each_assignment(tmp_path):
+def final_lineage(tmp_path):
+    """A fictional first batch with a completed, a driver-error and a stopped assignment, and the recovery batch
+    that reruns the stopped one."""
     from sandbox.experiments.linked import batch_recovery
 
     def write(path, value):
@@ -528,13 +530,18 @@ def test_final_batches_reports_only_the_latest_trace_for_each_assignment(tmp_pat
     records = {old: trace(first, old), brief: {'status': 'driver_error', 'config_id': brief},
                post: {'config_id': post, 'status': 'stopped_provider', 'result_path': 'unused-obsolete-file'}}
     write(first / 'batch_summary.json', {'cases': [{'case_id': cid, 'attempts': records}]})
-    with pytest.raises(ValueError, match='still has assignments to recover'):
-        timeline.main([str(first), '--final-batches', '--output', str(tmp_path/'timeline.json')])
     plan = batch_recovery.build_plan(first)
     write(last / 'specification.json', {**spec, 'batch': last.name, 'linked_acceptance': {
         **spec['linked_acceptance'], 'planned_unique_encounters': 1, 'assignment_plan': plan}})
     write(last / 'batch_summary.json', {'cases': [{'case_id': cid, 'attempts': {post: trace(last, post, 2)},
         'prior_attempts': {post: [{'result_path': 'unused-fresh-attempt'}]}}]})
+    return first, last, cid, levels
+
+
+def test_final_batches_reports_only_the_latest_trace_for_each_assignment(tmp_path):
+    first, last, cid, (old, _, post) = final_lineage(tmp_path)
+    with pytest.raises(ValueError, match='still has assignments to recover'):
+        timeline.main([str(first), '--final-batches', '--output', str(tmp_path/'timeline.json')])
     args = ['--final-batches', '--draws', '0', '--output', str(tmp_path/'timeline.json')]
     result = timeline.main([str(last), *args])
     assert result['final_batch_coverage'] == {'final_assignments': 3, 'with_trace': 2, 'without_trace': 1}

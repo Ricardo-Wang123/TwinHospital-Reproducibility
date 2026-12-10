@@ -54,6 +54,11 @@ def _final_records(tip):
 
 def final_runs(tips, coverage, partition_plan=None):
     """Yield each selected trace once. A failed final assignment can have no saved trace."""
+    return (run for _, _, run in final_attempts(tips, coverage, partition_plan))
+
+
+def final_attempts(tips, coverage, partition_plan=None):
+    """Yield the final record row, trace path and trace of each selected assignment with a saved trace."""
     first, cases = None, set()
     partitions = []
     for tip in tips:
@@ -92,6 +97,6 @@ def final_runs(tips, coverage, partition_plan=None):
             if any(run.get(k) != value for k, value in expected.items()):
                 raise ValueError('The selected trace differs from its frozen assignment or recorded outcome.')
             coverage['with_trace'] += 1
-            yield run
+            yield row, path, run
     if partition_plan is not None:
         partition_plan.require_complete(partitions)

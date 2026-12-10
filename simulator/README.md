@@ -255,6 +255,25 @@ The encounter journal holds an exclusive directory lock through each dispatch an
 
 Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed native plan binds each part to its cases and authorized endpoint before model calls. For the 100-case paper comparison, run `python -m sandbox.experiments.linked.native_partition register-study --plan PLAN` from the installed release's simulator directory before starting any part. Supply the same `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)
 
+After `final` and the reports, compute the [analysis plan](../study/EMERGENCY_V3.md#analysis-plan) with `handoff/post_run_analysis.py`. Run it by path from `simulator/`. `PYTHONPATH` names the simulator folder whose code a step uses: main's verifier is v3.2, and the registered release's is v3.1.
+
+```sh
+export PYTHONPATH="$PWD"
+A=handoff/post_run_analysis.py
+.venv/bin/python $A select TIPS... --partition-plan PLAN --output selection.private.json
+.venv/bin/python $A notes selection.private.json --output notes_v32.private.json
+PYTHONPATH="$RELEASE/simulator" .venv/bin/python $A notes selection.private.json --output notes_v31.private.json
+.venv/bin/python $A analyze --rows REPORT/assignments.private.json --summary REPORT/summary.json \
+  --selection selection.private.json --notes notes_v32.private.json --notes-v31 notes_v31.private.json \
+  --output analysis.private.json
+```
+
+- Run `select` and `analyze` once on the final tips for the primary analysis, and once on the registered batches' tips with their report for the study as registered.
+- `select` follows attempt records as the report does, so it never reads a saved trace that no record links. The note verifier's own command scores every `run.json` in a folder, so give it explicit files for study data.
+- `analyze` checks that its A and C estimates and 95% intervals equal the registered report's, and takes the Bonferroni-adjusted intervals from the same draws.
+- `review` takes the same inputs as `analyze` with `--output-dir` and writes the blinded clinician workbook and its private key. The workbook shows sampled statements with the evidence visible when they were written, and the reference label of each case that most workflows miss. It names no arm or workflow.
+- Every step writes a private file and prints counts only.
+
 ### Run a comparison as recovery chains
 
 On a Linux host with [native OpenHIS](deploy/openhis-native/README.md), `tools.batch_chains` runs a whole comparison as several recovery chains, one per OpenHIS instance and port. Each part's first batch runs through `tools/native_batch.sh`. When a batch ends, the watcher closes it after a runner exit, reconciles an instance it left quarantined, then plans, checks and runs the next batch, `TAG_pK_rJ`, until every assignment of the part has a final result. The tool reads only statuses, counts, stop codes, error lines of `handoff.run` and file existence from the batches, and prints no case content.
