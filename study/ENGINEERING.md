@@ -69,6 +69,8 @@ Drug lookup, which the user asked for:
 - Lookup splits into `find_drug` (grouped by ingredient) and `list_products`.
 - Signing selects product IDs. The system restores the names, so copying errors cannot occur.
 
+[INGREDIENT_PRESCRIBING.md](INGREDIENT_PRESCRIBING.md) proposes the `emergency-v3` version of this lookup: the prescriber chooses an ingredient and a route, and the system binds the product.
+
 Physician and AI tool: today both can be the same model, the tool can do a subset of what the physician does, and chart reading costs the physician almost nothing. Proposal: the same evidence, but different costs and tools.
 
 ## Model precision
@@ -115,6 +117,6 @@ The interface reads one compact replay-event JSON exported from traces. Public p
 ## Decisions for the user
 
 1. May the prescribing AI tool (factor B) read the chart and scan all of it?
-2. Should the main name measure move from literal names to ingredients?
+2. Should the main name measure move from literal names to ingredients? The name-based report now gives names, ingredients, and ingredients with route class side by side ([ingredient levels](../results/README.md#emergency-department-study)).
 3. Is the reading budget enforced during the run, or only computed afterwards?
 4. Should the trial compare thinking on and off?
