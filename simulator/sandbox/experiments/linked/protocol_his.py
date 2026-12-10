@@ -28,7 +28,7 @@ class PaperProtocolPort:
         return json.loads(self.state_path.read_text()) if self.state_path.exists() else {'protocol_version':PROTOCOL_VERSION,'queues':{},'attestations':{},'queue_idempotency':{},'staff_registry':{}}
     def preflight_order(self,prescription,*,require_unique=False):
         return self.native.preflight_order(prescription,require_unique=require_unique)
-    def _save(self):write_private(self.state_path,self.state)
+    def _save(self):write_private(self.state_path,self.state,indent=None)
     def _event(self,row):
         fd=os.open(self.journal,os.O_CREAT|os.O_APPEND|os.O_WRONLY,0o600)
         with os.fdopen(fd,'a') as f:f.write(json.dumps(row,ensure_ascii=False)+'\n')
