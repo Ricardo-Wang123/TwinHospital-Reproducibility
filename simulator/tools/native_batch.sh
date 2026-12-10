@@ -16,18 +16,19 @@
 #   TH_DIAGNOSIS_ROWS  rows cln_condition_definition must then hold (required with TH_DIAGNOSIS_SQL)
 #   TH_REFERENCE, TH_MEDICATION_REFERENCE   report references (optional)
 #   TH_NATIVE_BIN      folder holding the docker stand-in (default: deploy/openhis-native/bin)
+#   TH_NATIVE_SYSTEM_PATH   system directories searched after the stand-in (optional)
 # The configuration is the ED comparison of the run guide: emergency-v2, fhir-r4,
 # --medication-names-only --verify-document-facts --prescribing-diagnosis own_assessment, then the extra options.
 set -u
 umask 077
+R=${TH_REPO:-$(cd "$(/usr/bin/dirname "$0")/../.." && pwd)}
+export PATH="${TH_NATIVE_BIN:-$R/simulator/deploy/openhis-native/bin}:${TH_NATIVE_SYSTEM_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}" TZ=Asia/Shanghai
 [ $# -ge 3 ] || { sed -n '2,4p' "$0"; exit 2; }
 B=$1; PORT=$2; BUNDLE=$3; shift 3
-R=${TH_REPO:-$(cd "$(dirname "$0")/../.." && pwd)}
 : "${TH_WORK:?}" "${TH_OPENHIS_ASSETS:?}" "${TH_PROVIDER:?}" "${TH_DATA_POLICY:?}" "${TH_API_KEY_FILE:?}"
 W=$TH_WORK
 A=$TH_OPENHIS_ASSETS
 NAME=twinhospital-exp-smoke-$(echo "$B" | tr 'A-Z_' 'a-z-')
-export PATH=${TH_NATIVE_BIN:-$R/simulator/deploy/openhis-native/bin}:$PATH TZ=Asia/Shanghai
 export TH_OPENHIS_PROJECT=$NAME TH_OPENHIS_PORT=$PORT TH_OPENHIS_ASSETS=$A
 cd "$R/simulator"
 mkdir -p "$W/logs"

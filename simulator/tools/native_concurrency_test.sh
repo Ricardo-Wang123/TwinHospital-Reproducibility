@@ -13,9 +13,10 @@
 #   TH_VLLM_URL         vLLM base URL to sample (optional), TH_GPUS GPU indices to sample (optional)
 set -u
 umask 077
+R=${TH_REPO:-$(cd "$(/usr/bin/dirname "$0")/../.." && pwd)}
+export PATH="${TH_NATIVE_BIN:-$R/simulator/deploy/openhis-native/bin}:${TH_NATIVE_SYSTEM_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
 [ $# -ge 4 ] || { sed -n '2,3p' "$0"; exit 2; }
 TAG=$1; N=$2; OFFSET=$3; PORT0=$4; shift 4
-R=${TH_REPO:-$(cd "$(dirname "$0")/../.." && pwd)}
 : "${TH_WORK:?}" "${TH_MANIFEST:?}" "${TH_OPENHIS_ASSETS:?}"
 W=$TH_WORK
 cd "$R/simulator"

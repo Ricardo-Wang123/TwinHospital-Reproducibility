@@ -160,7 +160,7 @@ def shell(shim, tmp_path):
            'PGPASSWORD': 'not-for-the-socket'}
 
     def run(*argv):
-        return subprocess.run(['sh', str(DOCKER), *argv], env=env, capture_output=True, text=True)
+        return subprocess.run([str(DOCKER), *argv], env=env, capture_output=True, text=True)
     return run
 
 
@@ -194,3 +194,52 @@ def test_the_shell_path_answers_like_the_stand_in(shim, shell, env_file):
     finally:
         postmaster.kill()
         postmaster.wait()
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='native batch launchers use Linux system programs')
+@pytest.mark.parametrize('launcher', ['native_batch.sh', 'native_concurrency_test.sh'])
+@pytest.mark.parametrize('custom_path', [False, True])
+def test_native_launchers_replace_the_inherited_path(tmp_path, launcher, custom_path):
+    sim = tmp_path / 'simulator'
+    script = sim / 'tools' / launcher
+    script.parent.mkdir(parents=True)
+    shutil.copyfile(DEPLOY.parent / 'tools' / launcher, script)
+    work = tmp_path / 'work'
+    (work / 'bundle').mkdir(parents=True)
+    manifest = work / 'fixture.json'
+    manifest.write_text(json.dumps({'cases': [{'group': 'fictional', 'path': 'case.json'}]}))
+    env = {'PATH': str(tmp_path / 'empty'), 'TH_WORK': str(work), 'TH_MANIFEST': str(manifest),
+           'TH_OPENHIS_ASSETS': str(work), 'TH_PROVIDER': str(manifest),
+           'TH_DATA_POLICY': str(manifest), 'TH_API_KEY_FILE': str(manifest)}
+    system = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+    standin = sim / 'deploy' / 'openhis-native' / 'bin'
+    if custom_path:
+        system = env['TH_NATIVE_SYSTEM_PATH'] = '/usr/bin:/bin'
+        standin = tmp_path / 'custom-bin'
+        env['TH_NATIVE_BIN'] = str(standin)
+    expected = f'{standin}:{system}'
+
+    standin.mkdir(parents=True)
+    docker = standin / 'docker'
+    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$PATH" > "$TH_WORK/docker.path"\n')
+    docker.chmod(0o755)
+    runner = sim / '.venv' / 'bin' / 'python'
+    runner.parent.mkdir(parents=True)
+    runner.write_text('#!/bin/sh\nprintf "%s\\n" "$PATH" > "$TH_WORK/runner.path"\n'
+                      '[ "$3" = configure ] || exit 1\nmkdir "$TH_WORK/fixture"\n')
+    runner.chmod(0o755)
+
+    def launch(*args):
+        return subprocess.run(['/bin/bash', str(script), *args], env=env, capture_output=True, text=True)
+
+    usage = launch()
+    assert usage.returncode == 2 and 'Usage:' in usage.stdout and usage.stderr == ''
+    if launcher == 'native_batch.sh':
+        result = launch('fixture', '0', 'bundle')
+        assert result.returncode == 1 and 'provision failed' in result.stdout
+        assert (work / 'docker.path').read_text().strip() == expected
+        assert f'PATH={expected}' in (work / 'fixture' / 'openhis.env').read_text().splitlines()
+    else:
+        result = launch('fixture', '1', '0', '28150')
+        assert result.returncode == 1 and 'pack inputs-fixture-b1 failed' in result.stdout
+    assert (work / 'runner.path').read_text().strip() == expected

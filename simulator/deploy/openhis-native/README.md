@@ -10,10 +10,10 @@ Run `install.sh` as root on Ubuntu 24.04. It installs PostgreSQL 16, OpenJDK 17 
 
 ## Use
 
-Put `bin/` first on `PATH` and set the usual variables. Every `handoff.run` step and `manage.py` command then works as with Docker.
+From `simulator/`, put the stand-in and system programs on `PATH` and select the project.
 
 ```sh
-export PATH="$PWD/deploy/openhis-native/bin:$PATH"            # from simulator/
+export PATH="${TH_NATIVE_BIN:-$PWD/deploy/openhis-native/bin}:${TH_NATIVE_SYSTEM_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
 export TH_OPENHIS_ASSETS=/path/to/openhis-reader
 export TH_OPENHIS_PROJECT=twinhospital-exp-smoke-example TH_OPENHIS_PORT=28150
 python3 deploy/openhis-experiment/manage.py up
@@ -51,6 +51,8 @@ Projects other than `twinhospital-exp` need a name `twinhospital-exp-smoke-*` an
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `TH_NATIVE_BIN` | `simulator/deploy/openhis-native/bin` in the checkout | Batch launchers search this directory first for the stand-in |
+| `TH_NATIVE_SYSTEM_PATH` | `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` | Complete system search path after the stand-in for both batch launchers |
 | `TH_NATIVE_STATE` | `/srv/twinhospital-native/projects` | Project state |
 | `TH_NATIVE_PGBIN` | `/usr/lib/postgresql/16/bin` | PostgreSQL programs |
 | `TH_NATIVE_PG_USER` | `thpg` | Account that runs PostgreSQL |
@@ -62,8 +64,21 @@ Projects other than `twinhospital-exp` need a name `twinhospital-exp-smoke-*` an
 
 | Tool | Use |
 | --- | --- |
-| `simulator/tools/native_batch.sh BATCH PORT BUNDLE [options]` | Configures an ED comparison batch, provisions its own instance, applies extra diagnosis SQL and checks its row count, then runs check, run, status, audit and report. |
-| `simulator/tools/native_concurrency_test.sh TAG N OFFSET PORT [options]` | Runs N such batches at once on small bundles packed from the manifest and samples the load. |
+| `/bin/bash simulator/tools/native_batch.sh BATCH PORT BUNDLE [options]` | Configures an ED comparison batch, provisions its own instance, applies extra diagnosis SQL and checks its row count, then runs check, run, status, audit and report. |
+| `/bin/bash simulator/tools/native_concurrency_test.sh TAG N OFFSET PORT [options]` | Runs N such batches at once on small bundles packed from the manifest and samples the load. |
 | `simulator/tools/native_load_sampler.py` | Writes runner, OpenHIS and vLLM load to JSONL: CPU, memory, queue, tokens, prefix cache and GPU. It records numbers only. |
 
 One batch runs in one runner process, which uses at most about one CPU core. One instance holds one batch's observation session. For more throughput, run several batches at once, each on its own instance and port.
+
+Both launchers set `PATH` before their first command lookup. Each batch saves that path in `openhis.env`.
+
+| Ubuntu 24.04 package or location | Programs the launchers and stand-in use |
+| --- | --- |
+| Stand-in directory | `docker` |
+| `coreutils` in `/usr/bin` | `chmod`, `date`, `dirname`, `install`, `mkdir`, `nohup`, `seq`, `sort`, `tail`, `touch`, `tr`. Both launchers call `/usr/bin/dirname` to locate the checkout. |
+| `bash`, `dash`, `findutils`, `grep`, `sed` in `/usr/bin` | `bash`, `sh`, `find`, `grep`, `sed`. The stand-in runs the release's `openhis-seed/run-upgrades.sh` with `sh`. |
+| `util-linux` | `/usr/bin/setsid`, `/usr/sbin/runuser` |
+| System Python and simulator virtual environment | `python3` for batch setup and load sampling, `/usr/bin/python3` for the stand-in, `.venv/bin/python` for the handoff commands |
+| OpenJDK 17 and nginx from `install.sh` | `/usr/bin/java`, `/usr/sbin/nginx` |
+| PostgreSQL 16 server and client from `install.sh` | `initdb`, `pg_ctl`, `postgres`, `pg_isready`, `dropdb`, `createdb`, `pg_restore`, `psql` under `TH_NATIVE_PGBIN`. The client also supplies a `psql` command in `/usr/bin`. |
+| Optional NVIDIA driver utilities | `nvidia-smi` for `TH_GPUS`. GPU samples require this program on the system path. |
