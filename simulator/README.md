@@ -221,12 +221,15 @@ The encounter journal holds an exclusive directory lock through each dispatch an
 - Technical failures before the first altered attempt still count against the retry limit. The failures before a recovery batch count as that batch's plan recorded them, so a later amendment keeps an earlier amendment's count.
 - `plan-recovery` stops if an assignment outside the amendment completed only after more technical retries than the limit. A person decides how to count those assignments.
 - An amendment may change only how recorded attempts are classified, or which assignments are dispatched. It then alters no attempt, and its plan applies the current rules to every assignment's latest record in the chain.
+- In the registered server study, the amendment release is installed in its own directory. Its receipt and manifest go in `chains/TAG/amendments/NAME/`, and `python -m sandbox.experiments.linked.native_partition register-amendment --plan PLAN --amendment NAME`, run from that release, pins its record in the chain state. It refuses a release that differs from the registered one beyond the amendment's files, documentation and tests.
+- The recovery batch then runs its code from the amendment release on the registered OpenHIS deployment: the inherited `deploy` folder and the registered `docker` stand-in on `PATH`. Any other batch outside the registered release is refused.
 
 | Amendment | Change | Reruns |
 | --- | --- | --- |
 | `report_reading_fact_excerpt_v1` | A report-reading receipt that selects an intake fact and quotes a verbatim excerpt of it is accepted. The excerpt ignores case and spacing, and may not start or end inside a Latin word or a number. Earlier code accepted only the whole fact value. The retry limit counts across the chain. | Every A2 or A3 assignment with a rejected physician report-reading reply in any attempt of the chain |
 | `openhis_quarantine_recovery_v1` | A failure only because another request had quarantined OpenHIS is an interruption. An OpenHIS reply with an HTTP error status is a technical failure. Earlier code kept both as final failures. Earlier technical failures count as each batch's plan recorded them. | None beyond the usual reruns, applied to the latest record of every assignment in the chain |
 | `encounter_anomaly_dispatch_v1` | Batches dispatch under `encounter_anomalies_per_assignment_v1` (**Workflow halts** above): an encounter's own anomaly, including a model call that returned an unusable response, is recorded instead of halting, and a rate breaker halts. The run records the reason code of a failed model call. Earlier code halted at the first classified anomaly and counted every failed model call as a model service interruption. | None beyond the usual reruns, applied to the latest record of every assignment in the chain |
+| `continuation_lock_release_v1` | The encounter continuation releases its file locks explicitly (above). Earlier code only closed the descriptor, and a helper forked in that window kept the lock, so the next step of the encounter failed with `Another dispatcher is using this encounter continuation`. | Every assignment with an attempt that failed with that refusal, as a new isolated encounter |
 
 **Reports and audits**
 - `report` on the recovery configuration merges the chain. Each assignment's row comes from the last batch that ran it.
@@ -238,6 +241,7 @@ The encounter journal holds an exclusive directory lock through each dispatch an
 - A comparison can run as several parts, each with its own cases, batch chain and OpenHIS instance. Batches on one instance queue behind each other, so parts run faster.
 - `report --merge CONFIG` reports the parts as one comparison. Give the last configuration of each chain, one `--merge` per further part, and an `--output` folder apart from each part's own results.
 - The parts must share code, models, inputs, policies, profiles, catalogue and references, and no case may appear in two parts. The report then counts every assignment once, and each case keeps all its workflows for the within-case contrasts.
+- A part whose last batch reran assignments under a declared code amendment compares on the code it was planned under, the amendment's files at their source hashes, so it merges with parts that needed no rerun.
 - The summary's `merged_parts` lists each part's last batch, cases and assignments. `interruption_recovery` holds each part's chain, and `app_iii_workflow_halts` sums the halts with each part's counts under `by_part`.
 
 ```sh

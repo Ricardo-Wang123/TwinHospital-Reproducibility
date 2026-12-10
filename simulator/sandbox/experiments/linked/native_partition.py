@@ -42,15 +42,21 @@ class NativePartitionPlan:
         binding = spec.get('native_partition') or {}
         if binding != self.binding(spec, binding.get('part')):
             raise ValueError('The supplied plan differs from the plan recorded before dispatch.')
-        from .study_registration import pin, read, validated_scope
+        from .batch_recovery import planned_code_hashes
+        from .study_registration import check_amendment, pin, read, validated_scope
         registration = pin(self.path, binding['part'])
         if validated_scope(spec) != bool(registration) or (registration and
                 spec['study_comparison'] != {**read(registration['declaration']), 'registration_sha256': registration['sha256']}):
             raise ValueError('The supplied study registration differs from the batch provenance.')
-        # All remaining model, generation, code, catalogue and observation fields retain their actual values.
+        if registration:
+            check_amendment(self.path, spec)
+        # All remaining model, generation, catalogue and observation fields retain their actual values. Code compares
+        # as planned: a part whose last batch reran assignments under a declared amendment counts the amendment's
+        # files at their source hashes, so it matches a part that needed no rerun.
         return {**spec, 'native_partition': self.sha256, 'data_policy_hash': self.sha256,
                 'data_policy_provenance': self.sha256,
-                'models': {**spec['models'], 'endpoint': self.sha256}}
+                'models': {**spec['models'], 'endpoint': self.sha256},
+                **({'code_hashes': planned_code_hashes(spec)} if 'code_hashes' in spec else {})}
 
     def require_complete(self, names):
         if len(names) != len(self.parts) or set(names) != set(self.parts):
@@ -68,9 +74,17 @@ def bind_native_partition(spec):
 
 if __name__ == '__main__':
     import argparse
-    from .study_registration import register
+    from .study_registration import register, register_amendment
 
-    parser = argparse.ArgumentParser(description='Register the server ED study before its first assignment.')
-    command = parser.add_subparsers(dest='command', required=True).add_parser('register-study')
-    command.add_argument('--plan', required=True, type=Path)
-    print('study_registration_sha256', register(parser.parse_args().plan))
+    parser = argparse.ArgumentParser(description='Register the server ED study before its first assignment, or a '
+                                                 'code amendment for its recovery batches.')
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('register-study').add_argument('--plan', required=True, type=Path)
+    amendment = commands.add_parser('register-amendment', help='Run from the installed amendment release.')
+    amendment.add_argument('--plan', required=True, type=Path)
+    amendment.add_argument('--amendment', required=True)
+    args = parser.parse_args()
+    if args.command == 'register-study':
+        print('study_registration_sha256', register(args.plan))
+    else:
+        print('study_amendment_sha256', register_amendment(args.plan, args.amendment))
