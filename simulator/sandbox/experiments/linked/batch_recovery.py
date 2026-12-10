@@ -28,7 +28,7 @@ import shutil
 from typing import Any
 
 from .attempt_view import Assignment, AssignmentAttempts, IndexedAttempt, histories
-from .outcomes import classify
+from .outcomes import AttemptStatus, classify
 
 PLAN_VERSION = 'twinhospital.interrupted-assignment-recovery/1'
 CLOSE_POLICY = 'close_after_runner_exit_v1'
@@ -337,11 +337,11 @@ def close_records(batch_root, units, config_ids, attempt_label, settle):
             if saved is not None:
                 attempts[label] = settle(case_id, label, 1, saved)
             else:
-                attempts[label] = ({'status': 'interrupted_process_exit', 'config_id': config_ids[label],
+                attempts[label] = ({'status': AttemptStatus.INTERRUPTED_PROCESS_EXIT.value, 'config_id': config_ids[label],
                                     'attempt_dirs': started, 'native_effects_started': None,
                                     'model_requests_sent': None, 'close_policy': CLOSE_POLICY}
                                    if started else
-                                   {'status': 'not_run_process_exit', 'config_id': config_ids[label],
+                                   {'status': AttemptStatus.NOT_RUN_PROCESS_EXIT.value, 'config_id': config_ids[label],
                                     'native_effects_started': False, 'model_requests_sent': False,
                                     'close_policy': CLOSE_POLICY})
         elif record.get('fresh_retry_queued') and 'queued_retry_not_started' not in record:
@@ -356,7 +356,7 @@ def close_records(batch_root, units, config_ids, attempt_label, settle):
                 record['queued_retry_interrupted'] = {'attempt_number': number,
                                                       'attempt_dir': attempt_label(label, number)}
             else:
-                record['queued_retry_not_started'] = {'status': 'not_run_process_exit',
+                record['queued_retry_not_started'] = {'status': AttemptStatus.NOT_RUN_PROCESS_EXIT.value,
                                                       'native_effects_started': False,
                                                       'model_requests_sent': False}
     return indices

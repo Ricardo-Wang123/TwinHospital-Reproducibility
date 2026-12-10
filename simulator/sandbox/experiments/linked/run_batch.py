@@ -36,7 +36,7 @@ from .chart_projection import PROJECTION_POLICY
 from .contracts import digest, linked_config_id, runtime_case
 from . import scenario_design as scenarios
 from . import technical_attempts
-from .outcomes import classify, STATUS_RULES, UNKNOWN
+from .outcomes import AttemptStatus, classify, STATUS_RULES, UNKNOWN
 from . import batch_recovery
 from .linked_acceptance import (
     ASSIGNMENT_SCHEDULE_POLICY, BASELINE_LABEL,
@@ -246,14 +246,13 @@ def _batch_stopped(ledger, stop_event, batch_root):
 def unstarted_stop_record(ledger, config_id, batch_root=None):
     requested = operator_stop_request(batch_root) if batch_root is not None else None
     if requested:
-        return {'status': 'not_run_operator_interruption', 'config_id': config_id,
+        return {'status': AttemptStatus.NOT_RUN_OPERATOR_INTERRUPTION.value, 'config_id': config_id,
                 'stop_reason': requested['reason_code'], 'operator_request': requested,
                 'native_effects_started': False, 'model_requests_sent': False}
     state = ledger.summary()
-    provider = state.get('provider_unavailable',False)
-    return {'status':'not_run_provider_unavailable' if provider else 'not_run_budget_limit',
-        'config_id':config_id,'stop_reason':state.get('halt_reason'),
-        'native_effects_started':False,'model_requests_sent':False}
+    status = AttemptStatus.NOT_RUN_PROVIDER_UNAVAILABLE if state.get('provider_unavailable') else AttemptStatus.NOT_RUN_BUDGET_LIMIT
+    return {'status': status.value, 'config_id': config_id, 'stop_reason': state.get('halt_reason'),
+            'native_effects_started': False, 'model_requests_sent': False}
 
 
 def _result_record(result, result_path):
@@ -336,7 +335,7 @@ def execute_case(case: dict, *, args: argparse.Namespace, config: dict, mapping:
         # Recover a saved result only; never repeat uncertain native effects.
         existing = list(attempt_root.glob('runs/*/run.json'))
         if attempt_root.exists() and not existing:
-            record = {'status': 'interrupted_requires_audit', 'attempt_dir': str(attempt_root)}
+            record = {'status': AttemptStatus.INTERRUPTED_REQUIRES_AUDIT.value, 'attempt_dir': str(attempt_root)}
             save_attempt(label, record)
             return None
         if existing:
@@ -486,11 +485,11 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
 
     def unstarted(profile):
         if workflow_stop is not None:
-            return {'status': 'not_run_workflow_halt', 'config_id': profile['config_id'],
+            return {'status': AttemptStatus.NOT_RUN_WORKFLOW_HALT.value, 'config_id': profile['config_id'],
                     'stop_reason': workflow_stop['reason_code'], 'native_effects_started': False,
                     'model_requests_sent': False}
         if capture and capture.dispatch_blocked.is_set():
-            return {'status': 'not_run_native_reconciliation', 'config_id': profile['config_id'],
+            return {'status': AttemptStatus.NOT_RUN_NATIVE_RECONCILIATION.value, 'config_id': profile['config_id'],
                     'stop_reason': 'unresolved_native_write', 'native_effects_started': False,
                     'model_requests_sent': False}
         return unstarted_stop_record(ledger, profile['config_id'], batch_root)
@@ -514,7 +513,7 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
                 acceptance_profile=label, acceptance_attempt=number, isolated_acceptance_index=True, dispatch_scope=scope)
             record = returned['attempts'][attempt_label(label, number)]
         except Exception as exc:
-            record = {'status': 'driver_error', 'config_id': profiles[label]['config_id'],
+            record = {'status': AttemptStatus.DRIVER_ERROR.value, 'config_id': profiles[label]['config_id'],
                       'error_type': type(exc).__name__, 'failure_reason': str(exc)[:1000]}
         record['dispatch_number'] = dispatch
         record['attempt_number'] = number

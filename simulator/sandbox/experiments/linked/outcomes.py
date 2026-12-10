@@ -6,6 +6,27 @@ import re
 from typing import Any
 
 
+class AttemptStatus(StrEnum):
+    """Wire values produced by the encounter, dispatcher and runner-exit closer."""
+    RUNNING = 'running'
+    COMPLETED = 'completed'
+    FAILED = 'failed'
+    DRIVER_ERROR = 'driver_error'
+    INCOMPLETE_CLINICAL_DECISION = 'incomplete_clinical_decision'
+    WAITING_RETRY = 'waiting_retry'
+    STOPPED_PROVIDER = 'stopped_provider'
+    STOPPED_BUDGET = 'stopped_budget'
+    INTERRUPTED_REQUIRES_AUDIT = 'interrupted_requires_audit'
+    INTERRUPTED_PROCESS_EXIT = 'interrupted_process_exit'
+    NOT_RUN_OPERATOR_INTERRUPTION = 'not_run_operator_interruption'
+    NOT_RUN_PROVIDER_UNAVAILABLE = 'not_run_provider_unavailable'
+    NOT_RUN_BUDGET_LIMIT = 'not_run_budget_limit'
+    NOT_RUN_SUBMISSION_WINDOW = 'not_run_submission_window'
+    NOT_RUN_WORKFLOW_HALT = 'not_run_workflow_halt'
+    NOT_RUN_NATIVE_RECONCILIATION = 'not_run_native_reconciliation'
+    NOT_RUN_PROCESS_EXIT = 'not_run_process_exit'
+
+
 class StatusClass(StrEnum):
     COMPLETED = 'completed'
     FAILED = 'failed'
@@ -26,22 +47,23 @@ class StatusRule:
 
 
 STATUS_RULES = {
-    'completed': StatusRule(StatusClass.COMPLETED, saved_run=True),
-    'failed': StatusRule(StatusClass.FAILED, saved_run=True),
-    'driver_error': StatusRule(StatusClass.DRIVER_ERROR),
-    'incomplete_clinical_decision': StatusRule(StatusClass.INCOMPLETE, saved_run=True),
-    'waiting_retry': StatusRule(StatusClass.WAITING, saved_run=True, audit_visible=False),
-    'stopped_provider': StatusRule(StatusClass.INTERRUPTED, saved_run=True, service_stop=True),
-    'stopped_budget': StatusRule(StatusClass.INTERRUPTED, saved_run=True, service_stop=True),
-    'interrupted_requires_audit': StatusRule(StatusClass.INTERRUPTED),
-    'interrupted_process_exit': StatusRule(StatusClass.INTERRUPTED, audit_visible=False),
-    'not_run_operator_interruption': StatusRule(StatusClass.NOT_STARTED),
-    'not_run_provider_unavailable': StatusRule(StatusClass.NOT_STARTED),
-    'not_run_budget_limit': StatusRule(StatusClass.NOT_STARTED),
-    'not_run_submission_window': StatusRule(StatusClass.NOT_STARTED),
-    'not_run_workflow_halt': StatusRule(StatusClass.NOT_STARTED, audit_visible=False),
-    'not_run_native_reconciliation': StatusRule(StatusClass.NOT_STARTED, audit_visible=False),
-    'not_run_process_exit': StatusRule(StatusClass.NOT_STARTED, audit_visible=False),
+    AttemptStatus.RUNNING: StatusRule(StatusClass.OTHER, audit_visible=False),
+    AttemptStatus.COMPLETED: StatusRule(StatusClass.COMPLETED, saved_run=True),
+    AttemptStatus.FAILED: StatusRule(StatusClass.FAILED, saved_run=True),
+    AttemptStatus.DRIVER_ERROR: StatusRule(StatusClass.DRIVER_ERROR),
+    AttemptStatus.INCOMPLETE_CLINICAL_DECISION: StatusRule(StatusClass.INCOMPLETE, saved_run=True),
+    AttemptStatus.WAITING_RETRY: StatusRule(StatusClass.WAITING, saved_run=True, audit_visible=False),
+    AttemptStatus.STOPPED_PROVIDER: StatusRule(StatusClass.INTERRUPTED, saved_run=True, service_stop=True),
+    AttemptStatus.STOPPED_BUDGET: StatusRule(StatusClass.INTERRUPTED, saved_run=True, service_stop=True),
+    AttemptStatus.INTERRUPTED_REQUIRES_AUDIT: StatusRule(StatusClass.INTERRUPTED),
+    AttemptStatus.INTERRUPTED_PROCESS_EXIT: StatusRule(StatusClass.INTERRUPTED, audit_visible=False),
+    AttemptStatus.NOT_RUN_OPERATOR_INTERRUPTION: StatusRule(StatusClass.NOT_STARTED),
+    AttemptStatus.NOT_RUN_PROVIDER_UNAVAILABLE: StatusRule(StatusClass.NOT_STARTED),
+    AttemptStatus.NOT_RUN_BUDGET_LIMIT: StatusRule(StatusClass.NOT_STARTED),
+    AttemptStatus.NOT_RUN_SUBMISSION_WINDOW: StatusRule(StatusClass.NOT_STARTED),
+    AttemptStatus.NOT_RUN_WORKFLOW_HALT: StatusRule(StatusClass.NOT_STARTED, audit_visible=False),
+    AttemptStatus.NOT_RUN_NATIVE_RECONCILIATION: StatusRule(StatusClass.NOT_STARTED, audit_visible=False),
+    AttemptStatus.NOT_RUN_PROCESS_EXIT: StatusRule(StatusClass.NOT_STARTED, audit_visible=False),
     # Historical audit labels outside the registered recovery categories.
     'not_run_missing_frozen_input': StatusRule(StatusClass.OTHER),
     'not_run_regression_gate': StatusRule(StatusClass.OTHER),

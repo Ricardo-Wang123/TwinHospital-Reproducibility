@@ -18,6 +18,7 @@ import uuid
 from agents.coordinator import run_visit
 from .ed_protocol import INDICATION_POLICY, PROTOCOL, SINGLE_PRESCRIPTION
 from ..visibility import assert_visible
+from .outcomes import AttemptStatus
 from .contracts import (TaskCondition, WorkflowFailure, ClinicalDecisionIncomplete,
                         digest, linked_config_id, runtime_case, validate_prescription)
 from .chart import (ED_SCOPE_ERROR, INDEX_ED_SECTIONS, INITIAL_BYTE_LIMIT, MAX_PAGE_RECORDS, NO_MEDICATION_RECORD,
@@ -458,7 +459,7 @@ class _Execution:
         self.note_review_history = []
         self.result = {"schema_version": "twinhospital.linked.run/1", **self.context,
                        "group": self.case.get("group"), "data_kind": self.case["data_kind"],
-                       "split": self.case.get("split"), "status": "running", "started_at": _utc(),
+                       "split": self.case.get("split"), "status": AttemptStatus.RUNNING.value, "started_at": _utc(),
                        "input_hash": digest(self.case), "artifacts": {}, "stage_inputs": {},
                        "clinical_quality": {"status": "not_assessed_outside_programmatic_scope"},
                        "timing_source": runner.timing_source, "native_complete": False,
@@ -2527,7 +2528,7 @@ class _Execution:
         self.event("run_started", conditions=conditions)
         try:
             function()
-            self.result["status"] = "completed"
+            self.result["status"] = AttemptStatus.COMPLETED.value
             self.result["workflow_complete"] = complete
             operations = [e for e in self.events if e["event"] == "business_operation"]
             native = [e for e in operations if e["operation"] == "registration.create" or
@@ -2536,17 +2537,23 @@ class _Execution:
                 e["response"].get("native_effect") is True for e in native))
             self.event("run_completed", native_complete=self.result["native_complete"])
         except KeyboardInterrupt:
-            self.result.update(status="failed", workflow_complete=False, error_type="KeyboardInterrupt",
+            self.result.update(status=AttemptStatus.FAILED.value, workflow_complete=False, error_type="KeyboardInterrupt",
                                failure_reason="Operator interrupted workflow execution")
             self.event("run_interrupted", error_type="KeyboardInterrupt")
             raise
         except Exception as exc:
             # Account/budget stops do not establish a clinical decision.
-            status = ('waiting_retry' if isinstance(exc, EncounterDeferred) else
-                      "stopped_budget" if type(exc).__name__ == "BudgetExceeded" else
-                      "stopped_provider" if type(exc).__name__ == "ProviderUnavailable" else
-                      "incomplete_clinical_decision" if isinstance(exc, (ClinicalDecisionIncomplete, EDChecksUnresolved)) else "failed")
-            self.result.update(status=status, workflow_complete=False,
+            if isinstance(exc, EncounterDeferred):
+                status = AttemptStatus.WAITING_RETRY
+            elif type(exc).__name__ == "BudgetExceeded":
+                status = AttemptStatus.STOPPED_BUDGET
+            elif type(exc).__name__ == "ProviderUnavailable":
+                status = AttemptStatus.STOPPED_PROVIDER
+            elif isinstance(exc, (ClinicalDecisionIncomplete, EDChecksUnresolved)):
+                status = AttemptStatus.INCOMPLETE_CLINICAL_DECISION
+            else:
+                status = AttemptStatus.FAILED
+            self.result.update(status=status.value, workflow_complete=False,
                                error_type=type(exc).__name__, failure_reason=str(exc)[:1000])
             if isinstance(exc, TechnicalWorkflowFailure):
                 self.result['technical_failure_code'] = exc.reason_code

@@ -371,6 +371,8 @@ Adding `--quick` to `handoff.inputs configure` selects three complete workflows 
 
 ### Development tests
 
+The record contract covers the top-level encounter JSON, the per-case attempt index and the case rows in the batch summary. It exercises a completed fictional visit and a dispatch that fails during registration. The status check covers every `AttemptStatus` value.
+
 From the repository root, run `PYTHONPATH=simulator python -m pytest -q -m "not slow and not camel" tests` for the fast loop. One sweep checks the assigned conditions, SOAP record and readbacks on a fictional study-shaped case with `primary_treatment_decisions_v1` and `post_signature_review_v1`. The fast loop runs nine of its 27 rows. Every pair of factor levels occurs once, including coverage of all three diagonal workflows. The other 18 rows carry the `slow` marker. The `camel` marker covers tests that open real CAMEL agent sessions. Run `PYTHONPATH=simulator python -m pytest -q tests` to include them and the full workflow sweep.
 
 ### Fictional example

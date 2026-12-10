@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 
 from .contracts import digest
+from .outcomes import AttemptStatus
 from .workflow_analysis import validate_policy
 
 
@@ -39,6 +40,6 @@ def admission_status(policy, *, now=None):
 
 
 def unadmitted_record(config_id, reason):
-    return {'status': 'not_run_submission_window', 'config_id': config_id,
+    return {'status': AttemptStatus.NOT_RUN_SUBMISSION_WINDOW.value, 'config_id': config_id,
             'stop_reason': reason, 'native_effects_started': False, 'model_requests_sent': False,
             'retained_in_planned_denominator': True}
