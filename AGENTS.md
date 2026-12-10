@@ -118,7 +118,7 @@ Keep these when changing code.
 
 ## Changing the workflow
 
-1. Introduce a new design version, for example `emergency-v3`, instead of changing what an existing design does. Runs are labelled by design. `run_batch.code_fingerprint()` hashes the source files that define a run, so add any new encounter module to its list.
+1. Introduce a new design version, for example `emergency-v3`, instead of changing what an existing design does. Runs are labelled by design. `run_batch.code_fingerprint()` hashes the Python source trees for the runner, agents, handoff, results and tools.
 2. Change the order in `agents/coordinator.py` and the stage logic in `clinical.py` or `medication_names.py`. `emergency-v2` keeps its visit in its own module, `soap_visit.run_visit`, which the coordinator hands off to. Keep the condition names in `scenario_design.WORKFLOWS` unless the factor itself changes.
 3. Add trace checks to `scenario_design.execution_checks()` and measures to `handoff/ed_metrics.py`. `emergency-v2` defines its checks in `soap_visit.CHECKS`, which `scenario_design.execution_checks()` adds to every `emergency-v2` run. Then add tests in `tests/`.
 4. Update `study/README.md` (conditions) and `results/README.md` (measures and denominators).

@@ -539,42 +539,54 @@ def test_private_location_guard_covers_the_whole_checkout(tmp_path):
 
 def test_code_fingerprint_hashes_every_engine_module_it_imports():
     import ast
-    from sandbox.experiments.linked import run_batch
-    linked = Path(run_batch.__file__).parent
-    simulator = linked.parents[2]
-    prefix = 'sandbox.experiments.linked.'
+    import hashlib
+    import sys
+    from sandbox.experiments.linked import run_batch, study_registration
 
-    def location(name):
-        return simulator / name if name.startswith('agents/') else linked / name
-
-    def imported(name):
-        package = Path(name).parent
-        found = set()
-        for node in ast.walk(ast.parse(location(name).read_text(encoding='utf-8'))):
-            if not isinstance(node, ast.ImportFrom):
-                continue
-            if node.level:
-                base = package
-                for _ in range(node.level - 1):
-                    base = base.parent
-                targets = ([base / node.module.replace('.', '/')] if node.module
-                           else [base / alias.name for alias in node.names])
-            elif (node.module or '').startswith(prefix):
-                targets = [Path(node.module[len(prefix):].replace('.', '/'))]
+    root = Path(run_batch.__file__).resolve().parents[4]
+    simulator = root / 'simulator'
+    hashes = {root / study_registration.code_path(name): value
+              for name, value in run_batch.code_fingerprint().items()}
+    external = sys.stdlib_module_names | {'camel', 'requests', 'certifi', 'urllib3', 'openai', 'pydantic',
+                                          'jsonschema', 'json_repair', 'openpyxl', 'yaml', 'dotenv'}
+    pending = [simulator / name for name in ('handoff/run.py', 'handoff/inputs.py',
+                                             'sandbox/experiments/linked/run_batch.py')]
+    seen = set()
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        assert hashes.get(path) == hashlib.sha256(path.read_bytes()).hexdigest(), path
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8-sig'))):
+            if isinstance(node, ast.Import):
+                names, base = [alias.name for alias in node.names], simulator
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module] if node.module else [alias.name for alias in node.names]
+                base = path.parents[node.level - 1] if node.level else simulator
             else:
                 continue
-            found.update(module for module in (target.with_suffix('.py').as_posix() for target in targets)
-                         if location(module).is_file())
-        return found
+            for name in names:
+                if base == simulator and name.split('.')[0] in external:
+                    continue
+                module = base.joinpath(*name.split('.'))
+                options = (module.with_suffix('.py'), module / '__init__.py')
+                resolved = next((candidate for candidate in options if candidate.is_file()), None)
+                if resolved:
+                    pending.append(resolved)
+                if isinstance(node, ast.ImportFrom) and module.is_dir():
+                    # Namespace packages have no __init__.py. Resolve their imported modules too.
+                    for alias in node.names:
+                        child = module / (alias.name + '.py')
+                        if child.is_file():
+                            pending.append(child)
+                        elif resolved is None:
+                            raise AssertionError((path, node.lineno, child))
+                else:
+                    assert resolved, (path, node.lineno, name)
 
-    hashed = set(run_batch.code_fingerprint())
-    seen, pending = set(), sorted(hashed)
-    while pending:
-        name = pending.pop()
-        if name not in seen:
-            seen.add(name)
-            pending.extend(imported(name) - seen)
-    assert seen <= hashed, sorted(seen - hashed)
+    for name in ('sandbox/experiments/visibility.py', 'tools/batch_chains.py', 'handoff/physician_sheet.py'):
+        assert simulator / name in seen
 
 
 @pytest.mark.parametrize(("reference", "expected"), [

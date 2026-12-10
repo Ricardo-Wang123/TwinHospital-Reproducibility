@@ -109,29 +109,20 @@ def record_batch_event(path, event, **fields):
 
 
 def code_fingerprint():
-    root = Path(__file__).parent
-    names = ('actors.py', 'camel_provider.py', 'chart.py', 'chart_projection.py', 'clinical.py', 'contracts.py',
-             'ollama.py',
-             'intake.py', 'document_fact_verification.py', 'opening_summary.py', 'patient_medications.py',
-             'history_examples.py',
-             'native_his.py', 'protocol_his.py', 'provider.py', 'provider_profile.py', 'regimen.py', 'response_contracts.py',
-             'json_boundary.py', 'diagnosis_codes.py', 'order_encoding.py', 'medication_catalogue.py', 'formulary_search.py',
-             'provider_content.py', 'provider_stream.py', 'fhir_his.py', 'cases.py', 'run_batch.py',
-             'batch_observation.py', 'native_observation.py', 'native_observation_analysis.py',
-             'campaign.py', 'workflow_analysis.py', 'network_route.py', 'trace_evidence.py',
-             'linked_acceptance.py', 'assignment_repeat.py', 'batch_recovery.py', 'curl_transport.py', 'file_lock.py',
-             'standard_his.py', 'wst846.py', 'wst846_order.py', 'wst846_server.py', 'wst_workflow.py',
-             'case_preparation/anthropometry.py', 'emergency.py', 'ed_order_actions.py', 'ed_order_history.py',
-             'scenario_design.py', 'continuation.py', 'workflow_events.py', 'ed_treatment_review.py',
-             'ed_allergy_review.py', 'medication_names.py', 'soap_visit.py', 'technical_attempts.py',
-             'medication_rationale.py', 'simulation_scope.py', 'ed_destination.py', 'prescribing_trial.py',
-             'mimic_fhir.py', 'mimic_fhir_chart.py', 'native_partition.py', 'study_registration.py')
-    sources = {name: root / name for name in names}
-    agents = root.parents[2] / 'agents'
-    for name in ('__init__.py', 'base_agent.py', 'doctor_agent.py', 'patient_agent.py',
-                 'pharmacist_agent.py', 'ai_tools.py', 'coordinator.py'):
-        sources['agents/' + name] = agents / name
-    return {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sources.items()}
+    linked = Path(__file__).resolve().parent
+    simulator = linked.parents[2]
+    hashes = {}
+    for package in ('agents', 'handoff', 'results', 'sandbox', 'tools'):
+        for source in sorted((simulator / package).rglob('*.py')):
+            # Preserve the names used by registered amendments.
+            if source.is_relative_to(linked):
+                key = source.relative_to(linked).as_posix()
+            elif package == 'agents':
+                key = source.relative_to(simulator).as_posix()
+            else:
+                key = 'simulator/' + source.relative_to(simulator).as_posix()
+            hashes[key] = hashlib.sha256(source.read_bytes()).hexdigest()
+    return hashes
 
 
 def select_cases(manifest, limit=None):

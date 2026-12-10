@@ -48,6 +48,8 @@ During consultation, the physician can inspect dated results, ask the patient ab
 
 The source setting is the ED. This OpenHIS distribution uses its ambulatory registration and document services to persist the simulation. Its administrative registration transaction creates the visit identifier. The ED endpoint measures the signed clinical record, orders and destination. Ward admission and medication settlement are outside the measured episode. The legacy `outpatient-v2` configuration retains its paid endpoint.
 
+New runs fingerprint the Python source trees in `agents/`, `handoff/`, `results/`, `sandbox/` and `tools/`. This changes the code fingerprint for new runs. Recover frozen runs with their tagged release.
+
 Every dispatched model call settles its budget reservation. A transport failure with unknown usage accounts for the reserved upper bound.
 
 ## Run an experiment

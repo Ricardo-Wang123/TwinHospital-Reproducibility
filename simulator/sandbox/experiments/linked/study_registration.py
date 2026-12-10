@@ -180,6 +180,8 @@ def pin(plan_path, part):
 
 def code_path(name):
     """The repository path of a file named as run_batch.code_fingerprint names it."""
+    if name.startswith('simulator/'):
+        return name
     return 'simulator/' + name if name.startswith('agents/') else 'simulator/sandbox/experiments/linked/' + name
 
 
