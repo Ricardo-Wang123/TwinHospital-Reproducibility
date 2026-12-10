@@ -61,5 +61,6 @@ Projects other than `twinhospital-exp` need a name `twinhospital-exp-smoke-*` an
 | `simulator/tools/native_batch.sh BATCH PORT BUNDLE [options]` | Configures an ED comparison batch, provisions its own instance, applies extra diagnosis SQL and checks its row count, then runs check, run, status, audit and report. |
 | `simulator/tools/native_concurrency_test.sh TAG N OFFSET PORT [options]` | Runs N such batches at once on small bundles packed from the manifest and samples the load. |
 | `simulator/tools/native_load_sampler.py` | Writes runner, OpenHIS and vLLM load to JSONL: CPU, memory, queue, tokens, prefix cache and GPU. It records numbers only. |
+| `python -m tools.batch_chains COMMAND TAG` | Runs a whole comparison as several recovery chains, one per instance and port. It packs one bundle per part and starts each part with `native_batch.sh`. When a batch ends, it closes, reconciles, plans and runs the next recovery batch, until every assignment has a final result or a person must decide. See [recovery chains](../../README.md#run-a-comparison-as-recovery-chains). |
 
 One batch runs in one runner process, which uses at most about one CPU core. One instance holds one batch's observation session. For more throughput, run several batches at once, each on its own instance and port.
