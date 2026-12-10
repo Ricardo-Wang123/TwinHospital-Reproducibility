@@ -11,7 +11,9 @@ from sandbox.experiments.linked.cases import GROUPS
 
 
 def heldout_effort_plan():
-    # The registered estimator identifies its original analysis release.
+    # The analysis_sha256 digests identify the files that defined the estimator at registration.
+    # We froze them when we removed handoff/reader_report.py.
+    # run_batch.code_fingerprint() now identifies the code that runs.
     return {
         'version': 'outpatient-role-effort-v3',
         'contrasts': {task: {'baseline': flows[0], 'assisted': list(flows[1:])}
