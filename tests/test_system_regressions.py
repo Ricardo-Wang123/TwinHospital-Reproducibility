@@ -96,6 +96,51 @@ def test_capture_retries_lock_before_writing_one_intent(native_capture, monkeypa
     assert [json.loads(line) for line in session.journal.read_text().splitlines()] == [saved]
 
 
+def test_gateway_can_log_during_another_workers_native_write(native_capture, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    from types import SimpleNamespace
+    from handoff.native_reconcile import unresolved_requests
+    from sandbox.experiments.linked.trace_evidence import prepare_capture
+
+    module, _, session = native_capture
+    session.start()
+    synced = []
+    fsync = os.fsync
+
+    def record_sync(fd):
+        fsync(fd)
+        if os.path.samestat(os.fstat(fd), session.journal.stat()):
+            synced.append(json.loads(session.journal.read_bytes().splitlines()[-1])['event'])
+
+    monkeypatch.setattr(os, 'fsync', record_sync)
+
+    def gateway_read(*args):
+        assert synced[-1] == 'gateway_action_intent'
+        return {'status': 'ok'}
+
+    port = SimpleNamespace(native=SimpleNamespace(_client=None, state_path=session.root / 'native.json'),
+                           state_path=session.root / 'protocol.json', execute=gateway_read)
+    gateway = module.ObservedProtocolPort(port, session)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        def dispatch():
+            assert synced == ['business_request_intent']
+            worker.submit(gateway.execute, 'diagnosis.catalogue', {},
+                          {'run_id': 'reader', 'action_request_id': 'read'}).result(timeout=5)
+            return {}
+
+        session.invoke('/document/save', {}, {'run_id': 'writer', 'action_request_id': 'save'}, dispatch)
+
+    assert synced == ['business_request_intent', 'gateway_action_intent',
+                      'gateway_action_outcome', 'business_request_outcome']
+    assert unresolved_requests(session.journal) == []
+    journal = [json.loads(line) for line in session.journal.read_bytes().splitlines()]
+    index = prepare_capture({'journal': journal}, {})
+    assert [row['event'] for row in index['write_journal_by_run']['writer']] == [synced[0], synced[3]]
+    assert [row['event'] for row in index['gateway_by_run']['reader']] == synced[1:3]
+    assert not {'native_write_windows_overlap_or_repeat', 'native_outcome_not_uniquely_bound'} & set(index['errors'])
+
+
 @pytest.mark.parametrize('failure', ['expired_session', 'rejected_without_write', 'rejected_with_mutation', 'timeout'])
 def test_observed_client_renews_only_when_rejection_is_proven(native_capture, failure):
     from types import SimpleNamespace

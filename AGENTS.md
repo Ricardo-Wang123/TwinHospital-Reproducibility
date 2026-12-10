@@ -23,7 +23,8 @@ The README files are the design record: `README.md`, `data/README.md`, `simulato
 | `simulator/handoff/` | Command-line entry points: `inputs.py` (pack, configure) and `run.py` (provision through report). Also scoring (`ed_metrics.py`, `medication_name_results.py`, `prescription_reference.py`), clinician review (`clinician_review.py`), the fictional ED case (`prepare_synthetic_ed.py`) and the post-hoc physician-time reconstruction (`timeline.py`). |
 | `simulator/config/` | Provider, data-policy and workflow templates, and the human-speed parameters of the time reconstruction (`timing_parameters.json`). |
 | `simulator/deploy/openhis-experiment/` | Docker Compose deployment, SQL fixtures and catalogue mappings for OpenHIS. |
-| `simulator/tools/` | Offline workflow audits, comparisons between protocol runs, and consultation timing measured on PriMock57 (`primock57_timing.py`). |
+| `simulator/deploy/openhis-native/` | A `docker` stand-in that runs the same OpenHIS services natively on hosts without Docker, and its installer. |
+| `simulator/tools/` | Offline workflow audits, comparisons between protocol runs, and consultation timing measured on PriMock57 (`primock57_timing.py`). Native batch runs, concurrency tests and load sampling (`native_batch.sh`, `native_concurrency_test.sh`, `native_load_sampler.py`). |
 | `openhis/` · `study/` · `results/` | Runtime and FHIR operations · workflow conditions and review notes · outcome definitions and denominators. |
 | `tests/` | pytest suite. It imports modules from `simulator/`. |
 

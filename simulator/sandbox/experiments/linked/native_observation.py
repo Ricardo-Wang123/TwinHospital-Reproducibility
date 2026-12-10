@@ -7,7 +7,7 @@ collects its own window; closing performs an exhaustive session scan, including
 unframed effects and late low IDs. max(event_id) is never a completeness cursor.
 """
 from __future__ import annotations
-import ast,contextvars,datetime as dt,hashlib,importlib.util,json,os,secrets,subprocess,threading,time
+import ast,contextvars,datetime as dt,hashlib,importlib.util,json,os,re,secrets,subprocess,threading,time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -48,6 +48,34 @@ def q(x):return 'NULL' if x is None else "'"+str(x).replace("'","''")+"'"
 def jsonq(x):return q(json.dumps(x,ensure_ascii=False,allow_nan=False))+'::jsonb'
 def utc():return dt.datetime.now(dt.timezone.utc).isoformat()
 def filehash(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).exists() else None
+
+_INT_LIMIT={'smallint':2**15,'integer':2**31,'bigint':2**63}
+_CHAR_TYPES={'text','character varying','character'}
+
+def _integer_literal(val,kind):
+    text=str(val)
+    if re.fullmatch(r'0|-?[1-9][0-9]{0,18}',text) and -_INT_LIMIT[kind]<=int(text)<_INT_LIMIT[kind]:return text
+    return None
+
+def _scope_clause(field,val,kind):
+    col='t.'+field
+    if kind in _INT_LIMIT:
+        number=_integer_literal(val,kind)
+        return col+'='+number if number is not None else 'false'
+    if kind in _CHAR_TYPES:
+        # JSON extraction uses the default text collation and retains CHAR padding.
+        literal=q(val)
+        if kind=='character':
+            return f'({col} COLLATE "default"={literal} AND octet_length({col})=octet_length({literal}::text))'
+        return col+'='+literal+' COLLATE "default"'
+    return "to_jsonb(t)->>"+q(field)+'='+q(val)
+
+def _document_clause(field,val,kind,sql_type):
+    # The original parent lookup accepts native spellings such as '007' for an integer.
+    literal=q(val)
+    if kind in _CHAR_TYPES or (kind in _INT_LIMIT and _integer_literal(val,kind) is not None):
+        return field+'='+literal
+    return f'{field}=CAST(CASE WHEN pg_input_is_valid({literal},{q(sql_type)}) THEN {literal} END AS {sql_type})'
 
 def api_coverage(sources=None,allowed=None):
     """Check every static native/protocol POST, plus the transport allowlist.
@@ -90,6 +118,7 @@ class IsolatedObservationDB:
             or (command[3] != 'twinhospital-exp' and not command[3].startswith('twinhospital-exp-smoke-'))
             or command[-2:] != ['-f',str(self.deployment_dir/'compose.yaml')]):
             raise ObservationUnknown('Observation requires an isolated twinhospital-exp or smoke deployment')
+        self._column_types=None;self._column_lock=threading.Lock()
     def sql(self,text):return self.manage.sql(['-At'],text=text).stdout.strip()
     def value(self,query):return json.loads(self.sql('BEGIN READ ONLY; '+query+'; COMMIT;'))
     def install(self):
@@ -153,24 +182,32 @@ class IsolatedObservationDB:
     def end(self,session,unresolved=False):
         status='closed_unresolved' if unresolved else 'closed'
         self.sql("BEGIN; SELECT 1 FROM th_observation_v1.control WHERE singleton FOR UPDATE; UPDATE th_observation_v1.session SET status="+q(status)+",finished_at=clock_timestamp() WHERE session_id="+q(session)+"; UPDATE th_observation_v1.control SET session_id=NULL,request_id=NULL,quarantined=false,reason=NULL,updated_at=clock_timestamp() WHERE singleton AND session_id="+q(session)+"; COMMIT;")
+    def _snapshot_columns(self):
+        with self._column_lock:
+            if self._column_types is None:
+                names=','.join(q(x) for x in TABLES)
+                rows=self.value("SELECT coalesce(json_agg(json_build_array(table_name,column_name,data_type,"
+                    "format('%I.%I',udt_schema,udt_name))),'[]'::json) FROM information_schema.columns "
+                    "WHERE table_schema='public' AND column_name IN ('patient_id','encounter_id') AND table_name IN ("+names+")")
+                self._column_types={(table,field):(kind,sql_type) for table,field,kind,sql_type in rows}
+            return self._column_types
     def snapshot(self,scope):
         """Native declared-table rows scoped by known identity, not hidden truth."""
         p,e=scope.get('patient_id'),scope.get('encounter_id'); targets=scope.get('targets') or {}
-        queries=[]
+        fields=[(field,val) for field,val in (('patient_id',p),('encounter_id',e)) if val]
+        columns=self._snapshot_columns();queries=[]
         for table in TABLES:
-            clauses=[]
-            # to_jsonb projection lets optional scope fields be absent, not guessed.
-            for field,val in (('patient_id',p),('encounter_id',e)):
-                if val:clauses.append("to_jsonb(t)->>"+q(field)+'='+q(val))
+            clauses=[_scope_clause(field,val,columns[table,field][0]) for field,val in fields if (table,field) in columns]
             if table=='adm_patient' and p:clauses.append('id::text='+q(p))
             if table=='adm_encounter' and e:clauses.append('id::text='+q(e))
             for ident in targets.get(table,[]):clauses.append('id::text='+q(ident))
-            if table=='emr_document_version' and (p or e):
-                cond=' OR '.join(x for x in [('patient_id='+q(p)) if p else '',('encounter_id='+q(e)) if e else ''] if x)
-                clauses.append('document_id IN (SELECT id FROM emr_document WHERE '+cond+')')
-            if table=='fin_payment_rec_detail' and (p or e):
-                cond=' OR '.join(x for x in [('patient_id::text='+q(p)) if p else '',('encounter_id::text='+q(e)) if e else ''] if x)
-                clauses.append('reconciliation_id IN (SELECT id FROM fin_payment_reconciliation WHERE '+cond+')')
+            if table=='emr_document_version':
+                cond=' OR '.join(_document_clause(field,val,*columns['emr_document',field]) for field,val in fields
+                                 if ('emr_document',field) in columns)
+                if cond:clauses.append('document_id IN (SELECT id FROM emr_document WHERE '+cond+')')
+            if table=='fin_payment_rec_detail':
+                cond=' OR '.join(field+'::text='+q(val) for field,val in fields if ('fin_payment_reconciliation',field) in columns)
+                if cond:clauses.append('reconciliation_id IN (SELECT id FROM fin_payment_reconciliation WHERE '+cond+')')
             where=' OR '.join(clauses) if clauses else 'false'
             queries.append('SELECT '+q(table)+" AS table_name,coalesce(jsonb_agg(to_jsonb(t) ORDER BY id),'[]'::jsonb) AS rows FROM public."+table+' t WHERE '+where)
         return self.value("SELECT json_object_agg(table_name,rows) FROM ("+' UNION ALL '.join(queries)+') s')
@@ -191,6 +228,7 @@ class CaptureSession:
         name='observation-global-write.lock' if project=='twinhospital-exp' else f'observation-global-write.{project}.lock'
         self.lock_path=getattr(self.db,'deployment_dir',DEPLOY)/'runtime'/name
         self.clock_id='observation-monotonic-'+secrets.token_hex(8);self.origin=time.monotonic();self._thread_lock=threading.RLock()
+        self._journal_lock=threading.Lock()
     @contextmanager
     def lock(self):
         with self._thread_lock:
@@ -198,7 +236,7 @@ class CaptureSession:
             try:acquire_exclusive(fd);yield
             finally:os.close(fd)
     def log(self,event,**fields):
-        with self._thread_lock:
+        with self._journal_lock:
             row={'event':event,'at':utc(),'clock_id':self.clock_id,'elapsed_seconds':time.monotonic()-self.origin,**fields}
             data=(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n').encode()
             fd=os.open(self.journal,os.O_CREAT|os.O_APPEND|os.O_WRONLY,0o600)
