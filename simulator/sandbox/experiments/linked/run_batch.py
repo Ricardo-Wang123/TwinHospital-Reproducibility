@@ -125,7 +125,7 @@ def code_fingerprint():
              'scenario_design.py', 'continuation.py', 'workflow_events.py', 'ed_treatment_review.py',
              'ed_allergy_review.py', 'medication_names.py', 'soap_visit.py', 'technical_attempts.py',
              'medication_rationale.py', 'simulation_scope.py', 'ed_destination.py', 'prescribing_trial.py',
-             'mimic_fhir.py', 'mimic_fhir_chart.py', 'native_partition.py')
+             'mimic_fhir.py', 'mimic_fhir_chart.py', 'native_partition.py', 'study_registration.py')
     sources = {name: root / name for name in names}
     agents = root.parents[2] / 'agents'
     for name in ('__init__.py', 'base_agent.py', 'doctor_agent.py', 'patient_agent.py',
@@ -1017,6 +1017,9 @@ def main():
              'instructions to the note prompts; the physician sees the resulting draft when deciding '
              'the disposition. Requires --medication-names-only.')
     parser.add_argument('--engineering-only', action='store_true', help='Declare engineering execution outside the formal study')
+    parser.add_argument('--study-comparison', type=Path, help='Prospectively registered local ED server study declaration')
+    parser.add_argument('--study-registration-sha256')
+    parser.add_argument('--study-part')
     parser.add_argument('--acceptance-patients-per-disease', type=int,
                         default=PATIENTS_PER_GROUP, help='Declared engineering target per disease and workflow')
     parser.add_argument('--independent-crossed', action='store_true',
@@ -1094,10 +1097,15 @@ def main():
         parser.error('workers must be 1..32 and limit positive')
     if args.capture_native != bool(args.observation_deploy):
         parser.error('--capture-native and --observation-deploy must be specified together')
+    if any((args.study_comparison, args.study_registration_sha256, args.study_part)) and not (
+            args.study_comparison and args.study_registration_sha256 and args.study_part and
+            args.reader_comparison and not args.reader_quick and not args.engineering_only and
+            args.scenario_design == 'emergency-v3'):
+        parser.error('A registered study requires the complete native emergency-v3 reader comparison.')
     if args.mode == 'linked-acceptance' and (
-            not (args.engineering_only and args.close_prescription_loop and args.capture_native)
+            not ((args.engineering_only or args.study_comparison) and args.close_prescription_loop and args.capture_native)
             or args.limit is not None):
-        parser.error('linked acceptance requires the full engineering cohort, repair loop and native capture')
+        parser.error('Linked acceptance requires an explicitly scoped full cohort, repair loop and native capture.')
     from .batch_observation import deployment_metadata, observed_batch, capture_summary
     args.observation_metadata = deployment_metadata(args.observation_deploy,args.workflow_policy_data) if args.capture_native else None
     manifest_bytes = args.manifest.read_bytes()
@@ -1157,7 +1165,7 @@ def main():
     generation_policy = validate_generation_policy(config)
     policy_provenance = [
         check_data_policy(kind, config.get('data_policy', {}), config['endpoint'].rstrip('/'),
-                          formal=args.independent_crossed)
+                          formal=bool(args.study_comparison or args.independent_crossed))
         for kind in sorted({case['data_kind'] for case in cases})
     ]
     specification = {'batch': args.batch, 'mode': args.mode,
@@ -1292,7 +1300,14 @@ def main():
     specification['budget_ledger'] = ledger.identity()
     if args.scenario_design == 'emergency-v3':
         from .native_partition import bind_native_partition
-        bind_native_partition(specification)
+        from . import study_registration
+        if args.study_comparison:
+            study_registration.bind(specification, args, config)
+        else:
+            bind_native_partition(specification)
+            plan = os.environ.get('TH_COMPARISON_PLAN')
+            if plan and study_registration.pin(plan, os.environ.get('TH_COMPARISON_PART')):
+                raise ValueError('The registered study requires its pinned study configuration.')
     if batch_recovery.is_recovery(specification):
         batch_recovery.require_same_setup(
             batch_recovery.source_specification(acceptance['assignment_plan']), specification)

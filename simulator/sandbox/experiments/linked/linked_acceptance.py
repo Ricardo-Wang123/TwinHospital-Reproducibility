@@ -190,7 +190,7 @@ def summarize_gate(design, rows):
         'planned_unique_encounters': design['planned_unique_encounters'],
         'verified_unique_encounters': sum(row.get('verified_paid') is True for row in rows),
         'cells': cells,
-        'counts_as_formal_experiment': False,
+        'counts_as_formal_experiment': design.get('counts_as_formal_experiment') is True,
     }
     if design.get('factorial'):
         result['profile_cells'] = profile_cells

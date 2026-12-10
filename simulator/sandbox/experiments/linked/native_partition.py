@@ -10,6 +10,7 @@ from .contracts import digest
 
 class NativePartitionPlan:
     def __init__(self, path):
+        self.path = Path(path).resolve()
         raw = Path(path).read_bytes()
         self.sha256 = hashlib.sha256(raw).hexdigest()
         data = json.loads(raw)
@@ -41,6 +42,11 @@ class NativePartitionPlan:
         binding = spec.get('native_partition') or {}
         if binding != self.binding(spec, binding.get('part')):
             raise ValueError('The supplied plan differs from the plan recorded before dispatch.')
+        from .study_registration import pin, read, validated_scope
+        registration = pin(self.path, binding['part'])
+        if validated_scope(spec) != bool(registration) or (registration and
+                spec['study_comparison'] != {**read(registration['declaration']), 'registration_sha256': registration['sha256']}):
+            raise ValueError('The supplied study registration differs from the batch provenance.')
         # All remaining model, generation, code, catalogue and observation fields retain their actual values.
         return {**spec, 'native_partition': self.sha256, 'data_policy_hash': self.sha256,
                 'data_policy_provenance': self.sha256,
@@ -58,3 +64,13 @@ def bind_native_partition(spec):
     if not path or not part:
         raise ValueError('Provide both the native comparison plan and partition.')
     spec['native_partition'] = NativePartitionPlan(path).binding(spec, part)
+
+
+if __name__ == '__main__':
+    import argparse
+    from .study_registration import register
+
+    parser = argparse.ArgumentParser(description='Register the server ED study before its first assignment.')
+    command = parser.add_subparsers(dest='command', required=True).add_parser('register-study')
+    command.add_argument('--plan', required=True, type=Path)
+    print('study_registration_sha256', register(parser.parse_args().plan))

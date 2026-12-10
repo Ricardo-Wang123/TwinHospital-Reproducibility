@@ -220,18 +220,24 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
         reader = design.get('version') == READER_DESIGN_VERSION
         repeated = design.get('version') == 'linked_fixed_assignment_repeat_v1'
         independent = design.get('independent_crossed', False)
+        from sandbox.experiments.linked.study_registration import check_archived_study
+        check_archived_study(spec, batch)
+        study = bool(spec.get('study_comparison'))
+        study_design = {'reader': True, 'scenario_design': 'emergency-v3'} if study else {}
         if repeated:
             from sandbox.experiments.linked.assignment_repeat import freeze as freeze_repeat
             cases = [{**case, 'patient_key':case['case_id']} for case in frozen_cases]
             groups = design.get('source_patients_by_group', {})
-            if not groups or len(set(groups.values())) != 1:
+            if not groups or (not study and len(set(groups.values())) != 1):
                 raise ValueError('The repetition must preserve the frozen stratified input cohort')
             reconstructed = freeze_design(cases, spec['models']['tool_models'],
                 patients_per_group=next(iter(groups.values())), workers=spec['execution_policy']['workers'],
-                max_attempts=1, factorial=True)
-            expected_profiles, _ = linked_profiles(spec['models']['tool_models'], factorial=True)
+                max_attempts=1, factorial=True, **study_design)
+            expected_profiles, _ = linked_profiles(spec['models']['tool_models'], factorial=True,
+                **({'scenario_design': 'emergency-v3'} if study else {}))
             reconstructed = freeze_repeat(reconstructed, design['assignment_plan'], cases,
                 expected_profiles, plan_sha256=design['assignment_plan_sha256'])
+            reconstructed['counts_as_formal_experiment'] = study
             expected, cells = reconstructed['profiles'], reconstructed['task_condition_profiles']
             count = len(cases)
             keys = spec.get('acceptance_source_patient_hashes', [])
@@ -246,7 +252,9 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
                 workers=spec['execution_policy']['workers'], max_attempts=maximum,
                 factorial=design.get('factorial', False), independent=independent,
                 reader=reader, quick=design.get('quick', False),
+                **({'scenario_design': 'emergency-v3'} if study else {}),
             )
+            reconstructed['counts_as_formal_experiment'] = study
             expected, cells = reconstructed['profiles'], reconstructed['task_condition_profiles']
             count = len(cases)
             valid_cohort = (reconstructed == design and len(keys) == len(set(keys)) == count
@@ -274,8 +282,8 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
                 and all(sum(c.get('group') == group for c in frozen_cases) == target for group in GROUPS)
                 and all(c.get('data_kind') == 'mimic_derived' and c.get('split') == 'development' for c in frozen_cases)
             )
-        if (not valid_cohort or spec.get('formal_experiment') is not False or spec.get('anchor_reuse')
-                or design.get('counts_as_formal_experiment') is not False
+        if (not valid_cohort or spec.get('formal_experiment') is not study or spec.get('anchor_reuse')
+                or design.get('counts_as_formal_experiment') is not study
                 or design.get('profiles') != expected or design.get('task_condition_profiles') != cells
                 or (not repeated and design.get('planned_unique_encounters') != count * len(expected))
                 or batch_summary.get('batch') != spec.get('batch')):
@@ -429,7 +437,7 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
         raise RuntimeError('Analyzer source changed during audit')
     experiment_status = 'engineering_only'
     if spec.get('formal_experiment') is True:
-        experiment_status = 'formal_declared_in_spec'
+        experiment_status = 'prospectively_registered_server_comparison' if design and study else 'formal_declared_in_spec'
     elif design and design.get('independent_crossed'):
         experiment_status = 'independent_heldout_crossing'
     report = {'version': VERSION, 'created_at': datetime.now(timezone.utc).isoformat(),

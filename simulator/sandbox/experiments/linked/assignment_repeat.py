@@ -96,4 +96,5 @@ def summarize(design, rows):
             and len({row['study_id'] for row in rows}) == len(rows),
         'planned_unique_encounters':sum(expected.values()),
         'verified_unique_encounters':sum(paid.values()), 'cells':[], 'profile_cells':cells,
-        'counts_as_formal_experiment':False, 'assignment_plan_sha256':design['assignment_plan_sha256']}
+        'counts_as_formal_experiment':design.get('counts_as_formal_experiment') is True,
+        'assignment_plan_sha256':design['assignment_plan_sha256']}

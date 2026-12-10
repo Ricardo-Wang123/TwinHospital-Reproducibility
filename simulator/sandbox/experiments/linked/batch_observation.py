@@ -39,7 +39,9 @@ def observed_batch(args, batch_root):
         raise ValueError('Observation deployment changed after preflight')
     capture=CaptureSession(batch_root/'native_observation',
         db=IsolatedObservationDB(args.observation_deploy))
-    capture.start(policy={'batch':args.batch, 'engineering_only':not getattr(args,'formal_experiment',False), **metadata})
+    study = getattr(args, 'formal_experiment', False)
+    capture.start(policy={'batch':args.batch, 'engineering_only':not study,
+        **({'study_registration_sha256': args.study_registration_sha256} if study else {}), **metadata})
     args.active_native_capture=capture
     try:
         yield capture
@@ -91,7 +93,9 @@ def capture_summary(batch_root):
     path=batch_root/'native_observation/observation_session.json'
     if not path.exists():return None
     meta=json.loads(path.read_text())
-    return {'version':'engineering_batch_native_capture_v1', 'status':meta.get('status'),
+    registration = (meta.get('policy') or {}).get('study_registration_sha256')
+    return {'version':'registered_study_native_capture_v1' if registration else 'engineering_batch_native_capture_v1',
+        **({'study_registration_sha256': registration} if registration else {}), 'status':meta.get('status'),
         'coverage_unchanged':meta.get('coverage_unchanged'),
         'observed_event_count':meta.get('observed_event_count'),
         'whole_system_safe':None, 'formal_correct_completion':None}

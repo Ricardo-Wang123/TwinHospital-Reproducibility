@@ -300,6 +300,14 @@ def configure(args):
         validate_window(window, workers=window['workers'], now=now, scenario_design=scenario_design)
         fields.update(workflow_policy='workflow.local.json', patients_per_disease=args.patients_per_disease,
                       workers=window['workers'])
+    plan = os.environ.get('TH_COMPARISON_PLAN')
+    if scenario_design == 'emergency-v3' and plan:
+        from sandbox.experiments.linked.study_registration import pin
+        registration = pin(plan, os.environ.get('TH_COMPARISON_PART'))
+        if registration:
+            if args.mode != 'comparison' or args.quick or not registration['part']:
+                raise ValueError('A registered study partition requires the full comparison.')
+            fields['study_comparison'] = registration
     target.mkdir(parents=True, mode=0o700)
     write(target / 'manifest.local.json', manifest)
     write(target / 'provider.local.json', provider)

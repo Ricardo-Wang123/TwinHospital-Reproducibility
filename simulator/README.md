@@ -245,7 +245,7 @@ The `ed_continuation_journal_v1` amendment changes persistence in new `emergency
 
 ### Frozen emergency-v3 server run
 
-Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed native plan binds each part to its cases and authorized endpoint before model calls. Supply its `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)
+Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed native plan binds each part to its cases and authorized endpoint before model calls. For the 100-case paper comparison, run `python -m sandbox.experiments.linked.native_partition register-study --plan PLAN` from the installed release's simulator directory before starting any part. Supply the same `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)
 
 ### Run a comparison as recovery chains
 

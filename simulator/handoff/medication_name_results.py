@@ -280,10 +280,13 @@ def _load_reference(path, frozen, directory, *, validate_medications=True):
     return raw, gold
 
 
-def _assignment_rows(batch, case_rows, reference_path, medication_reference_path=None):
+def _assignment_rows(batch, case_rows, reference_path, medication_reference_path=None, *, workflow_audit=False,
+                     partition_plan=None):
     """Score one batch's assignments. A recovery batch's rows replace the rerun rows of its source batches."""
     batch = Path(batch)
     spec = json.loads((batch / 'specification.json').read_bytes())
+    from sandbox.experiments.linked.study_registration import check_archived_study, check_report_references
+    check_archived_study(spec, batch, partition_plan)
     if spec.get('medication_names_only') is not True:
         raise ValueError('Expected a medication-name comparison batch.')
     is_v2 = spec.get('scenario_design') in SOAP_DESIGNS
@@ -313,6 +316,7 @@ def _assignment_rows(batch, case_rows, reference_path, medication_reference_path
                                                    validate_medications=medication_reference_path is None)
     med_reference_bytes, med_gold = _load_reference(medication_reference_path, frozen, directory,
                                                     validate_medications=True)
+    check_report_references(spec, reference_bytes, med_reference_bytes, workflow_audit=workflow_audit)
     active_med_gold = med_gold if med_gold is not None else source_gold
     summary = json.loads((batch / 'batch_summary.json').read_bytes())
     for case in summary['cases']:
@@ -417,7 +421,8 @@ def _assignment_rows(batch, case_rows, reference_path, medication_reference_path
         plan = spec['linked_acceptance']['assignment_plan']
         batch_recovery.require_same_setup(batch_recovery.source_specification(plan), spec)
         earlier = _assignment_rows(plan['source_batch'], case_rows, reference_path,
-                                   medication_reference_path=medication_reference_path)
+                                   medication_reference_path=medication_reference_path, workflow_audit=workflow_audit,
+                                   partition_plan=partition_plan)
         expected = batch_recovery.merge_rows(earlier['rows'], expected, plan, spec['batch'])
         halt_counts = batch_recovery.merge_halt_counts(earlier['halts'], halt_counts)
         anomaly_counts = batch_recovery.merge_anomaly_counts(earlier['anomalies'], anomaly_counts)
@@ -512,8 +517,10 @@ def _emergency_v2_summary(rows, profiles, spec):
     }
 
 
-def write_medication_name_report(batch, case_rows, reference_path, output, *, medication_reference_path=None):
-    scored = _assignment_rows(batch, case_rows, reference_path, medication_reference_path=medication_reference_path)
+def write_medication_name_report(batch, case_rows, reference_path, output, *, medication_reference_path=None,
+                                 workflow_audit=False):
+    scored = _assignment_rows(batch, case_rows, reference_path, medication_reference_path=medication_reference_path,
+                              workflow_audit=workflow_audit)
     return _write_report(scored, Path(output))
 
 
@@ -596,7 +603,8 @@ def write_merged_medication_name_report(parts, reference_path, output, *, medica
 
     ``parts`` lists (batch, case_rows) pairs: the last batch of each part's recovery lineage and that part's cases.
     """
-    scored = [_assignment_rows(batch, case_rows, reference_path, medication_reference_path=medication_reference_path)
+    scored = [_assignment_rows(batch, case_rows, reference_path, medication_reference_path=medication_reference_path,
+                               partition_plan=partition_plan)
               for batch, case_rows in parts]
     plan = NativePartitionPlan(partition_plan) if partition_plan is not None else None
     return _write_report(merge_parts(scored, [Path(batch).name for batch, _ in parts], plan), Path(output))
@@ -696,6 +704,9 @@ def _write_report(scored, output):
         }
     if scored['recovery']:
         report['interruption_recovery'] = scored['recovery']
+    if spec.get('study_comparison'):
+        report['study_comparison'] = spec['study_comparison']
+        report['formal_experiment'] = True
     if scored.get('parts'):
         report['merged_parts'] = scored['parts']
         if spec.get('native_partition'):

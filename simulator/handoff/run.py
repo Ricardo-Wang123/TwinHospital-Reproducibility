@@ -117,8 +117,12 @@ class RunConfig:
             command += ['--mode', 'linked-acceptance', '--engineering-only', '--acceptance-attempts',
                         str(self.fields.get('acceptance_attempts', 3))]
         elif self.mode == 'comparison':
-            command += ['--mode', 'linked-acceptance', '--engineering-only',
-                        '--reader-comparison', '--acceptance-attempts', '1']
+            command += ['--mode', 'linked-acceptance', '--reader-comparison', '--acceptance-attempts', '1']
+            if registration := self.fields.get('study_comparison'):
+                command += ['--study-comparison', registration['declaration'],
+                            '--study-registration-sha256', registration['sha256'], '--study-part', registration['part']]
+            else:
+                command += ['--engineering-only']
             if self.fields.get('assignment_plan'):
                 command += ['--assignment-plan', self.path('assignment_plan')]
             if self.fields.get('quick'):
@@ -473,7 +477,7 @@ def main():
                     partition_plan=args.partition_plan)
             return write_medication_name_report(cfg.batch, manifest['cases'], getattr(args, 'reference', None),
                 getattr(args, 'output', None) or cfg.base / 'ed_results',
-                medication_reference_path=med_ref)
+                medication_reference_path=med_ref, workflow_audit=args.action == 'audit')
         if med_ref is not None:
             raise ValueError('--medication-reference applies only to medication-name runs.')
         return write_report(cfg.batch, manifest['cases'], getattr(args, 'reference', None),
