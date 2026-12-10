@@ -55,6 +55,31 @@ def test_note_sections_are_content_and_unknown_prose_is_reported():
     assert unknown == {'mystery'}
 
 
+def test_emergency_v2_flags_and_indexes_are_not_read_and_triage_complaints_are_chart_content():
+    observation = {
+        'allergy_dialogue': 'fixed_history', 'diagnosis_coding_scope': 'Code only what the chart supports today.',
+        'fixed_allergy_history': True, 'source_quote_required': True, 'stage_of_visit': 'prior',
+        'source_inventory': [{'source_kind': 'lab', 'label': 'Fixture chemistry panel', 'entry_count': 3}],
+        'triage_record': {'recorded_reasons': ['Fixture shortness of breath'], 'source': 'ED triage',
+                          'attribution': 'Attribute this complaint to the triage record only.'}}
+    load = timeline.workload(run([call(1, 'doctor', 'interview', observation, {'action': 'end_interview'})]))
+    assert load['unclassified'] == {'keys': [], 'fields': []}
+    [quantities] = doctor_quantities(load)
+    assert quantities['reading_chart'] == timeline.count_words('Fixture shortness of breath') == 4
+
+def test_an_emergency_v2_note_is_written_once_by_its_sections_not_again_as_its_rendered_text():
+    sections = {'Subjective': ['Fixture cough for two days'], 'Objective': ['Fixture temperature 38.1 C'],
+                'Assessment': 'Fixture pneumonia likely'}
+    rendered = ('Subjective:\n- Fixture cough for two days\nObjective:\n- Fixture temperature 38.1 C\n'
+                'Assessment:\nFixture pneumonia likely\nPlan:\nPending')
+    draft = {'action': 'draft', 'content': {'sections': sections, 'text': rendered, 'source_sequences': [1]}}
+    [quantities] = doctor_quantities(timeline.workload(run([call(1, 'doctor', 'document', {}, draft)])))
+    assert quantities['writing'] == 5 + 4 + 3
+    confirmed = {'clinical_context': {'confirmed_note': {'version': 1, 'text': rendered}}}
+    later = run([call(1, 'doctor', 'document', {}, draft),
+                 call(2, 'doctor', 'sign_medication_names', confirmed, {'action': 'search_formulary', 'queries': ['x']})])
+    assert 'reading_chart' not in doctor_quantities(timeline.workload(later))[1]
+
 def test_reading_counts_new_content_once_and_never_the_dialogue_the_reader_took_part_in():
     row = {'records': [{'display': 'Fixture lactate', 'value_raw': '1.0', 'unit_raw': 'mmol/L'}]}
     transcript = [utterance(1, 'doctor', 'Any pain today?'), utterance(2, 'patient', 'Fixture complaint.'),
