@@ -35,6 +35,7 @@ from .chart_projection import PROJECTION_POLICY
 from .contracts import digest, linked_config_id, runtime_case
 from . import scenario_design as scenarios
 from . import technical_attempts
+from .outcomes import classify, STATUS_RULES, UNKNOWN
 from . import batch_recovery
 from .linked_acceptance import (
     ASSIGNMENT_SCHEDULE_POLICY, BASELINE_LABEL,
@@ -203,7 +204,7 @@ def validate_saved_result(result, expected):
     for field, value in expected.items():
         if result.get(field) != value:
             raise ValueError('saved run identity/input mismatch: ' + field)
-    if result.get('status') not in {'completed', 'failed', 'stopped_budget', 'stopped_provider', 'incomplete_clinical_decision', 'waiting_retry'}:
+    if not STATUS_RULES.get(result.get('status'), UNKNOWN).saved_run:
         raise ValueError('saved result has no final disposition')
 
 
@@ -321,7 +322,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
                 return None
             result = _read(record['result_path'])
             validate_saved_result(result, expected)
-            if result['status'] in {'stopped_budget','stopped_provider'}:
+            if STATUS_RULES[result['status']].service_stop:
                 stop_event.set()
             if result['status'] != 'waiting_retry':
                 return result
@@ -388,7 +389,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
             if len(saved) != 1:
                 raise RuntimeError('run did not create exactly one result')
             result_path = saved[0]
-        if result['status'] in {'stopped_budget','stopped_provider'} or result.get('error_type') in {'BudgetExceeded','ProviderUnavailable'}:
+        if classify(result).service_stop:
             stop_event.set()
         record = _result_record(result, result_path)
         save_attempt(label, record)
@@ -542,9 +543,11 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
                 save(ref, label, {**record, 'same_encounter_retry_limit_reached': True})
                 return None
             return unit, dispatch + 1
+        # Live dispatch retries only codes established by settling the saved run.
+        # Recovery also recognizes a recorded HTTP refusal when interpreting a closed batch.
         if (recovery_policy and record.get('technical_failure_code')
-                and earlier.get((ref['case_id'], label), 0) + number
-                <= recovery_policy['maximum_fresh_retries_per_assignment']
+                and classify(record, recovery_policy['maximum_fresh_retries_per_assignment'],
+                             earlier.get((ref['case_id'], label), 0)).recovery_reason == 'retry_not_finished'
                 and admission_status(args.workflow_policy_data) == 'open'):
             save(ref, label, {**record, 'fresh_retry_queued': True})
             return (ref, label, number + 1), 1

@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from sandbox.experiments.linked.workflow_analysis import (VERSION, audit_run, digest,
     missing_run, summarize, WINDOW_POLICY_TEMPLATE, READBACK_REQUIREMENTS)
+from sandbox.experiments.linked.outcomes import STATUS_RULES, UNKNOWN
 from sandbox.experiments.linked.cases import GROUPS
 from sandbox.experiments.linked.contracts import linked_config_id
 from sandbox.experiments.linked.linked_acceptance import (
@@ -363,11 +364,8 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
             except Exception as exc:
                 row = missing_run('source_or_analysis_unavailable')
                 row['source_read_error_type'] = type(exc).__name__
-                row['runtime_status'] = record.get('status') if record.get('status') in {
-                    'failed', 'completed', 'stopped_budget', 'stopped_provider', 'incomplete_clinical_decision',
-                    'not_run_budget_limit', 'not_run_provider_unavailable', 'not_run_missing_frozen_input',
-                    'not_run_submission_window', 'interrupted_requires_audit', 'not_run_regression_gate',
-                    'not_run_operator_interruption', 'driver_error'} else 'unavailable'
+                status = record.get('status')
+                row['runtime_status'] = status if STATUS_RULES.get(status, UNKNOWN).audit_visible else 'unavailable'
                 crosswalk.append({'study_id': study, 'case_id': case.get('case_id'), 'result_path': str(source) if source else None,
                                   'condition': label, 'error_type': type(exc).__name__})
             row.update(study_id=study, condition=label.replace('__', ':'), unit=unit)

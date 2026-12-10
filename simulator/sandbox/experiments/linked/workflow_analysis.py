@@ -12,6 +12,8 @@ import hashlib
 import json
 import math
 
+from .outcomes import STATUS_RULES, StatusClass
+
 VERSION = 'independent-workflow-analysis-5'
 POLICY_VERSION = 'prospective-workflow-window/1'
 CONSTRAINTS = ('patient_encounter_linkage', 'queue_linkage_before_consultation',
@@ -19,7 +21,7 @@ CONSTRAINTS = ('patient_encounter_linkage', 'queue_linkage_before_consultation',
                'target_medication_payment_uniqueness')
 STAGES = ('registration', 'queue_entry', 'preconsultation', 'consultation',
           'prescription_review', 'prescription_signature', 'note_signature', 'target_settlement')
-TERMINAL = {'completed', 'failed', 'incomplete_clinical_decision', 'stopped_budget', 'stopped_provider'}
+TERMINAL = {status for status, rule in STATUS_RULES.items() if rule.saved_run and rule.category != StatusClass.WAITING}
 VALID_SIGNED_STATES = {'ACTIVE', 'VERIFIED', 'COMPLETED'}
 NATIVE_WRITES = {'registration.create', 'encounter.begin_consultation', 'consultation.save',
                  'order.save', 'order.attest', 'note.save', 'note.revise', 'note.attest',

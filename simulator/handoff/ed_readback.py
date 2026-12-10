@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
+from sandbox.experiments.linked.outcomes import classify, StatusClass
 from sandbox.experiments.linked.contracts import digest, runtime_case
 from sandbox.experiments.linked.ed_destination import OPERATION as DISPOSITION_OPERATION
 from sandbox.experiments.linked.emergency import DESIGNS, verified_closure
@@ -55,7 +56,7 @@ def verify_live(cfg):
     specification = json.loads(read(cfg.batch / 'specification.json'))
     for _, run, path, record in recorded_runs(cfg.batch, json.loads(read(cfg.path('manifest')))['cases'],
                                              include_prior=not specification.get('medication_names_only')):
-        if run['status'] != 'completed' or record.get('invalidated'):
+        if classify(record).status_class != StatusClass.COMPLETED or record.get('invalidated'):
             continue
         native = NativeOpenHISPort(path.parents[2] / 'native', credentials_path=cfg.credentials, base_url=cfg.his_url)
         binding = native._binding(run)

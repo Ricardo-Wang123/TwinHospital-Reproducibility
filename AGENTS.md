@@ -107,6 +107,7 @@ Keep these when changing code.
 - Every model call goes through the budgeted, journaled transport (`provider.py`, `BudgetLedger`). Role outputs are validated against JSON contracts (`response_contracts.py`). Corrections fix format only, never clinical content (`json_boundary.py`).
 - Each run must pass `scenario_design.execution_checks()`, which proves from the trace that the assigned workflow happened. A new stage, or a new order of stages, needs new checks. An unknown result is never a pass (`workflow_analysis.py`).
 - Interrupted runs resume without replaying committed OpenHIS writes (`continuation.py`). Keep new writes idempotent.
+- `outcomes.classify` interprets persisted status, failure evidence and retry allowance. The v3 reference functions in `batch_recovery` preserve the registered rule for comparison.
 - An interrupted ED batch is finished by a recovery batch (`plan-recovery`, `batch_recovery.py`); after a runner exit, `handoff.run close` comes first. The recovery batch reruns only assignments without a final result, because choosing reruns by outcome would bias the comparison. A failure caused by a stopped model service or budget, or a technical failure still within its retry limit, has no final result and is rerun. Any other completed or failed assignment is never rerun.
 
 ## Changing the workflow

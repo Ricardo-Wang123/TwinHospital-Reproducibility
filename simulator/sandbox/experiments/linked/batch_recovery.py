@@ -25,6 +25,9 @@ import os
 from pathlib import Path
 import re
 import shutil
+from typing import Any
+
+from .outcomes import classify
 
 PLAN_VERSION = 'twinhospital.interrupted-assignment-recovery/1'
 CLOSE_POLICY = 'close_after_runner_exit_v1'
@@ -54,7 +57,7 @@ def blocked_by_quarantine(record):
             and str(record.get('failure_reason') or '').startswith(QUARANTINE_BLOCK))
 
 
-def technical_failure_code(record):
+def _v3_reference_technical_failure_code(record):
     """The technical failure code of an attempt: the recorded one, or a refusal by OpenHIS."""
     if record.get('technical_failure_code'):
         return record['technical_failure_code']
@@ -211,7 +214,7 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def recovery_reason(record, max_fresh_retries=0, prior_technical_attempts=0):
+def _v3_reference_recovery_reason(record, max_fresh_retries=0, prior_technical_attempts=0):
     """Why an assignment is rerun, or None when its recorded result is final.
 
     ``max_fresh_retries`` is the source batch's technical retry limit, and
@@ -234,13 +237,22 @@ def recovery_reason(record, max_fresh_retries=0, prior_technical_attempts=0):
         # The runner queued the retry by this batch's count; earlier batches can exhaust the limit.
         unfinished = 'queued_retry_not_started' in record or 'queued_retry_interrupted' in record
         return 'retry_not_finished' if unfinished and (not prior_technical_attempts or within_limit) else None
-    if technical_failure_code(record) and status != 'completed' and within_limit:
+    if _v3_reference_technical_failure_code(record) and status != 'completed' and within_limit:
         return 'retry_not_finished'
     return None
 
 
-def _technical_failure(attempt):
-    return attempt.get('status') == 'failed' and bool(technical_failure_code(attempt))
+def recovery_reason(record: dict[str, Any], max_fresh_retries: int = 0,
+                    prior_technical_attempts: int = 0) -> str | None:
+    return classify(record, max_fresh_retries, prior_technical_attempts).recovery_reason
+
+
+def technical_failure_code(record: dict[str, Any]) -> str | None:
+    return classify(record).technical_failure_code
+
+
+def _technical_failure(attempt: dict[str, Any]) -> bool:
+    return classify(attempt).technical_failure
 
 
 def _attempts(summary):

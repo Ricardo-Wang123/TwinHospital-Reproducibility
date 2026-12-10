@@ -190,7 +190,8 @@ RUN_R1="$WORK/ed_01_r1/run.local.json"
 - The output directory must lie outside the checkout or in a Git-ignored path.
 - Do not run `provision` again.
 
-The recovery batch reruns, as new encounters, only assignments without a final result:
+The recovery batch reruns, as new encounters, only assignments without a final result. The outcome table in `outcomes.py` applies the retry limit to the recorded status and failure evidence. A continuation-lock refusal stays final under ordinary recovery. The registered lock amendments select the attempts their rules cover.
+
 
 | Source status | Rerun |
 | --- | --- |
