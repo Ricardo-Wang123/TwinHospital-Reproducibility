@@ -22,9 +22,17 @@
       "value": 238, "low": 175, "high": 600, "status": "calibration_pending",
       "source": "Physicians skim structured chart rows; calibrate on A1-B1-C1 to record review time, median 1.05 min per encounter (Iscoe et al. 2024)"
     },
+    "result_row_seconds": {
+      "value": 0.5, "low": 0.2, "high": 2.0, "status": "calibration_pending",
+      "source": "A glance at one result row of a chart table; calibrate on A1-B1-C1 to record review time, median 1.05 min per encounter (Iscoe et al. 2024), with the chart reading rate"
+    },
     "writing_words_per_minute": {
-      "value": 60, "low": 30, "high": 150, "status": "calibration_pending",
-      "source": "Effective rate with templates and copied text; calibrate on A1-B1-C1 to documentation time, median 3.72 min per encounter (Iscoe et al. 2024). Typing speed is the lower bound."
+      "value": 60, "low": 30, "high": 185, "status": "calibration_pending",
+      "source": "Effective rate for new words; copied and template text is charged as pulls. Calibrate on A1-B1-C1 to documentation time, median 3.72 min per encounter (Iscoe et al. 2024). Typing speed is the lower bound. With speech recognition the effective rate is bounded by the measured speaking rate, so the upper bound is the upper end of monologue_words_per_minute."
+    },
+    "template_pull_seconds": {
+      "value": 2.65, "low": 1.35, "high": 5.3, "status": "assumed",
+      "source": "Keystroke-level model: one mental act (1.35 s), a point (1.1 s) and a click (0.2 s) to insert a copy or a template block"
     },
     "lookup_seconds": {
       "value": 10, "low": 5, "high": 30, "status": "assumed",
