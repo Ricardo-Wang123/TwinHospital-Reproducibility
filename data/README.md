@@ -1,6 +1,6 @@
 # Case data
 
-The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target; `emergency-v2` gives it to the prescriber only under `--prescribing-diagnosis assigned`. The `emergency-v1` evaluation uses the exact drug names in the linked ED order evidence. `emergency-v2` scores names against a clinician medication form via `--medication-reference` alongside `--reference` for diagnosis and disposition ([Evaluation references](#evaluation-references-for-emergency-v2)). [Study design](../study/README.md) · [Run instructions](../simulator/README.md)
+The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target; `emergency-v3` gives it to the prescriber only under `--prescribing-diagnosis assigned`. `emergency-v3` scores names against a clinician medication form via `--medication-reference` alongside `--reference` for diagnosis and disposition ([Evaluation references](#evaluation-references-for-emergency-v3)). [Study design](../study/README.md) · [Run instructions](../simulator/README.md)
 
 ## Index ED encounter
 
@@ -17,7 +17,7 @@ Each source patient contributes one emergency department (ED) stay. Link `ed.eds
 
 The aligned cohort contains 100 encounters and 169 patient–reference-name pairs. Every historical name in all 100 encounters is available in the shared v3 directory. Each simulation has one prescribing decision using the available ED evidence. [Single-prescription case preparation](preparation/freeze_single_prescription.py)
 
-The longitudinal archive is retrospective. The MAS opens the case-specific runtime view for the selected visit. The `emergency-v1` report compares the issued medication names with the documented principal-condition regimen. [Medication scoring](../simulator/handoff/medication_name_results.py) · [Nine-condition protocol scoring](../simulator/handoff/rx_scores.py)
+The longitudinal archive is retrospective. The MAS opens the case-specific runtime view for the selected visit. The historical-reference report compares the issued medication names with the documented principal-condition regimen. [Medication scoring](../simulator/handoff/medication_name_results.py)
 
 ### Prepare the local study package
 
@@ -25,7 +25,7 @@ Obtain MIMIC-IV, MIMIC-IV-ED and MIMIC-IV-Note through PhysioNet. Keep the nativ
 
 Build the time-linked cohort with [source preparation](preparation/freeze_ed_protocol.py) and apply [single-prescription preparation](preparation/freeze_single_prescription.py). The source input to these programs is a locally indexed native archive with linked stay IDs. The reviewed cohort selection and patient-level linkage remain subject to the source access requirements. Use the resulting manifest and the corresponding reference for the experiment.
 
-For source-aligned ED replay, enable `--align-source-notes` during single-prescription preparation. Review the selected patient history and admission findings against the indexed MIMIC note before running. Dated records follow the source table order within the appropriate review phase. Undated admission findings follow their document order after the timed records and before prescribing. In `emergency-v1`, and in `emergency-v2` under `--prescribing-diagnosis assigned`, the physician receives the first ED diagnosis as the prescribing target. The physician reads the findings as ordinary chart content. Original treatment and disposition remain on the evaluation side. Generate the clinician review materials from the same local cohort.
+For source-aligned ED replay, enable `--align-source-notes` during single-prescription preparation. Review the selected patient history and admission findings against the indexed MIMIC note before running. Dated records follow the source table order within the appropriate review phase. Undated admission findings follow their document order after the timed records and before prescribing. In `emergency-v3` under `--prescribing-diagnosis assigned`, the physician receives the first ED diagnosis as the prescribing target. The physician reads the findings as ordinary chart content. Original treatment and disposition remain on the evaluation side. Generate the clinician review materials from the same local cohort.
 
 | Path within the local package | Contents |
 | --- | --- |
@@ -34,10 +34,10 @@ For source-aligned ED replay, enable `--align-source-notes` during single-prescr
 | `patients/<case_id>/开诊摘要.json` | The opening complaint and triage observations, the physician's runtime IPS-based summary, and dated historical evidence. |
 | `manifest.json` · `cases/<case_id>.json` | Selected cases and their time-restricted MAS inputs. |
 | `formulary_directory.json` · `catalog.json` · `products.sql` | Shared literal names, native product IDs and private OpenHIS fixture. Fully specified presentations retain their original fields. Additional names come from eligible MIMIC-FHIR medication terms and product-coded MIMIC eMAR detail rows. |
-| `history.private.sqlite` | Index of other patients' admission histories. Cohort preparation excludes the study patients. `handoff.inputs pack` includes it when it lies beside the manifest, or when `--historical-examples` names it, and checks it against `history_library_sha256` in `病例核验.json` when that file exists. A prepared single-prescription MIMIC cohort cannot be packed or run without it; other cohorts can. The private input bundle records its checksum. `emergency-v1` gives retrieved histories to AI tool calls when `post_signature_review` is on; `emergency-v2` gives them to no role. |
+| `history.private.sqlite` | Frozen cohort preparation input. The packer checks its identity. No role input includes retrieved histories of other patients. |
 | `reference.private.json` | Evaluator-only primary-condition ingredients, continuation/addition status, medication evidence, the first-ranked ED diagnosis (`ed_primary_icd`), ED disposition and visit linkage. |
 
-Use the aligned directory as the input to `handoff.inputs pack`. The bundle records the case files and the shared formulary by checksum. The evaluator reference stays outside the bundle; `handoff.run report --reference` reads it after the run. The nine-condition planner (`handoff.rx_study plan`) also binds the historical reference by checksum. [Freeze the cases](../simulator/README.md#run-an-experiment)
+Use the aligned directory as the input to `handoff.inputs pack`. The bundle records the case files and the shared formulary by checksum. The evaluator reference stays outside the bundle; `handoff.run report --reference` reads it after the run. [Freeze the cases](../simulator/README.md#run-an-experiment)
 
 Build the private catalogue from the full source release before evaluating cohort coverage. The builder reads the published medication and formulary code systems, the prescriptions table and the product-coded `product_description` and `product_description_other` fields in eMAR detail. Numeric placeholders, explicitly investigational terms and other non-drug entries are filtered. A name without a recorded orderable presentation is issued by literal name, with a technical billing unit and no inferred clinical strength, route or dose.
 
@@ -55,9 +55,9 @@ PYTHONPATH=simulator python -m handoff.physician_sheet \
   --directory "$NEW_COHORT/formulary_directory.json" --workbook "$CLINICIAN_CATALOGUE"
 ```
 
-## Evaluation references for `emergency-v2`
+## Evaluation references for `emergency-v3`
 
-`emergency-v2` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `handoff.run report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v2`'s released sources to build the clinician review sheet, which the offline verifier v3 scorer (`simulator/sandbox/experiments/linked/note_verifier.py`) reads after review. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
+`emergency-v3` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `handoff.run report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v3`'s released sources to build the clinician review sheet, which the offline verifier v3 scorer (`simulator/sandbox/experiments/linked/note_verifier.py`) reads after review. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
 
 | Input | Contents | Use |
 | --- | --- | --- |

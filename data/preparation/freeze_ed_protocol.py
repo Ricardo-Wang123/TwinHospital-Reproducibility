@@ -20,7 +20,7 @@ from handoff.ed_workup import clinical_note_sections, ed_order_checkpoints, sour
 from sandbox.experiments.linked.chart import HistoryChart
 from sandbox.experiments.linked.contracts import digest, runtime_case
 from sandbox.experiments.linked.emergency import is_triage_reason, patient_account
-from sandbox.experiments.linked.ed_order_history import POST_SIGNATURE_REVIEW
+from sandbox.experiments.linked.ed_protocol import POST_SIGNATURE_REVIEW
 from sandbox.experiments.linked.patient_medications import with_medication_memory
 from sandbox.experiments.linked.run_batch import file_sha256
 

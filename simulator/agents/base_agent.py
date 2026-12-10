@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sandbox.experiments.visibility import assert_visible
 from sandbox.experiments.linked.json_boundary import parse_json_response
-from sandbox.experiments.linked.emergency import SOAP_DESIGNS
+from sandbox.experiments.linked.emergency import DESIGN_V3, SOAP_DESIGNS
 from sandbox.experiments.linked.response_contracts import assert_response_visible, role_actions
 
 MEMORY_POLICY = 'explicit_visible_state_per_turn'
@@ -149,7 +149,7 @@ class BaseAgent:
         self.last_parse_metadata = None
 
     @classmethod
-    def system_prompt(cls, design=None):
+    def system_prompt(cls, design=DESIGN_V3):
         role = cls.role
         prompt = ENCOUNTER_INSTRUCTIONS + f"Your only role is {role}. Allowed request actions: "
         prompt += ", ".join(role_actions(role, design)) + ". "

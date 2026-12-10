@@ -121,7 +121,7 @@ def provision(fixtures=()):
     print('Isolated role identities and daily synthetic schedule ready; existing desktop runtime untouched.')
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument('action',choices=['up','status','provision','catalog-v2','stop'])
+    p.add_argument('action',choices=['up','status','provision','stop'])
     p.add_argument('--fixture',action='append',type=Path,default=[])
     a=p.parse_args()
     if a.fixture and (a.action!='provision' or any(not path.is_file() for path in a.fixture)):
@@ -130,8 +130,5 @@ def main():
     if a.action=='up':subprocess.run(COMPOSE+['up','-d','--wait','postgres','backend','gateway'],check=True)
     elif a.action=='status':subprocess.run(COMPOSE+['ps'],check=True)
     elif a.action=='provision':provision(a.fixture)
-    elif a.action=='catalog-v2':
-        sql(text=(HERE/'outpatient_catalogue'/'base_products.sql').read_text())
-        print('Versioned SIM catalogue v2 added only to twinhospital-exp; v1 rows unchanged.')
     elif a.action=='stop':subprocess.run(COMPOSE+['stop'],check=True)
 if __name__=='__main__':main()

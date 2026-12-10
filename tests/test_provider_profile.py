@@ -164,14 +164,14 @@ class ProfileTests(unittest.TestCase):
     def test_vllm_profile_and_transport_attach_per_action_json_schema_and_skip_probe(self):
         import requests
         from unittest.mock import patch
-        from sandbox.experiments.linked import ollama
+        from sandbox.experiments.linked import vllm
 
         template = Path(__file__).resolve().parents[1] / 'simulator/config/provider.vllm.example.json'
         cfg = json.loads(template.read_text(encoding='utf-8'))
         validate(cfg)
         ledger = BudgetLedger(self.root / 'vllm.sqlite', None)
         transport = BudgetedTransport(cfg, ledger, self.root / 'vllm_calls', key='local-vllm-secret')
-        self.assertIsInstance(transport.http, ollama.VLLMChat)
+        self.assertIsInstance(transport.http, vllm.VLLMChat)
         self.assertFalse(transport.http.trust_env)
 
         captured = []
@@ -202,7 +202,7 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(sent['response_format']['json_schema']['name'], 'th_review_medication_names')
             self.assertTrue(sent['response_format']['json_schema']['strict'])
             self.assertEqual(sent['response_format']['json_schema']['schema'],
-                             ollama.response_format([{'role': 'user', 'content': json.dumps(obs)}]))
+                             vllm.response_format([{'role': 'user', 'content': json.dumps(obs)}]))
 
             # Nonclinical health probe must not attach response_format.
             probe_cfg = {**cfg, 'max_attempts': 1}
@@ -216,7 +216,7 @@ class ProfileTests(unittest.TestCase):
 
         # Non-loopback endpoints and unsupported local_runtime values are rejected.
         with self.assertRaises(ValueError):
-            ollama.VLLMChat('https://remote.example.invalid/v1', cfg['generation_policy']['models'])
+            vllm.VLLMChat('https://remote.example.invalid/v1', cfg['generation_policy']['models'])
         bad = {**cfg, 'local_runtime': 'unknown_runtime'}
         with self.assertRaises(ValueError):
             BudgetedTransport(bad, ledger, self.root / 'bad', key='k')
@@ -224,10 +224,10 @@ class ProfileTests(unittest.TestCase):
     def test_vllm_chat_drops_unique_items_that_vllm_grammars_reject(self):
         import requests
         from unittest.mock import patch
-        from sandbox.experiments.linked import ollama
+        from sandbox.experiments.linked import vllm
         from sandbox.experiments.linked.contracts import digest
 
-        chat = ollama.VLLMChat('http://127.0.0.1:8000/v1', {'local-model': {'context_window_tokens': 4096}})
+        chat = vllm.VLLMChat('http://127.0.0.1:8000/v1', {'local-model': {'context_window_tokens': 4096}})
         observation = {'action': 'answer',
                        'patient_memory': {'patient_facts': [{'fact_id': 'F1'}, {'fact_id': 'F2'}]}}
         messages = [{'role': 'user', 'content': json.dumps(observation)}]
@@ -248,7 +248,7 @@ class ProfileTests(unittest.TestCase):
         with patch.object(requests.Session, 'post', fake_post):
             reply = chat.post('http://127.0.0.1:8000/v1/chat/completions',
                               json={'model': 'local-model', 'messages': messages, 'max_tokens': 64})
-        intended = ollama.response_format(messages)
+        intended = vllm.response_format(messages)
         decoded = sent[-1]['response_format']['json_schema']['schema']
         self.assertTrue(intended['properties']['expressed_fact_ids']['uniqueItems'])
         self.assertEqual(decoded['properties']['expressed_fact_ids'],

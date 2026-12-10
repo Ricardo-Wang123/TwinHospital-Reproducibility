@@ -8,7 +8,7 @@ from .contracts import WorkflowFailure, digest
 from .emergency import ENDPOINT, receipt, require
 from .formulary_search import PAGE_SIZE, terms
 from .scenario_design import EMERGENCY_V3
-from .order_encoding import VALID_SIGNED_REQUEST_STATES
+from .native_readback import VALID_SIGNED_REQUEST_STATES
 from .technical_attempts import TechnicalWorkflowFailure
 
 
@@ -279,13 +279,10 @@ def _v3_formulary_page(execution, response, role, phase, cache, reused, availabl
 def choose(execution, role, observation, *, phase, family=None):
     """Keep lookup candidates local to the current prescribing decision."""
     directory = execution.medication_directory
-    v3 = getattr(execution, 'design', None) == EMERGENCY_V3
     page_cache, reused_pages, search_requests = {}, set(), 0
     binding_requested = False
     available = set(observation.get('available_medication_names', ()))
     replies = []
-    searched = set()
-    repeated = set()
     looked_up = set()
     rejected_chart_requests = []
     while True:
@@ -316,7 +313,7 @@ def choose(execution, role, observation, *, phase, family=None):
                     'has ended. Use available facts to decide now. Search only for a different fact that '
                     'would change this decision. A documented unknown remains unknown.')
         response = execution.role_response(role, current, phase=phase, family=family)
-        if v3 and role == 'doctor' and observation['action'] == 'sign_medication_names':
+        if role == 'doctor' and observation['action'] == 'sign_medication_names':
             suggested = execution.calls[-1]
             binding = v3_binding_correction(suggested['observation'], response)
             if binding:
@@ -343,28 +340,10 @@ def choose(execution, role, observation, *, phase, family=None):
             if action == 'read_history' and receipt['reply'].get('status') not in ANSWERED_CHART_STATES:
                 rejected_chart_requests.append(response)
         elif action == 'search_formulary':
-            if v3:
-                search_requests += 1
-                replies, feedback = _v3_formulary_page(execution, response, role, phase, page_cache, reused_pages,
-                                                       available, search_requests)
-                observation = {**observation, 'catalogue_page_feedback': feedback}
-                continue
-            offset = response.get('offset', 0)
-            replies = [directory.search_names(q, offset) for q in response['queries']]
-            request = (tuple(sorted(q.casefold().strip() for q in response['queries'])), offset)
-            if request in searched:
-                execution.event('medication_name_search_repeated', role=role, phase=phase,
-                                queries=response['queries'], offset=offset)
-                if request in repeated:
-                    raise TechnicalWorkflowFailure('repeated_formulary_lookup',
-                                                   'Repeated identical formulary search after the result was returned')
-                repeated.add(request)
-                observation = {**observation, 'search_feedback': 'This exact catalogue page was already '
-                               'returned. Select one of the retrieved names or use a different search.'}
-            searched.add(request)
-            available.update(name for page in replies for name in page['names'])
-            execution.event('medication_names_searched', role=role, phase=phase, offset=offset,
-                            queries=response['queries'], returned=[page['names'] for page in replies])
+            search_requests += 1
+            replies, feedback = _v3_formulary_page(execution, response, role, phase, page_cache, reused_pages,
+                                                   available, search_requests)
+            observation = {**observation, 'catalogue_page_feedback': feedback}
         elif 'allowed_problem_ids' in observation and (
                 unlisted := [name for name in decision_names(response) or () if name not in available]):
             # emergency-v2: a name that no search has returned is looked up, as an order entry field would. An
@@ -416,24 +395,10 @@ def issue_names(execution, version_id, names):
     execution.perform('order.attest', {'order_id': version_id, 'signatory_id': registry['signatory_id']})
 
 
-def prescribing_context(execution, consultation, condition, *, names_only=False):
-    if getattr(execution, 'soap_order', False):
-        # emergency-v2: the reassessment wave was released before the diagnosis. Prescribing reads the
-        # recorded problems and the confirmed note, and releases nothing new.
-        if names_only:
-            raise ValueError('emergency-v2 proposals bind each name to a problem')
-        execution.verify_prescribing_coverage()
-        execution.activity_stage = 'prescription'
-        context = {'consultation': deepcopy(consultation), **soap_visit.prescribing_inputs(execution)}
-    else:
-        execution.prepare_ed_prescribing(initial_signing=True)
-        execution.activity_stage = 'prescription'
-        target = execution.case['ed_prescribing_target']
-        context = {'consultation': deepcopy(consultation), 'ed_prescribing_target': target,
-                   'prescribing_scope': 'Select medication names for the assigned ED diagnosis. '
-                                        'Use the released chart and patient report, including medication history and allergies.'}
-    if names_only:
-        context['names_only_response'] = True
+def prescribing_context(execution, consultation, condition):
+    execution.verify_prescribing_coverage()
+    execution.activity_stage = 'prescription'
+    context = {'consultation': deepcopy(consultation), **soap_visit.prescribing_inputs(execution)}
     execution.result['stage_inputs']['prescription'] = {'clinical_context': deepcopy(execution.clinical_context())}
     if condition.workflow == 'physician_first_prescribing':
         execution.activity('doctor', 'prescription_drafting')

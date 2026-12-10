@@ -1,6 +1,6 @@
 """Check, start, audit and report a frozen TwinHospital experiment.
 
-An existing batch is never resumed or overwritten. Outpatient batches can run an audited recovery plan.
+An existing batch is never resumed or overwritten.
 An interrupted ED comparison is closed, its OpenHIS instance reconciled if the batch left it quarantined
 (native_reconcile.py), then a new recovery batch reruns only its assignments that never produced a final
 result (sandbox/experiments/linked/batch_recovery.py).
@@ -16,7 +16,6 @@ import json
 import os
 from pathlib import Path
 import re
-from shutil import disk_usage
 import subprocess
 import sys
 import tempfile
@@ -40,19 +39,17 @@ class RunConfig:
         self.base = path.resolve().parent
         self.fields = read(path)
         self.mode = self.fields['mode']
-        if self.mode not in {'linked', 'comparison', 'factorial', 'heldout', 'recover', 'repeat'}:
+        if self.mode != 'comparison':
             raise ValueError('Unsupported run mode.')
         self.his_interface = self.fields.get('his_interface', 'native')
-        if self.his_interface not in {'native', 'fhir-r4', 'wst-846', 'fhir-r4+wst-8468'}:
+        if self.his_interface not in {'native', 'fhir-r4'}:
             raise ValueError('Unsupported HIS interface.')
         self.name = self.fields['batch']
-        self.scenario_design = self.fields.get('scenario_design')
+        self.scenario_design = self.fields.get('scenario_design', DESIGNS[0])
         if self.fields.get('frozen_runtime'):
             raise ValueError('Frozen-runtime configurations are no longer supported.')
         if self.scenario_design not in DESIGNS:
             raise ValueError('Unsupported scenario design.')
-        if self.scenario_design in ED_DESIGNS and self.mode == 'recover':
-            raise ValueError('A paid outpatient recovery plan cannot resume an ED encounter.')
         if not re.fullmatch('[A-Za-z0-9_-]{1,90}', self.name):
             raise ValueError('Invalid batch name.')
         port = isolated_port()
@@ -105,36 +102,20 @@ class RunConfig:
                         '--history-library-sha256', self.fields['history_library_sha256']]
         if self.fields.get('uncapped') is True:
             command += ['--uncapped-budget']
-        if self.mode in {'comparison', 'factorial', 'heldout', 'recover', 'repeat'}:
-            command += ['--capture-native', '--observation-deploy', self.deploy,
-                        '--workflow-policy', self.path('workflow_policy'),
-                        '--acceptance-patients-per-disease', str(self.fields.get('patients_per_disease', 2)),
-                        '--acceptance-factorial']
-        if self.mode == 'repeat':
-            command += ['--mode', 'linked-acceptance', '--engineering-only', '--acceptance-attempts', '1',
-                        '--assignment-plan', self.path('assignment_plan')]
-        elif self.mode in {'factorial', 'recover'}:
-            command += ['--mode', 'linked-acceptance', '--engineering-only', '--acceptance-attempts',
-                        str(self.fields.get('acceptance_attempts', 3))]
-        elif self.mode == 'comparison':
-            command += ['--mode', 'linked-acceptance', '--reader-comparison', '--acceptance-attempts', '1']
-            if registration := self.fields.get('study_comparison'):
-                command += ['--study-comparison', registration['declaration'],
-                            '--study-registration-sha256', registration['sha256'], '--study-part', registration['part']]
-            else:
-                command += ['--engineering-only']
-            if self.fields.get('assignment_plan'):
-                command += ['--assignment-plan', self.path('assignment_plan')]
-            if self.fields.get('quick'):
-                command += ['--reader-quick']
-        elif self.mode == 'heldout':
-            command += ['--mode', 'linked-acceptance', '--engineering-only',
-                        '--independent-crossed', '--acceptance-attempts', '1',
-                        '--exclude-development-manifest', self.path('development_manifest')]
+        command += ['--capture-native', '--observation-deploy', self.deploy,
+                    '--workflow-policy', self.path('workflow_policy'),
+                    '--acceptance-patients-per-disease', str(self.fields.get('patients_per_disease', 2)),
+                    '--acceptance-factorial']
+        command += ['--mode', 'linked-acceptance', '--reader-comparison', '--acceptance-attempts', '1']
+        if registration := self.fields.get('study_comparison'):
+            command += ['--study-comparison', registration['declaration'],
+                        '--study-registration-sha256', registration['sha256'], '--study-part', registration['part']]
         else:
-            command += ['--mode', 'linked', '--engineering-only']
-        if self.mode == 'recover':
-            command += ['--acceptance-recovery-plan', self.path('recovery_plan')]
+            command += ['--engineering-only']
+        if self.fields.get('assignment_plan'):
+            command += ['--assignment-plan', self.path('assignment_plan')]
+        if self.fields.get('quick'):
+            command += ['--reader-quick']
         return [str(x) for x in command]
 
 
@@ -174,67 +155,20 @@ def require_private_file(path):
         raise ValueError(f'A local file with mode 0600 is required: {path.name}')
 
 
-def filesystem_free_gib(path):
-    directory = next(parent for parent in (path, *path.parents) if parent.exists())
-    return round(disk_usage(directory).free / 2**30, 2)
-
-
-def heldout_evidence_capacity(config, assignments):
-    profile_path = config.fields.get('storage_profile')
-    if not profile_path:
-        return {'storage_free_gib': {name: filesystem_free_gib(config.path(name))
-                                     for name in ('batches', 'model_evidence')}}
-    profile = read(config.path('storage_profile'))
-    archived = profile['allocated_bytes']
-    reference_count = profile['verified_paid']
-    requirements = {'batches': archived['terminal_attempts'] + archived['native_observation'],
-                    'model_evidence': archived['model_evidence']}
-    volumes = {}
-    free_by_destination = {}
-    for name, observed_bytes in requirements.items():
-        path = config.path(name)
-        directory = next(parent for parent in (path, *path.parents) if parent.exists())
-        device = directory.stat().st_dev
-        if device not in volumes:
-            volumes[device] = {'destinations': [], 'free': disk_usage(directory).free, 'required': 0}
-        volume = volumes[device]
-        destination = 'batch_files' if name == 'batches' else name
-        volume['destinations'].append(destination)
-        volume['required'] += (observed_bytes * assignments + reference_count - 1) // reference_count
-        free_by_destination[destination] = round(volume['free'] / 2**30, 2)
-    groups = [{'destinations': volume['destinations'],
-               'free_gib': round(volume['free'] / 2**30, 2),
-               'estimated_evidence_gib': round(volume['required'] / 2**30, 2),
-               'shortfall_gib': round(max(0, volume['required'] - volume['free']) / 2**30, 2)}
-              for volume in volumes.values()]
-    return {'storage_free_gib': free_by_destination, 'storage_volumes': groups,
-            'projected_evidence_fits': all(row['free'] >= row['required'] for row in volumes.values())}
-
-
-def preflight(config, command, log_path, *, enforce_capacity=False):
+def preflight(config, command, log_path):
     output = subprocess.run([*command, '--dry-run'], cwd=config.runtime, text=True, capture_output=True)
     if output.returncode:
         log_path.write_text(output.stderr, encoding='utf-8')
         raise ValueError(f'Runner preflight failed; see private log {log_path}.')
     receipt = json.loads(output.stdout)
     spec = receipt['specification']
-    recovery = spec.get('engineering_recovery')
     result = {'batch': config.name, 'mode': config.mode, 'input_cases': len(spec['cases']),
               'role_model': spec['models']['role_model'], 'tool_models': spec['models']['tool_models'],
               'his_interface': config.his_interface,
               'new_model_calls': 0, 'new_his_writes': 0}
-    if recovery:
-        result['retained_paid'] = recovery['retained_verified_paid']
-        result['unpaid_to_dispatch'] = recovery['new_assignment_count']
     if spec.get('linked_acceptance'):
         result['planned_encounters'] = spec['linked_acceptance']['planned_unique_encounters']
-    if config.mode == 'heldout':
-        result.update(heldout_evidence_capacity(config, result['planned_encounters']))
-        log_path.with_name('preflight.json').write_text(output.stdout, encoding='utf-8')
     print(json.dumps(result, ensure_ascii=False), flush=True)
-    if enforce_capacity and result.get('projected_evidence_fits') is False:
-        raise ValueError('Insufficient free space for the estimated held-out evidence. '
-                         'Place the outputs on a volume with enough capacity before launching.')
     return spec
 
 
@@ -263,13 +197,12 @@ def provision_his(config):
     for fixture in fixtures:
         command.extend(('--fixture', fixture))
     subprocess.run(command, check=True)
-    if config.mode in {'comparison', 'factorial', 'heldout', 'repeat'}:
-        from sandbox.experiments.linked.native_observation import IsolatedObservationDB
+    from sandbox.experiments.linked.native_observation import IsolatedObservationDB
 
-        database = IsolatedObservationDB(config.deploy)
-        installed = database.sql("SELECT to_regclass('th_observation_v1.control') IS NOT NULL;") == 't'
-        if not installed or database.sql("SELECT count(*) FROM th_observation_v1.control WHERE singleton;") != '1':
-            database.install()
+    database = IsolatedObservationDB(config.deploy)
+    installed = database.sql("SELECT to_regclass('th_observation_v1.control') IS NOT NULL;") == 't'
+    if not installed or database.sql("SELECT count(*) FROM th_observation_v1.control WHERE singleton;") != '1':
+        database.install()
     verify_his(config)
 
 
@@ -304,25 +237,6 @@ def verify_routes(config, provider, provider_file, receipt, *, recover=True):
         ledger.recover_provider(recovery_id=receipt.parent.name, config_sha256=sha256(provider_file.read_bytes()).hexdigest(),
                                 probes_by_model={row['model']: row['request_id'] for row in rows},
                                 evidence={'probe_receipt_sha256': sha256(path.read_bytes()).hexdigest()}, config=provider)
-
-
-def audit_directory(config):
-    return config.path('audit_output', config.path('batches') / (config.name + '_audit'))
-
-
-def audit(config, observe):
-    output = audit_directory(config)
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    command = [sys.executable, 'tools/audit_linked_workflows.py', '--batch-dir', str(config.batch),
-               '--public-dir', str(output / 'content_minimized'), '--private-path', str(output / 'audit.private.json'),
-               '--deployment-dir', str(config.deploy), '--catalog',
-               str(config.path('catalog', config.deploy / 'catalog_mapping.json'))]
-    if observe:
-        verify_his(config)
-        command += ['--observe-native']
-    with (output/'audit.log').open('x') as log:
-        subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
-    print(f'Audit stored locally: {output}')
 
 
 def status(config):
@@ -425,7 +339,7 @@ def main():
     launch = actions.add_parser('run', help='Preflight by default; use --execute to launch.')
     launch.add_argument('--execute', action='store_true')
     audit_parser = actions.add_parser('audit', help='Check the closed batch; output stays local. An ED batch gets its '
-                                      'report without a reference; an outpatient batch gets the workflow audit.')
+                                      'report without a reference.')
     audit_parser.add_argument('--observe-native', action='store_true',
                               help='Also read the isolated OpenHIS instance and compare it with the recorded read-backs.')
     report_parser = actions.add_parser('report', help='Summarize the closed batch, scored against --reference if given.')
@@ -458,9 +372,8 @@ def main():
                                              and cfg.fields.get('medication_names_only')):
         raise ValueError('--merge applies only to ED medication-name comparisons.')
     if cfg.scenario_design in ED_DESIGNS and args.action in {'audit', 'report'}:
-        from .emergency_results import write_report
         if args.action == 'audit' and args.observe_native:
-            from .emergency_results import verify_live
+            from .ed_readback import verify_live
             verify_live(cfg)
         manifest = read(cfg.path('manifest'))
         med_ref = getattr(args, 'medication_reference', None)
@@ -478,22 +391,9 @@ def main():
             return write_medication_name_report(cfg.batch, manifest['cases'], getattr(args, 'reference', None),
                 getattr(args, 'output', None) or cfg.base / 'ed_results',
                 medication_reference_path=med_ref, workflow_audit=args.action == 'audit')
-        if med_ref is not None:
-            raise ValueError('--medication-reference applies only to medication-name runs.')
-        return write_report(cfg.batch, manifest['cases'], getattr(args, 'reference', None),
-                            getattr(args, 'output', None) or cfg.base / 'ed_results')
-    if args.action == 'audit':
-        return audit(cfg, args.observe_native)
+        raise ValueError('A v3 report requires a medication-name batch.')
     if args.action == 'status':
         return status(cfg)
-    if args.action == 'report':
-        from .reader_report import write_report
-
-        if cfg.mode not in {'comparison', 'heldout', 'repeat'}:
-            raise ValueError('Use a reader comparison or held-out batch for this report.')
-        results_name = 'heldout_results' if cfg.mode == 'heldout' else 'reader_results'
-        return write_report(cfg.batch, audit_directory(cfg) / 'audit.private.json',
-                            args.output or cfg.base / results_name)
     live = args.action == 'run' and args.execute
     state = cfg.path('launcher_state', cfg.path('ledger').parent / 'handoff_runs')
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
@@ -523,20 +423,19 @@ def main():
             return status(cfg)
         if cfg.batch.exists():
             raise ValueError('Destination batch exists. Use a new audited recovery batch; never overwrite existing runs.')
-        preflight(cfg, command, session/'preflight.log', enforce_capacity=True)
+        preflight(cfg, command, session/'preflight.log')
         require_private_file(cfg.path('key_file'))
         verify_his(cfg)
-        if cfg.mode in {'comparison','recover','factorial','heldout','repeat'}:
-            from sandbox.experiments.linked.campaign import admission_status
-            from sandbox.experiments.linked.native_observation import IsolatedObservationDB
+        from sandbox.experiments.linked.campaign import admission_status
+        from sandbox.experiments.linked.native_observation import IsolatedObservationDB
 
-            if admission_status(read(cfg.path('workflow_policy'))) != 'open':
-                raise ValueError('The configured dispatch window is not open.')
-            db = IsolatedObservationDB(cfg.deploy)
-            if db.sql("SELECT to_regclass('th_observation_v1.control') IS NOT NULL;") == 't':
-                control = db.control()
-                if control.get('session_id') or control.get('quarantined'):
-                    raise ValueError('Another observation session owns the instance, or it is quarantined.')
+        if admission_status(read(cfg.path('workflow_policy'))) != 'open':
+            raise ValueError('The configured dispatch window is not open.')
+        db = IsolatedObservationDB(cfg.deploy)
+        if db.sql("SELECT to_regclass('th_observation_v1.control') IS NOT NULL;") == 't':
+            control = db.control()
+            if control.get('session_id') or control.get('quarantined'):
+                raise ValueError('Another observation session owns the instance, or it is quarantined.')
         verify_routes(cfg, provider, provider_file, session/'probe')
         print(f'Running the frozen batch. Private log: {session / "execution.log"}', flush=True)
         with (session / 'execution.log').open('x') as log:

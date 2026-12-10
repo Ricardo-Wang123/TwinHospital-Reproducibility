@@ -5,7 +5,7 @@ from hashlib import sha256
 import pytest
 
 from sandbox.experiments.linked import native_his
-from sandbox.experiments.linked.continuation import EncounterContinuation, EncounterDeferred, JournaledEncounterContinuation
+from sandbox.experiments.linked.continuation import EncounterDeferred, JournaledEncounterContinuation
 from sandbox.experiments.linked.native_his import NativeOpenHISPort, NativeTransportError, digest
 
 
@@ -71,7 +71,7 @@ class RegistrationClient:
             raise NativeTransportError('Unconfirmed fixture response')
 
 
-@pytest.mark.parametrize('storage', [EncounterContinuation, JournaledEncounterContinuation.open_for_ed])
+@pytest.mark.parametrize('storage', [JournaledEncounterContinuation.open_for_ed])
 @pytest.mark.parametrize('interrupted', [None, 'createPatient', 'preRegisterSettlement',
                                          'payRegisterFee', 'pageClinicRegisters'])
 def test_registration_uses_hospital_day_and_resumes_same_encounter(tmp_path, monkeypatch, interrupted, storage):

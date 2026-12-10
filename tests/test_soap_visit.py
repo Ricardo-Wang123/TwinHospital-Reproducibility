@@ -1,4 +1,4 @@
-"""emergency-v2 runs: the record and the S, O and A note before the medicines. Fictional fixtures only."""
+"""emergency-v3 runs: the record and the S, O and A note before the medicines. Fictional fixtures only."""
 
 from copy import deepcopy
 import json
@@ -14,7 +14,7 @@ from sandbox.experiments.linked.emergency import soap_sections, verified_closure
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
 from sandbox.experiments.linked.medication_names import response_errors
-from sandbox.experiments.linked.scenario_design import EMERGENCY, EMERGENCY_V2, execution_checks
+from sandbox.experiments.linked.scenario_design import EMERGENCY_V3, execution_checks
 
 from test_medication_names import DIAGNOSIS, MODELS, RecordedHIS, RecordedRole, catalogue, name_case
 
@@ -91,7 +91,7 @@ ASSESSMENT = {'action': 'assessment_complete', 'assessment': 'Fixture assessment
 
 
 class SoapRole(RecordedRole):
-    """Answers the emergency-v2 actions; intake and patient replies come from the emergency-v1 fixture."""
+    """Answers the emergency-v3 actions; intake and patient replies come from the common ED fixture."""
 
     def __init__(self, role, family, revise_note=False):
         super().__init__(role, family)
@@ -159,7 +159,7 @@ class SoapHIS(RecordedHIS):
 def soap_runner(tmp_path, *, setting=None, verify=False, revise_note=False, directory=None, actors=None):
     return LinkedEncounterRunner(actors or SoapActors(revise_note), SoapHIS(), medication_directory=directory,
                                  close_prescription_loop=True, medication_names_only=True,
-                                 verify_document_facts=verify, scenario_design=EMERGENCY_V2,
+                                 verify_document_facts=verify, scenario_design=EMERGENCY_V3,
                                  prescribing_diagnosis=setting, shared_intake_directory=tmp_path / 'intake',
                                  output_dir=tmp_path / 'runs', limits={'max_note_revisions': 2})
 
@@ -289,18 +289,12 @@ def test_bound_names_cite_a_problem_and_the_signature_carries_the_disposition():
     assert response_errors(propose, {**proposal, 'medications': [{'name': 'EXAMPLEMED'}]})
 
 
-def test_the_prescribing_setting_exists_only_in_emergency_v2(tmp_path):
+def test_v3_rejects_an_unknown_prescribing_setting(tmp_path):
     directory = FormularyDirectory(catalogue())
     with pytest.raises(ValueError, match='prescribing_diagnosis'):
         LinkedEncounterRunner(SoapActors(), SoapHIS(), medication_directory=directory, close_prescription_loop=True,
-                              medication_names_only=True, scenario_design=EMERGENCY_V2,
+                              medication_names_only=True, scenario_design=EMERGENCY_V3,
                               prescribing_diagnosis='physician')
-    runner = LinkedEncounterRunner(SoapActors(), SoapHIS(), medication_directory=directory,
-                                   close_prescription_loop=True, medication_names_only=True, output_dir=tmp_path,
-                                   scenario_design=EMERGENCY, prescribing_diagnosis='assigned')
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
-    with pytest.raises(ValueError, match='only to emergency-v2'):
-        runner.run_case(soap_case(directory), run_id='v1-setting', **next(iter(profiles.values())))
 
 
 @pytest.mark.parametrize('verify,review,full_factorial', [
@@ -315,7 +309,7 @@ def test_all_27_workflows_record_the_note_before_the_medicines(tmp_path, verify,
         # The protocol of the ED-100 cohort: independent order actions and post-signature review.
         case['his_initial']['time_basis'].update(ed_order_action_protocol='primary_treatment_decisions_v1',
                                                  ed_pharmacy_review='post_signature_review_v1')
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     assert len(profiles) == 27
     if full_factorial:
         selected = list(profiles.items())
@@ -325,7 +319,7 @@ def test_all_27_workflows_record_the_note_before_the_medicines(tmp_path, verify,
         runner = soap_runner(tmp_path / label, verify=verify, directory=directory)
         run = runner.run_case(case, run_id=f'v2:example:{label}', **conditions)
         assert run['status'] == 'completed', (label, run.get('failure_reason'))
-        assert run['scenario_design'] == EMERGENCY_V2 and run['prescribing_diagnosis'] == 'own_assessment'
+        assert run['scenario_design'] == EMERGENCY_V3 and run['prescribing_diagnosis'] == 'own_assessment'
         checks = execution_checks(run, profile_for(label, conditions, run), MODELS)
         assert set(soap_visit.CHECKS) <= set(checks) and all(checks.values()), (label, checks)
         closure = verified_closure(run)
@@ -393,7 +387,7 @@ def diagonal(profiles, level):
 @pytest.mark.parametrize('level', [0, 1, 2])
 def test_assigned_setting_prescribes_for_the_assigned_diagnosis(tmp_path, level):
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     label, conditions = diagonal(profiles, level)
     run = soap_runner(tmp_path, setting='assigned', directory=directory).run_case(
         soap_case(directory), run_id=f'v2:assigned:{level}', **conditions)
@@ -414,7 +408,7 @@ def test_assigned_setting_prescribes_for_the_assigned_diagnosis(tmp_path, level)
 
 def test_a_physician_revision_confirms_the_structured_note(tmp_path):
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     label, conditions = next(iter(profiles.items()))
     run = soap_runner(tmp_path, revise_note=True, directory=directory).run_case(
         soap_case(directory), run_id='v2:revise', **conditions)
@@ -428,7 +422,7 @@ def test_a_physician_revision_confirms_the_structured_note(tmp_path):
 @pytest.fixture(scope='module')
 def completed_run(tmp_path_factory):
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     label, conditions = diagonal(profiles, 1)
     run = soap_runner(tmp_path_factory.mktemp('v2'), directory=directory).run_case(
         soap_case(directory), run_id='v2:checks', **conditions)
@@ -515,7 +509,7 @@ def test_story_check_fails_when_openhis_holds_the_chart_copy(tmp_path, monkeypat
 
     monkeypatch.setattr(soap_visit, 'physician_chart', leaky)
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     run = soap_runner(tmp_path, directory=directory).run_case(
         soap_case(directory), run_id='v2:leak', **next(iter(profiles.values())))
     assert run['status'] == 'completed', run.get('failure_reason')
@@ -533,10 +527,10 @@ def test_closing_directory_event_fails_the_closing_check(completed_run):
     assert soap_visit.execution_checks(broken)['closing_reports_withheld'] is False
 
 
-def test_structured_output_schemas_accept_the_v2_responses(completed_run):
+def test_structured_output_schemas_accept_the_soap_responses(completed_run):
     """The local-model schemas, built from the actual role inputs, admit each response the run accepted."""
     from jsonschema import Draft202012Validator
-    from sandbox.experiments.linked import ollama
+    from sandbox.experiments.linked import vllm
 
     run, _ = completed_run
     seen = set()
@@ -546,7 +540,7 @@ def test_structured_output_schemas_accept_the_v2_responses(completed_run):
                           'review_medication_names', 'document', 'finalize_note'}:
             continue
         raw = call.get('submitted_response', call['response'])
-        schema = ollama.response_format([{'role': 'user', 'content': json.dumps(call['observation'])}])
+        schema = vllm.response_format([{'role': 'user', 'content': json.dumps(call['observation'])}])
         errors = sorted(Draft202012Validator(schema).iter_errors(raw), key=lambda error: error.path)
         assert not errors, (action, raw, errors[0].message)
         seen.add((call['role'], action, raw.get('action') or raw.get('decision')))
@@ -568,7 +562,7 @@ def test_record_hashes_bind_the_prescribing_inputs_to_the_confirmed_note(complet
     assert record['confirmed_note']['text'].endswith('Plan:\n' + soap_visit.PLAN_PENDING)
 
 
-def test_name_report_measures_read_the_v2_diagnosis_advice_and_plan(completed_run):
+def test_name_report_measures_read_the_soap_diagnosis_advice_and_plan(completed_run):
     """The report finds the diagnosis in record_diagnosis and the advice in bound rows, and skips the
     authored-Plan comparison, because the system writes the v2 Plan."""
     from handoff.ed_metrics import (compare_initial_ed_diagnosis, medication_name_process_measures,
@@ -595,7 +589,7 @@ def test_a_malformed_locked_readback_is_a_technical_failure(tmp_path, monkeypatc
 
     monkeypatch.setattr(soap_visit.document_facts, 'locked_note_body', malformed)
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     _, conditions = diagonal(profiles, 0)
     run = soap_runner(tmp_path, verify=True, directory=directory).run_case(
         soap_case(directory), run_id='v2:readback', **conditions)
@@ -605,7 +599,7 @@ def test_a_malformed_locked_readback_is_a_technical_failure(tmp_path, monkeypatc
 
 # Review fixes --------------------------------------------------------------------------------------------
 
-def test_only_emergency_v2_sessions_list_the_v2_actions_and_the_note_order():
+def test_v3_sessions_list_the_soap_actions_and_the_note_order():
     from agents.ai_tools import DocumentationTool
     from agents.base_agent import SOAP_NOTE_ORDER
     from agents.doctor_agent import DoctorAgent
@@ -615,14 +609,12 @@ def test_only_emergency_v2_sessions_list_the_v2_actions_and_the_note_order():
     def listed(prompt):
         return prompt.split('Allowed request actions: ', 1)[1].split('. ', 1)[0].split(', ')
 
-    assert listed(DoctorAgent.system_prompt()) == listed(DoctorAgent.system_prompt(EMERGENCY)) == list(
-        ROLE_ACTIONS['doctor'])
-    assert listed(DoctorAgent.system_prompt(EMERGENCY_V2)) == [*ROLE_ACTIONS['doctor'], 'interview',
+    assert DoctorAgent.system_prompt() == DoctorAgent.system_prompt(EMERGENCY_V3)
+    assert listed(DoctorAgent.system_prompt(EMERGENCY_V3)) == [*ROLE_ACTIONS['doctor'], 'interview',
                                                               'record_diagnosis']
     for agent in (DoctorAgent, DocumentationTool):
-        assert SOAP_NOTE_ORDER not in agent.system_prompt(EMERGENCY)
-        assert agent.system_prompt(EMERGENCY_V2).endswith(SOAP_NOTE_ORDER)
-    assert PatientAgent.system_prompt(EMERGENCY_V2) == PatientAgent.system_prompt()
+        assert agent.system_prompt(EMERGENCY_V3).endswith(SOAP_NOTE_ORDER)
+    assert PatientAgent.system_prompt(EMERGENCY_V3) == PatientAgent.system_prompt()
     assert contract_for('doctor', 'record_diagnosis')['request_action'] == 'record_diagnosis'
     with pytest.raises(ValueError, match='not assigned'):
         contract_for('scribe', 'interview')
@@ -682,7 +674,7 @@ def test_the_assigned_diagnosis_reaches_no_other_input():
 
 def test_a_format_correction_keeps_the_problem_bindings_and_the_disposition():
     from jsonschema import Draft202012Validator
-    from sandbox.experiments.linked import ollama
+    from sandbox.experiments.linked import vllm
     from sandbox.experiments.linked.medication_names import preserved_choices
 
     sign = {'action': 'sign_medication_names', 'allowed_problem_ids': ['p1', 'p2'],
@@ -701,18 +693,18 @@ def test_a_format_correction_keeps_the_problem_bindings_and_the_disposition():
     assert response_errors(correction, signed) == []
     assert 'problem_id' in response_errors(correction, rebound)[0]
     assert 'disposition' in response_errors(correction, redisposed)[0]
-    validator = Draft202012Validator(ollama.response_format([{'role': 'user', 'content': json.dumps(correction)}]))
+    validator = Draft202012Validator(vllm.response_format([{'role': 'user', 'content': json.dumps(correction)}]))
     assert validator.is_valid(signed)
     assert not validator.is_valid(rebound) and not validator.is_valid(redisposed)
 
 
-def test_the_v2_note_review_schema_requires_the_sections_of_a_revision():
+def test_the_soap_note_review_schema_requires_the_sections_of_a_revision():
     from jsonschema import Draft202012Validator
-    from sandbox.experiments.linked import ollama
+    from sandbox.experiments.linked import vllm
 
     observation = {'action': 'finalize_note', 'soa_note_template': soap_visit.NOTE_TEMPLATE,
                    'allowed_source_scope': {'source_sequences': [2]}}
-    validator = Draft202012Validator(ollama.response_format([{'role': 'user', 'content': json.dumps(observation)}]))
+    validator = Draft202012Validator(vllm.response_format([{'role': 'user', 'content': json.dumps(observation)}]))
     content = {'sections': note_sections({}), 'source_sequences': [2]}
     revision = {'decision': 'revise', 'reason': 'Fixture correction', 'content': content, 'finalized': True}
     assert validator.is_valid({'decision': 'accept', 'reason': 'Fixture confirmed'}) and validator.is_valid(revision)
@@ -811,7 +803,7 @@ def test_reassessment_workup_without_reports_opens_the_directory(tmp_path):
     directory = FormularyDirectory(catalogue())
     case = soap_case(directory)
     del case['his_initial']['ed_reassessment_reports']
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     label, conditions = diagonal(profiles, 0)
     run = soap_runner(tmp_path, directory=directory).run_case(case, run_id='v2:workup', **conditions)
     assert run['status'] == 'completed', run.get('failure_reason')
@@ -827,7 +819,7 @@ def test_an_ai_writer_receives_the_allergy_record_of_the_opening_summary(tmp_pat
     case = soap_case(directory)
     case['his_initial']['time_basis'].update(ed_order_action_protocol='primary_treatment_decisions_v1',
                                              ed_pharmacy_review='post_signature_review_v1')
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     label, conditions = diagonal(profiles, 1)
     run = soap_runner(tmp_path, directory=directory).run_case(case, run_id='v2:allergy', **conditions)
     assert run['status'] == 'completed', run.get('failure_reason')
@@ -853,7 +845,7 @@ def _batch(tmp_path, run, setting):
     run = {**deepcopy(run), 'run_id': f'{batch.name}:{cid}:{label}', 'input_hash': digest(runtime_case(case))}
     result.write_text(json.dumps(run), encoding='utf-8')
     (batch / 'specification.json').write_text(json.dumps({
-        'scenario_design': EMERGENCY_V2, 'prescribing_diagnosis': setting, 'medication_names_only': True}))
+        'scenario_design': EMERGENCY_V3, 'prescribing_diagnosis': setting, 'medication_names_only': True}))
     (batch / 'batch_summary.json').write_text(json.dumps({'cases': [{'case_id': cid, 'attempts': {
         label: {'result_path': str(result), 'status': run['status'], 'attempt_number': 1}}}]}))
     manifest = tmp_path / 'manifest.json'
@@ -862,13 +854,13 @@ def _batch(tmp_path, run, setting):
 
 
 def test_the_report_index_matches_the_prescribing_setting_of_the_batch(tmp_path, completed_run):
-    from handoff.emergency_results import recorded_runs
+    from handoff.ed_readback import recorded_runs
 
     run, _ = completed_run
     batch, manifest = _batch(tmp_path, run, 'own_assessment')
     rows = json.loads(manifest.read_text())['cases']
     assert len(list(recorded_runs(batch, rows))) == 1
-    (batch / 'specification.json').write_text(json.dumps({'scenario_design': EMERGENCY_V2,
+    (batch / 'specification.json').write_text(json.dumps({'scenario_design': EMERGENCY_V3,
                                                           'prescribing_diagnosis': 'assigned'}))
     with pytest.raises(ValueError, match='differ'):
         list(recorded_runs(batch, rows))
@@ -877,7 +869,7 @@ def test_the_report_index_matches_the_prescribing_setting_of_the_batch(tmp_path,
 def test_the_live_audit_reads_the_disposition_record_again(tmp_path, completed_run, monkeypatch):
     from types import SimpleNamespace
 
-    from handoff.emergency_results import verify_live
+    from handoff.ed_readback import verify_live
     from sandbox.experiments.linked import native_his
 
     run, _ = completed_run
@@ -922,16 +914,16 @@ def test_name_only_runs_refuse_the_ws_t_order_interfaces(monkeypatch, capsys):
         monkeypatch.setattr('sys.argv', [
             'run_batch', '--manifest', 'manifest.json', '--provider-config', 'provider.json', '--budget-ledger',
             'ledger.json', '--model-evidence', 'calls', '--output', 'out', '--batch', 'fixture',
-            '--scenario-design', EMERGENCY_V2, '--close-prescription-loop', '--reader-comparison',
+            '--scenario-design', EMERGENCY_V3, '--close-prescription-loop', '--reader-comparison',
             '--medication-names-only', '--his-interface', interface])
         with pytest.raises(SystemExit):
             run_batch.main()
-        assert 'native or fhir-r4' in capsys.readouterr().err
+        assert 'invalid choice' in capsys.readouterr().err
 
 
 # The fict_q1 fixes ------------------------------------------------------------------------------------
 
-def test_the_v2_interview_ask_names_its_recipient():
+def test_the_soap_interview_ask_names_its_recipient():
     from sandbox.experiments.linked.response_contracts import contract_for
 
     assert "{action:'ask',recipient:'patient',question:string" in contract_for('doctor', 'interview')[
@@ -960,7 +952,7 @@ def test_every_clinical_input_shows_the_released_results_and_the_vital_signs(com
 
 def test_the_note_facts_index_the_released_results(tmp_path):
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     label, conditions = diagonal(profiles, 1)
     run = soap_runner(tmp_path, verify=True, directory=directory).run_case(
         soap_case(directory), run_id='v2:facts', **conditions)
@@ -995,7 +987,7 @@ class LookupActors(SoapActors):
 
 def test_an_unlisted_name_is_looked_up_before_the_physician_signs(tmp_path):
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     label, conditions = diagonal(profiles, 0)
     run = soap_runner(tmp_path, directory=directory, actors=LookupActors()).run_case(
         soap_case(directory), run_id='v2:lookup', **conditions)
@@ -1075,7 +1067,7 @@ class RoleActors(SoapActors):
 
 def _diagonal_run(tmp_path, level, role_class, run_id):
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     label, conditions = diagonal(profiles, level)
     run = soap_runner(tmp_path, directory=directory, actors=RoleActors(role_class)).run_case(
         soap_case(directory), run_id=run_id, **conditions)
@@ -1177,12 +1169,6 @@ def test_a_superseded_call_needs_its_lookup_record(lookup_run, broken):
     assert execution_checks(trace, profile, MODELS)['prescription_condition_observed'] is False
 
 
-def test_the_v1_prescribing_route_ignores_the_v2_lookup_rule():
-    from sandbox.experiments.linked.scenario_design import lookup_superseded_calls
-
-    assert lookup_superseded_calls([], []) == set()
-
-
 def _review_case(directory):
     """The fictional case under the ED-100 protocol: independent order actions and post-signature review."""
     case = soap_case(directory)
@@ -1200,7 +1186,7 @@ def _profile_at(profiles, a, b, c):
 @pytest.mark.parametrize('level', [1, 2])
 def test_the_ai_writer_reads_the_physician_writers_chart_under_post_signature_review(tmp_path, level):
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     charts = {}
     for documentation in (0, level):
         label, conditions = _profile_at(profiles, level, level, documentation)

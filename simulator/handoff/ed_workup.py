@@ -76,7 +76,7 @@ def ed_decision_offsets(orders, *, subject, admission, arrival, departure, prima
 def prepare_ed_replay(case, orders, *, subject, admission, arrival, departure,
                       stay=None, medrecon=None, prior_notes=(), prior_encounters=None, primary_order_ids=None):
     from sandbox.experiments.linked.emergency import is_triage_reason, patient_account
-    from sandbox.experiments.linked.ed_treatment_review import PROTOCOL
+    from sandbox.experiments.linked.ed_protocol import PROTOCOL
     memory, chart = case['patient_initial'], case['his_initial']
     workup = chart.setdefault('ed_workup', [])
     for fact in memory['patient_facts']:

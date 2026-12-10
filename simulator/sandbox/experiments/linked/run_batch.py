@@ -29,7 +29,7 @@ from .clinical import (LinkedEncounterRunner, DEFAULT_LIMITS, DEFAULT_TIMING,
                        HISTORY_CONTEXT_BYTE_LIMIT, CURRENT_MEASUREMENT_POLICY,
                        CLINICAL_DISPOSITION_POLICY, PRESCRIPTION_FOLLOWTHROUGH_POLICY,
                        CONSULTATION_DIALOGUE_POLICY, CONTINUATION_POLICY)
-from .continuation import EncounterContinuation, JournaledEncounterContinuation
+from .continuation import JournaledEncounterContinuation
 from .chart import POLICY as CHART_POLICY, INITIAL_BYTE_LIMIT, PAGE_BYTE_LIMIT
 from .chart_projection import PROJECTION_POLICY
 from .contracts import digest, linked_config_id, runtime_case
@@ -37,9 +37,9 @@ from . import scenario_design as scenarios
 from . import technical_attempts
 from . import batch_recovery
 from .linked_acceptance import (
-    ASSIGNMENT_SCHEDULE_POLICY, BASELINE_LABEL, HELDOUT_DISPATCH_ORDER, MAX_ENGINEERING_ATTEMPTS,
-    PATIENTS_PER_GROUP, SUPPORTED_PATIENTS_PER_GROUP, attempt_label, documented_unpaid_stop,
-    execution_checks, freeze_design, heldout_dispatch_order, linked_profiles, ordered_units,
+    ASSIGNMENT_SCHEDULE_POLICY, BASELINE_LABEL,
+    PATIENTS_PER_GROUP, SUPPORTED_PATIENTS_PER_GROUP, attempt_label,
+    execution_checks, freeze_design, linked_profiles, ordered_units,
 )
 from .native_his import NativeOpenHISPort
 from .protocol_his import PaperProtocolPort, PROTOCOL_VERSION
@@ -353,9 +353,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
                 config_id=expected['config_id'], scenario_design=expected['scenario_design'])
             continuation = None
             if getattr(args, 'close_prescription_loop', False):
-                open_continuation = (JournaledEncounterContinuation.open_for_ed
-                                     if expected['scenario_design'] in scenarios.SOAP_DESIGNS else EncounterContinuation)
-                continuation = open_continuation(attempt_root/'continuation.json', {
+                continuation = JournaledEncounterContinuation.open_for_ed(attempt_root/'continuation.json', {
                     'run': expected, 'implementation': code_fingerprint(),
                     'history_library_sha256': getattr(args, 'history_library_sha256', None),
                     'generation': {k: config.get(k) for k in ('endpoint', 'role_model', 'tool_models', 'generation_policy', 'provider_profile')}})
@@ -371,12 +369,6 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
                 from .fhir_his import fhir_workflow
 
                 interface = fhir_workflow(backend, case_id=case['case_id'], run_id=run_id)
-            elif getattr(args, 'his_interface', 'native') == 'fhir-r4+wst-8468':
-                from .standard_his import standard_workflow
-                interface = standard_workflow(backend, case_id=case['case_id'], run_id=run_id)
-            elif getattr(args, 'his_interface', 'native') == 'wst-846':
-                from .wst_workflow import wst_workflow
-                interface = wst_workflow(backend, case_id=case['case_id'], run_id=run_id)
             with interface as his:
                 runner = LinkedEncounterRunner(factory, continuation.backend(his) if continuation else his,
                     output_dir=attempt_root/'runs', close_prescription_loop=getattr(args,'close_prescription_loop',False),
@@ -405,15 +397,11 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
               'budget': ledger.summary()}, ensure_ascii=False), flush=True)
         return result
 
-    if args.mode == 'linked-acceptance':
-        profiles, _ = linked_profiles(config['tool_models'], factorial=getattr(args, 'acceptance_factorial', False),
-                                      scenario_design=getattr(args, 'scenario_design', scenarios.VERSION))
-        if acceptance_profile not in profiles:
-            raise ValueError('linked acceptance dispatch must select one frozen profile')
-        execute(attempt_label(acceptance_profile, acceptance_attempt), linked_conditions=profiles[acceptance_profile])
-        return index
-
-    execute(BASELINE_LABEL, scenarios.baselines())
+    profiles, _ = linked_profiles(config['tool_models'], factorial=True,
+                                  scenario_design=getattr(args, 'scenario_design', scenarios.EMERGENCY_V3))
+    if acceptance_profile not in profiles:
+        raise ValueError('linked acceptance dispatch must select one frozen profile')
+    execute(attempt_label(acceptance_profile, acceptance_attempt), linked_conditions=profiles[acceptance_profile])
     return index
 
 
@@ -421,7 +409,6 @@ def _acceptance_progression_checks(ref, record, profile, specification, *, run=N
     """Use observed native readbacks before admitting another expensive run."""
     if record.get('status') != 'completed' or not record.get('result_path'):
         return {'runtime_reported_complete': False}
-    from .workflow_analysis import audit_run
     path = Path(record['result_path'])
     if run is None:
         run = _read(path)
@@ -429,259 +416,7 @@ def _acceptance_progression_checks(ref, record, profile, specification, *, run=N
         from .emergency import verified_closure
         return {**execution_checks(run, profile, specification['models']),
                 'scoped_native_readbacks_verified': verified_closure(run) == run['artifacts'].get('ed_closure')}
-    state = path.parents[2]/'native'
-    native = _read(state/'native_state.json')
-    protocol = _read(state/'protocol_state.json')
-    binding = native.get('bindings', {}).get(run['run_id']+':'+run['case_id'], {})
-    audit = audit_run(run, specification, expected_case=ref, binding=binding, protocol=protocol)
-    return {**execution_checks(run, profile, specification['models']),
-            'scoped_native_readbacks_verified': bool(binding) and
-                audit['independently_checked_core_complete'] is True,
-            'no_violation_in_retained_readbacks': not audit['observed_violations']}
-
-
-def bind_verified_acceptance_recovery(path, specification):
-    """Keep paid assignments from a closed, independently audited transport interruption."""
-    plan = _read(path)
-    source = Path(plan['source_batch'])
-    source_spec = source/'specification.json'
-    source_summary = source/'batch_summary.json'
-    audit_path = Path(plan['native_audit'])
-    if (plan['version'] != 'verified_partial_acceptance_recovery_v1'
-            or file_sha256(source_spec) != plan['source_specification_sha256']
-            or file_sha256(source_summary) != plan['source_summary_sha256']
-            or file_sha256(audit_path) != plan['native_audit_sha256']):
-        raise ValueError('Verified recovery source files changed')
-    previous = _read(source_spec)
-    summary = _read(source_summary)
-    audit = _read(audit_path)
-    report = audit['audit']
-    gate = report['linked_acceptance_gate']
-    # A different credential on the same declared endpoint is allowed. Only
-    # the dispatcher changed in code. Inputs, clinical rules and models match.
-    immutable = ('cases', 'models', 'transport_policy', 'generation', 'generation_policy',
-                 'data_policy_hash', 'catalog_hash', 'diagnosis_catalog_hash', 'rules',
-                 'workflow_limits', 'modeled_activity_seconds', 'prescription_followthrough_policy',
-                 'linked_acceptance', 'acceptance_source_patient_hashes')
-    if (previous['batch'] == specification['batch'] or previous['mode'] != 'linked-acceptance'
-            or not all(previous[k] == specification[k] for k in immutable)
-            or previous.get('his_interface') != specification.get('his_interface')
-            or {k: v for k, v in previous['code_hashes'].items() if k != 'run_batch.py'}
-            != {k: v for k, v in specification['code_hashes'].items() if k != 'run_batch.py'}
-            or previous['native_observation']['source_hashes'] != specification['native_observation']['source_hashes']
-            or summary['native_observation']['status'] != 'closed'
-            or not report['source_files_unchanged'] or not report['native_observation_requested']
-            or report['source_specification_sha256'] != plan['source_specification_sha256']
-            or gate['reused_native_identity_runs'] != 0):
-        raise ValueError('Recovery requires identical clinical inputs/runtime and a closed native audit')
-    verified_study_ids = {row['study_id'] for row in report['runs'] if row.get('verified_paid') is True}
-    verified = {(row['case_id'], row['condition']) for row in audit['crosswalk']
-                if row['study_id'] in verified_study_ids}
-    paid = {(row['case_id'], row['profile']) for row in plan['verified_paid']}
-    pending = {(row['case_id'], row['profile']) for row in plan['pending']}
-    expected = {(case['case_id'], p['label']) for case in specification['cases']
-                for p in specification['linked_acceptance']['profiles']}
-    if (not paid or not pending or paid != verified or paid & pending or paid | pending != expected
-            or len(paid) != len(verified_study_ids) or len(paid) != gate['verified_unique_encounters']
-            or len(paid) != plan['verified_paid_count'] or len(pending) != plan['pending_count']):
-        raise ValueError('Recovery assignment coverage differs from the native audit')
-    attempts = {row['case_id']: row['attempts'] for row in summary['cases']}
-    for row in plan['verified_paid']:
-        record = attempts[row['case_id']][row['profile']]
-        if (record.get('status') != 'completed'
-                or file_sha256(record['result_path']) != row['run_sha256']):
-            raise ValueError('Previously verified paid attempt changed')
-    for row in plan['pending']:
-        record = attempts[row['case_id']][row['profile']]
-        if record['status'] == 'not_run_regression_gate':
-            if record.get('native_effects_started') is False and record.get('model_requests_sent') is False:
-                continue
-        elif record['status'] == 'failed' and record.get('error_type') == 'ModelCallError':
-            run = _read(record['result_path'])
-            if (file_sha256(record['result_path']) == row.get('source_run_sha256')
-                    and row.get('provider_status') in (401, 403)
-                    and run['native_complete'] is False and 'settlement' not in run['artifacts']
-                    and not any((e.get('event') == 'business_request_intent' and e.get('operation') == 'payment.commit')
-                                or (e.get('event') == 'business_request_outcome' and e.get('status') == 'unresolved_exception')
-                                for e in run['events'])):
-                continue
-        raise ValueError('Recovery may only rerun documented transport failures without payment or unresolved writes')
-    return frozenset(paid), {'version': plan['version'], 'plan_sha256': file_sha256(path),
-            'source_batch': previous['batch'], 'source_specification_sha256': plan['source_specification_sha256'],
-            'source_native_audit_sha256': plan['native_audit_sha256'], 'retained_verified_paid': len(paid),
-            'new_assignment_count': len(pending), 'same_clinical_runtime': True}
-
-
-def retained_paid_record(config_id):
-    return {'status': 'not_run_verified_paid_prior_capture', 'config_id': config_id,
-            'native_effects_started': False, 'model_requests_sent': False, 'retained_in_planned_denominator': True}
-
-
-def execute_acceptance_schedule(cases, acceptance, *, args, config, mapping, ledger,
-                                batch_root, stop_event, specification, session_log, session_id):
-    if (getattr(args, 'scenario_design', scenarios.VERSION) in scenarios.DESIGNS
-            and getattr(args, 'close_prescription_loop', False)):
-        return execute_continuation_schedule(cases, acceptance, args=args, config=config,
-            mapping=mapping, ledger=ledger, batch_root=batch_root, stop_event=stop_event,
-            specification=specification, session_log=session_log, session_id=session_id)
-    from .linked_acceptance import READER_DESIGN_VERSION
-    profiles = {profile['label']: profile for profile in acceptance['profiles']}
-    by_assignment = acceptance['schedule_policy'] == ASSIGNMENT_SCHEDULE_POLICY
-    stop_on_failure = (acceptance['version'] not in {READER_DESIGN_VERSION, 'linked_fixed_assignment_repeat_v1'}
-                       and not acceptance.get('independent_crossed', False))
-    failure_event = 'regression_gate_stopped' if stop_on_failure else 'assignment_failed'
-    indices = {ref['case_id']: {'case_id': ref['case_id'], 'attempts': {}} for ref in cases}
-    index_locks = {ref['case_id']: Lock() for ref in cases} if by_assignment else {}
-    stopped = None
-    stop_lock = Lock()
-
-    def mark_stop(failure):
-        nonlocal stopped
-        with stop_lock:
-            if stopped is None:
-                stopped = failure
-
-    def persist(index, case_id, label):
-        path = batch_root/case_id/'attempts.json'
-        path.parent.mkdir(mode=0o700, exist_ok=True)
-        if not by_assignment:
-            _atomic(path, index)
-            return
-        with index_locks[case_id]:
-            shared = indices[case_id]
-            shared['attempts'][label] = index['attempts'][label]
-            history = index.get('prior_attempts', {}).get(label)
-            if history:
-                shared.setdefault('prior_attempts', {})[label] = deepcopy(history)
-            _atomic(path, shared)
-
-    def execute_unit(ref, label, index):
-        case_id = ref['case_id']
-        profile = profiles[label]
-        index_path = batch_root/case_id/'attempts.json'
-        admission = admission_status(args.workflow_policy_data)
-        if (case_id, label) in getattr(args, 'prior_verified_paid', ()):
-            record = retained_paid_record(profile['config_id'])
-        elif stopped:
-            record = {'status': 'not_run_regression_gate', 'config_id': profile['config_id'],
-                      'blocking_attempt': stopped, 'native_effects_started': False,
-                      'model_requests_sent': False, 'retained_in_planned_denominator': True}
-        elif admission != 'open':
-            record = unadmitted_record(profile['config_id'], admission)
-        elif _batch_stopped(ledger, stop_event, batch_root):
-            record = unstarted_stop_record(ledger, profile['config_id'], batch_root)
-        else:
-            maximum = acceptance.get('max_attempts_per_unit', 1)
-            failure = None
-            for number in range(1, maximum + 1):
-                trial = attempt_label(label, number)
-                record_batch_event(session_log, 'case_dispatched', session_id=session_id,
-                    case_id=case_id, acceptance_profile=label, attempt_number=number)
-                retry = False
-                try:
-                    returned = execute_case_reference(ref, args=args, config=config, mapping=mapping,
-                        ledger=ledger, batch_root=batch_root, stop_event=stop_event,
-                        acceptance_profile=label, acceptance_attempt=number,
-                        **({'isolated_acceptance_index': True} if by_assignment else {}))
-                    if not by_assignment:
-                        index = returned
-                    record = returned['attempts'][trial]
-                    index['attempts'][trial] = record
-                    checks = _acceptance_progression_checks(ref, record, profile, specification)
-                    record['progression_checks'] = checks
-                    if not all(checks.values()):
-                        retry = (stopped is None and number < maximum
-                            and record.get('status') in ('incomplete_clinical_decision', 'failed')
-                            and bool(record.get('result_path'))
-                            and documented_unpaid_stop(_read(record['result_path']))
-                            and admission_status(args.workflow_policy_data) == 'open'
-                            and not _batch_stopped(ledger, stop_event, batch_root))
-                        if not retry:
-                            failure = {'case_id': case_id, 'profile': label, 'status': record['status'],
-                                       'failed_checks': [name for name, passed in checks.items() if not passed]}
-                except Exception as exc:
-                    if not by_assignment and index_path.exists():
-                        index = _read(index_path)
-                    record = index['attempts'].get(trial, {'status': 'driver_error',
-                                'config_id': profile['config_id']})
-                    record['progression_error_type'] = type(exc).__name__
-                    failure = {'case_id': case_id, 'profile': label, 'status': record['status'],
-                               'error_type': type(exc).__name__}
-                if failure and stop_on_failure:
-                    mark_stop(failure)
-                record['attempt_number'] = number
-                index['attempts'].pop(trial, None)
-                index['attempts'][label] = record
-                record_batch_event(session_log, 'case_worker_returned', session_id=session_id,
-                    case_id=case_id, acceptance_profile=label, attempt_number=number,
-                    status='retrying_documented_unpaid_stop' if retry else
-                    (failure_event if failure else 'index_returned'))
-                if not retry:
-                    break
-                index.setdefault('prior_attempts', {}).setdefault(label, []).append(deepcopy(record))
-                persist(index, case_id, label)
-            if failure:
-                print(json.dumps({'event': failure_event, **failure}), flush=True)
-        index['attempts'][label] = record
-        persist(index, case_id, label)
-        return index
-
-    dispatch_cases = cases
-    if acceptance.get('version') == 'linked_fixed_assignment_repeat_v1':
-        from .assignment_repeat import units as repeated_units
-        units = iter(repeated_units(cases, acceptance))
-    elif acceptance.get('independent_crossed'):
-        order = heldout_dispatch_order(cases, profiles)
-        frozen = specification.get('execution_policy', {}).get('heldout_dispatch_sha256')
-        if frozen is not None and digest(order) != frozen:
-            raise ValueError('Held-out dispatch order differs from the frozen specification.')
-        cases_by_id = {case['case_id']: case for case in cases}
-        dispatch_cases = [cases_by_id[case_id] for case_id, _ in order]
-        units = ((cases_by_id[case_id], label) for case_id, labels in order for label in labels)
-    else:
-        units = iter(ordered_units(cases, profiles, rotate=acceptance.get('factorial', False)))
-    initial_count = acceptance.get('initial_admission_assignments', len(acceptance['first_baseline_regressions']))
-    for _ in range(initial_count):
-        ref, label = next(units)
-        case_id = ref['case_id']
-        initial = {'case_id': case_id, 'attempts': {}} if by_assignment else indices[case_id]
-        result = execute_unit(ref, label, initial)
-        if not by_assignment:
-            indices[case_id] = result
-    workers = getattr(args, 'workers', 1)
-    if workers == 1:
-        for ref, label in units:
-            indices[ref['case_id']] = execute_unit(ref, label, indices[ref['case_id']])
-    else:
-        remaining = {ref['case_id']: [] for ref in cases}
-        for ref, label in units:
-            remaining[ref['case_id']].append(label)
-
-        if by_assignment:
-            # Interleave patients, while each profile uses its own run and native encounter.
-            lanes = [[(ref, label) for label in remaining[ref['case_id']]] for ref in dispatch_cases]
-            scheduled = (unit for row in zip_longest(*lanes) for unit in row if unit is not None)
-
-            def run_assignment(unit):
-                ref, label = unit
-                execute_unit(ref, label, {'case_id': ref['case_id'], 'attempts': {}})
-
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                for _ in pool.map(run_assignment, scheduled):
-                    pass
-            return [indices[ref['case_id']] for ref in cases], stopped
-
-        def run_patient(ref):
-            case_id = ref['case_id']
-            index = indices[case_id]
-            for label in remaining[case_id]:
-                index = execute_unit(ref, label, index)
-            return index
-
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            indices = {ref['case_id']: index for ref, index in
-                       zip(dispatch_cases, pool.map(run_patient, dispatch_cases), strict=True)}
-    return [indices[ref['case_id']] for ref in cases], stopped
+    raise ValueError('Expected an emergency-v3 encounter')
 
 
 def _scheduled_units(cases, acceptance, profiles, specification):
@@ -689,13 +424,6 @@ def _scheduled_units(cases, acceptance, profiles, specification):
     if acceptance.get('version') == 'linked_fixed_assignment_repeat_v1':
         from .assignment_repeat import units as repeated_units
         return list(repeated_units(cases, acceptance))
-    if acceptance.get('independent_crossed'):
-        by_id = {ref['case_id']: ref for ref in cases}
-        order = heldout_dispatch_order(cases, profiles)
-        frozen = specification.get('execution_policy', {}).get('heldout_dispatch_sha256')
-        if frozen is not None and digest(order) != frozen:
-            raise ValueError('Held-out dispatch order differs from the frozen specification')
-        return [(by_id[case_id], label) for case_id, labels in order for label in labels]
     return list(ordered_units(cases, profiles, rotate=acceptance.get('factorial', False)))
 
 
@@ -822,13 +550,7 @@ def execute_continuation_schedule(cases, acceptance, *, args, config, mapping, l
             return (ref, label, number + 1), 1
         return None
 
-    prior_paid = getattr(args, 'prior_verified_paid', ())
-    pending_units = []
-    for ref, label in units:
-        if (ref['case_id'], label) in prior_paid:
-            save(ref, label, retained_paid_record(profiles[label]['config_id']))
-        else:
-            pending_units.append((ref, label, 1))
+    pending_units = [(ref, label, 1) for ref, label in units]
     _, pending = run_retry_queue(pending_units, execute, workers=getattr(args, 'workers', 1),
         stopped=stop_dispatch, on_requeue=requeue, retry_target=retry_target)
     for ref, label, number in pending:
@@ -989,19 +711,19 @@ def main():
         help='Explicit versioned native diagnosis mapping; code systems are not inferred')
     parser.add_argument('--his-credentials', type=Path)
     parser.add_argument('--his-url', default='http://127.0.0.1:28081/api/app')
-    parser.add_argument('--his-interface', choices=('native', 'fhir-r4', 'wst-846', 'fhir-r4+wst-8468'), default='fhir-r4',
+    parser.add_argument('--his-interface', choices=('native', 'fhir-r4'), default='fhir-r4',
                         help='Select the native path or the FHIR R4 workflow bridge for a fresh batch.')
-    parser.add_argument('--mode', choices=('linked', 'linked-acceptance'), default='linked')
+    parser.add_argument('--mode', choices=('linked-acceptance',), default='linked-acceptance')
     parser.add_argument('--scenario-design', choices=scenarios.DESIGNS,
-                        default=scenarios.VERSION)
+                        default=scenarios.EMERGENCY_V3)
     parser.add_argument('--assignment-plan', type=Path,
                         help='Repeat a frozen subset of prior whole-encounter assignments once each.')
-    parser.add_argument('--close-prescription-loop', action='store_true',
+    parser.add_argument('--close-prescription-loop', action='store_true', default=True,
         help='Retain original review endpoint, continue repair and actual disposition/note/payment')
-    parser.add_argument('--medication-names-only', action='store_true',
+    parser.add_argument('--medication-names-only', action='store_true', default=True,
         help='Approve exact catalogue names and attest the ED note for the medication-list pilot.')
     parser.add_argument('--prescribing-diagnosis', choices=PRESCRIBING_DIAGNOSES,
-        help='emergency-v2 and emergency-v3: prescribe for the physician\'s recorded diagnoses (own_assessment, the '
+        help='Prescribe for the physician\'s recorded diagnoses (own_assessment, the '
              'default) or for the assigned ED diagnosis (assigned, the control setting).')
     parser.add_argument('--verify-document-facts', action='store_true',
         help='Audit intake facts and the ED SOAP draft and locked note. Adds source-fact citation '
@@ -1013,20 +735,14 @@ def main():
     parser.add_argument('--study-part')
     parser.add_argument('--acceptance-patients-per-disease', type=int,
                         default=PATIENTS_PER_GROUP, help='Declared engineering target per disease and workflow')
-    parser.add_argument('--independent-crossed', action='store_true',
-                        help='Run every configuration on a separate test partition without clinical retries.')
-    parser.add_argument('--reader-comparison', action='store_true',
+    parser.add_argument('--reader-comparison', action='store_true', default=True,
                         help='Cross the paper workflows on the supplied independent dataset.')
     parser.add_argument('--reader-quick', action='store_true',
                         help='Select the three predefined whole-visit reader configurations.')
-    parser.add_argument('--exclude-development-manifest', type=Path,
-                        help='Private manifest with development patient keys in the same identity namespace.')
-    parser.add_argument('--acceptance-attempts', type=int, choices=(1, MAX_ENGINEERING_ATTEMPTS),
+    parser.add_argument('--acceptance-attempts', type=int, choices=(1,), default=1,
                         help='Maximum independent attempts per engineering assignment')
-    parser.add_argument('--acceptance-factorial', action='store_true',
+    parser.add_argument('--acceptance-factorial', action='store_true', default=True,
                         help='Require the full crossing of preconsultation, prescription and documentation')
-    parser.add_argument('--acceptance-recovery-plan', type=Path,
-                        help='Skip already audited paid units in a new native capture of the same engineering design')
     parser.add_argument('--workflow-policy', type=Path,
         help='Prospectively frozen observation/dispatch policy, also usable in engineering validation')
     parser.add_argument('--limit', type=int)
@@ -1039,48 +755,12 @@ def main():
     parser.add_argument('--close-interrupted', action='store_true',
         help='Write the summary of a batch whose runner exited without one. Dispatches nothing.')
     args = parser.parse_args()
-    if args.verify_document_facts and not (scenarios.is_emergency(args.scenario_design)
-                                           and args.medication_names_only):
-        parser.error('--verify-document-facts requires --medication-names-only in the ED documentation workflow.')
-    if args.medication_names_only and not (scenarios.is_emergency(args.scenario_design)
-            and args.close_prescription_loop and args.reader_comparison):
-        parser.error('--medication-names-only requires a closed-loop ED comparison.')
-    if args.scenario_design in scenarios.SOAP_DESIGNS and not args.medication_names_only:
-        parser.error(f'{args.scenario_design} signs exact medication names; add --medication-names-only.')
-    if args.prescribing_diagnosis is not None and args.scenario_design not in scenarios.SOAP_DESIGNS:
-        parser.error('--prescribing-diagnosis applies only to emergency-v2 or emergency-v3.')
-    if args.medication_names_only and args.his_interface in {'wst-846', 'fhir-r4+wst-8468'}:
-        # The WS/T 846.8 order message needs a dose and its unit; a name-only order has neither.
-        parser.error('--medication-names-only needs --his-interface native or fhir-r4.')
-    if args.scenario_design in scenarios.SOAP_DESIGNS:
-        args.prescribing_diagnosis = args.prescribing_diagnosis or DEFAULT_PRESCRIBING_DIAGNOSIS
+    args.prescribing_diagnosis = args.prescribing_diagnosis or DEFAULT_PRESCRIBING_DIAGNOSIS
     args.workflow_policy_data = validate_window(_read(args.workflow_policy), workers=args.workers,
         scenario_design=args.scenario_design) if args.workflow_policy else None
-    if ((args.acceptance_patients_per_disease != PATIENTS_PER_GROUP or args.acceptance_factorial)
-            and args.mode != 'linked-acceptance'):
-        parser.error('Acceptance coverage arguments apply to linked acceptance or formal admission')
-    if args.acceptance_attempts is not None and args.mode != 'linked-acceptance':
-        parser.error('--acceptance-attempts applies to linked acceptance')
-    if args.acceptance_recovery_plan and args.mode != 'linked-acceptance':
-        parser.error('Recovery requires linked engineering acceptance with native capture')
-    if args.independent_crossed and not (
-        args.mode == 'linked-acceptance' and args.acceptance_factorial
-        and args.acceptance_attempts == 1 and args.exclude_development_manifest
-        and not args.acceptance_recovery_plan
-    ):
-        parser.error('Independent crossed runs require a test cohort, a development exclusion manifest, '
-                     'every configuration, and one attempt per assignment.')
-    if args.exclude_development_manifest and not args.independent_crossed:
-        parser.error('--exclude-development-manifest applies only to independent crossed runs')
-    if args.reader_comparison and not (
-        args.mode == 'linked-acceptance' and args.acceptance_factorial
-        and args.acceptance_attempts == 1 and args.workflow_policy
-        and not (args.independent_crossed or args.acceptance_recovery_plan)
-    ):
-        parser.error('Reader comparisons require a frozen window and one attempt per crossed assignment.')
-    if args.reader_quick and not args.reader_comparison:
-        parser.error('--reader-quick requires --reader-comparison')
-    if not args.independent_crossed and args.acceptance_patients_per_disease not in SUPPORTED_PATIENTS_PER_GROUP:
+    if not args.workflow_policy:
+        parser.error('Reader comparisons require a frozen dispatch window.')
+    if args.acceptance_patients_per_disease not in SUPPORTED_PATIENTS_PER_GROUP:
         parser.error('Unsupported linked acceptance patient target')
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,90}', args.batch):
         parser.error('batch must be a safe directory name')
@@ -1103,15 +783,6 @@ def main():
     cases = select_cases(json.loads(manifest_bytes), args.limit)
     if any(scenarios.design_for(c, args.scenario_design) != args.scenario_design for c in cases):
         parser.error('Case setting and selected workflow endpoint differ.')
-    if scenarios.is_emergency(args.scenario_design) and args.acceptance_recovery_plan:
-        parser.error('Payment-based recovery is restricted to the outpatient design.')
-    if args.independent_crossed:
-        exclusion = args.exclude_development_manifest.read_bytes()
-        development = json.loads(exclusion)['cases']
-        if not development or any(row['split'] != 'development' or not row['patient_key'] for row in development):
-            raise ValueError('A nonempty development-partition manifest is required.')
-        if {row['patient_key'] for row in development} & {case['patient_key'] for case in cases}:
-            raise ValueError('A source patient occurs in both partitions.')
     if bool(args.historical_examples) != bool(args.history_library_sha256):
         parser.error('The historical example index and its checksum must be supplied together.')
     if args.historical_examples is not None:
@@ -1121,7 +792,7 @@ def main():
             raise ValueError('The historical example index differs from the frozen input bundle.')
         args.historical_examples = HistoricalExamples(args.historical_examples)
     elif scenarios.is_emergency(args.scenario_design):
-        from .ed_treatment_review import SINGLE_PRESCRIPTION
+        from .ed_protocol import SINGLE_PRESCRIPTION
 
         if any(load_case(ref['path'])['his_initial'].get('time_basis', {}).get('ed_prescribing_schedule')
                == SINGLE_PRESCRIPTION for ref in cases if ref['data_kind'] == 'mimic_derived'):
@@ -1135,13 +806,12 @@ def main():
             if directory is None or directory.mapping_hash != native_hash:
                 raise ValueError('All assigned encounters must use the matching shared OpenHIS product map')
     scenarios.conditions(config['tool_models'])
-    acceptance = (freeze_design(cases, config['tool_models'],
+    acceptance = freeze_design(cases, config['tool_models'],
                                 patients_per_group=args.acceptance_patients_per_disease,
                                 workers=args.workers, max_attempts=args.acceptance_attempts,
-                                factorial=args.acceptance_factorial, independent=args.independent_crossed,
+                                factorial=args.acceptance_factorial,
                                 reader=args.reader_comparison, quick=args.reader_quick,
                                 scenario_design=args.scenario_design)
-                  if args.mode == 'linked-acceptance' else None)
     if args.assignment_plan:
         if acceptance is None or not args.acceptance_factorial or args.acceptance_attempts != 1:
             raise ValueError('An assignment repetition requires a one-attempt linked factorial design')
@@ -1156,7 +826,7 @@ def main():
     generation_policy = validate_generation_policy(config)
     policy_provenance = [
         check_data_policy(kind, config.get('data_policy', {}), config['endpoint'].rstrip('/'),
-                          formal=bool(args.study_comparison or args.independent_crossed))
+                          formal=bool(args.study_comparison))
         for kind in sorted({case['data_kind'] for case in cases})
     ]
     specification = {'batch': args.batch, 'mode': args.mode,
@@ -1236,12 +906,6 @@ def main():
         from .fhir_his import interface_contract
 
         specification['his_interface'] = interface_contract()
-    elif args.his_interface == 'fhir-r4+wst-8468':
-        from .standard_his import interface_contract
-        specification['his_interface'] = interface_contract()
-    elif args.his_interface == 'wst-846':
-        from .wst_workflow import interface_contract
-        specification['his_interface'] = interface_contract()
     if scenarios.is_emergency(args.scenario_design):
         from . import emergency
         endpoint = emergency.ENDPOINT
@@ -1269,8 +933,6 @@ def main():
             from .intake import SHARED_REPORT_POLICY
             specification['paired_intake_report'] = args.paired_intake_report = SHARED_REPORT_POLICY
         specification['role_effort_analysis'] = scenarios.effort_plan()
-        if args.independent_crossed:
-            specification['development_exclusion_sha256'] = hashlib.sha256(exclusion).hexdigest()
         specification['acceptance_source_patient_hashes'] = sorted(digest(r['patient_key']) for r in cases)
         specification['execution_policy']['dispatch_unit'] = (
             'one_isolated_encounter_per_assignment' if acceptance['schedule_policy'] == ASSIGNMENT_SCHEDULE_POLICY
@@ -1278,15 +940,6 @@ def main():
             else 'one_encounter_then_verify_before_admitting_next')
         execution = specification['execution_policy']
         execution['dispatch_order'] = acceptance['schedule_policy']
-        if args.independent_crossed:
-            labels = [profile['label'] for profile in acceptance['profiles']]
-            execution['dispatch_order'] = HELDOUT_DISPATCH_ORDER
-            execution['heldout_dispatch_sha256'] = digest(heldout_dispatch_order(cases, labels))
-    if args.acceptance_recovery_plan:
-        if file_sha256(args.manifest) != _read(args.acceptance_recovery_plan)['frozen_manifest_sha256']:
-            raise ValueError('Recovery requires the exact frozen case manifest')
-        args.prior_verified_paid, specification['engineering_recovery'] = bind_verified_acceptance_recovery(
-            args.acceptance_recovery_plan, specification)
     ledger = BudgetLedger(args.budget_ledger, cap_cny=None if args.uncapped_budget else 1000)
     specification['budget_ledger'] = ledger.identity()
     if args.scenario_design == 'emergency-v3':
@@ -1329,52 +982,10 @@ def main():
         results = []
         stop_event = Event()
         progression_stop = None
-        remaining = deque(cases if acceptance is None else ())
-        with observed_batch(args, batch_root), ThreadPoolExecutor(max_workers=args.workers) as pool:
-            if acceptance is not None:
-                results, progression_stop = execute_acceptance_schedule(cases, acceptance, args=args,
-                    config=config, mapping=mapping, ledger=ledger, batch_root=batch_root, stop_event=stop_event,
-                    specification=specification, session_log=session_log, session_id=session_id)
-            futures = {}
-            while remaining or futures:
-                while (remaining and len(futures) < args.workers and not _batch_stopped(ledger, stop_event, batch_root)
-                       and admission_status(args.workflow_policy_data) == 'open'):
-                    case = remaining.popleft()
-                    record_batch_event(session_log, 'case_dispatched', session_id=session_id,
-                        case_id=case['case_id'])
-                    futures[pool.submit(execute_case_reference, case, args=args, config=config, mapping=mapping,
-                        ledger=ledger, batch_root=batch_root, stop_event=stop_event)] = case['case_id']
-                if not futures:
-                    break
-                finished, _ = wait(futures, return_when=FIRST_COMPLETED, timeout=1)
-                for future in finished:
-                    case_id = futures.pop(future)
-                    try:
-                        results.append(future.result())
-                        record_batch_event(session_log, 'case_worker_returned',
-                            session_id=session_id, case_id=case_id, status='index_returned')
-                    except Exception as exc:
-                        row = {'case_id': case_id, 'status': 'driver_error', 'error_type': type(exc).__name__}
-                        _atomic(batch_root/(case_id+'_driver_error.json'), {**row, 'message': str(exc)[:1000]})
-                        results.append(row)
-                        record_batch_event(session_log, 'case_worker_returned',
-                            session_id=session_id, case_id=case_id, status='driver_error',
-                            error_type=type(exc).__name__)
-                        print(json.dumps(row), flush=True)
-            # These cases were not dispatched and therefore caused no model or
-            # native side effects. Preserve every planned configuration explicitly.
-            for case in remaining:
-                root = batch_root/case['case_id']
-                root.mkdir(mode=0o700, exist_ok=True)
-                path = root/'attempts.json'
-                index = _read(path) if path.exists() else {'case_id': case['case_id'], 'attempts': {}}
-                config_id = linked_config_id(scenarios.baselines())
-                window = admission_status(args.workflow_policy_data)
-                record = (unadmitted_record(config_id, window) if window != 'open'
-                          else unstarted_stop_record(ledger, config_id, batch_root))
-                index['attempts'].setdefault(BASELINE_LABEL, record)
-                _atomic(path, index)
-                results.append(index)
+        with observed_batch(args, batch_root):
+            results, progression_stop = execute_continuation_schedule(cases, acceptance, args=args,
+                config=config, mapping=mapping, ledger=ledger, batch_root=batch_root, stop_event=stop_event,
+                specification=specification, session_log=session_log, session_id=session_id)
         final_ledger = ledger.summary()
         summary = {'batch': args.batch, 'elapsed_seconds': time.monotonic()-started, 'cases': results,
                    'session_started_at': session_id,

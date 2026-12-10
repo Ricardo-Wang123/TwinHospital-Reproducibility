@@ -20,7 +20,8 @@ from .ed_metrics import (coherence_measures, coherence_summary, compare_ed_dispo
                          medication_name_process_measures, medication_name_process_summary, not_admitted_summary,
                          note_comparisons, note_edit_measures, note_edit_summary, operation_breakdown,
                          paper_work_measures, paper_work_summary)
-from .emergency_results import PRIMARY_SCOPE, primary_regimen, product_ingredients, recorded_runs
+from .ed_readback import recorded_runs
+from .medication_reference import PRIMARY_SCOPE, primary_regimen, product_ingredients
 from .ingredient_identity import RULE as INGREDIENT_RULE, catalogue_ingredients
 from .physician_sheet import read_answers
 from .prescription_reference import PrescriptionReference, SCORING_RULE, catalogue_keys, name_key

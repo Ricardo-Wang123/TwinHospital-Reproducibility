@@ -27,9 +27,9 @@ from sandbox.experiments.linked.workflow_analysis import (VERSION, audit_run, di
 from sandbox.experiments.linked.cases import GROUPS
 from sandbox.experiments.linked.contracts import linked_config_id
 from sandbox.experiments.linked.linked_acceptance import (
-    HELDOUT_DISPATCH_ORDER, MAX_ENGINEERING_ATTEMPTS, READER_DESIGN_VERSION,
-    SUPPORTED_PATIENTS_PER_GROUP, attempt_label, documented_unpaid_stop, execution_checks,
-    freeze_design, heldout_dispatch_order, linked_profiles, summarize_gate,
+    READER_DESIGN_VERSION,
+    attempt_label, execution_checks,
+    freeze_design, linked_profiles, summarize_gate,
 )
 
 
@@ -206,92 +206,67 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
     from sandbox.experiments.linked.trace_evidence import prepare_capture
     if raw_capture is not None and prepared_capture is None:
         prepared_capture = prepare_capture(raw_capture, spec)
-    if spec.get('scenario_design') != 'outpatient-v2' or spec.get('mode') not in {'linked', 'linked-acceptance'}:
+    if spec.get('scenario_design') != 'emergency-v3' or spec.get('mode') != 'linked-acceptance':
         raise ValueError('Unsupported batch evaluation unit')
     planned = []
-    design = spec.get('linked_acceptance') if spec['mode'] == 'linked-acceptance' else None
+    design = spec.get('linked_acceptance')
     profiles = {}
-    if spec['mode'] == 'linked-acceptance':
-        if not design:
-            raise ValueError('Missing frozen linked design')
-        frozen_cases = spec.get('cases', [])
-        target = design.get('target_per_disease_and_condition')
-        maximum = design.get('max_attempts_per_unit', 1)
-        reader = design.get('version') == READER_DESIGN_VERSION
-        repeated = design.get('version') == 'linked_fixed_assignment_repeat_v1'
-        independent = design.get('independent_crossed', False)
-        from sandbox.experiments.linked.study_registration import check_archived_study
-        check_archived_study(spec, batch)
-        study = bool(spec.get('study_comparison'))
-        study_design = {'reader': True, 'scenario_design': 'emergency-v3'} if study else {}
-        if repeated:
-            from sandbox.experiments.linked.assignment_repeat import freeze as freeze_repeat
-            cases = [{**case, 'patient_key':case['case_id']} for case in frozen_cases]
-            groups = design.get('source_patients_by_group', {})
-            if not groups or (not study and len(set(groups.values())) != 1):
-                raise ValueError('The repetition must preserve the frozen stratified input cohort')
-            reconstructed = freeze_design(cases, spec['models']['tool_models'],
-                patients_per_group=next(iter(groups.values())), workers=spec['execution_policy']['workers'],
-                max_attempts=1, factorial=True, **study_design)
-            expected_profiles, _ = linked_profiles(spec['models']['tool_models'], factorial=True,
-                **({'scenario_design': 'emergency-v3'} if study else {}))
-            reconstructed = freeze_repeat(reconstructed, design['assignment_plan'], cases,
-                expected_profiles, plan_sha256=design['assignment_plan_sha256'])
-            reconstructed['counts_as_formal_experiment'] = study
-            expected, cells = reconstructed['profiles'], reconstructed['task_condition_profiles']
-            count = len(cases)
-            keys = spec.get('acceptance_source_patient_hashes', [])
-            valid_cohort = (reconstructed == design and maximum == 1
-                and len(keys) == len(set(keys)) == count)
-        elif reader or independent:
-            # The public specification keeps hashes of patient keys, not their values.
-            keys = spec.get('acceptance_source_patient_hashes', [])
-            cases = [{**case, 'patient_key': case['case_id']} for case in frozen_cases]
-            reconstructed = freeze_design(
-                cases, spec['models']['tool_models'], patients_per_group=target or 1,
-                workers=spec['execution_policy']['workers'], max_attempts=maximum,
-                factorial=design.get('factorial', False), independent=independent,
-                reader=reader, quick=design.get('quick', False),
-                **({'scenario_design': 'emergency-v3'} if study else {}),
-            )
-            reconstructed['counts_as_formal_experiment'] = study
-            expected, cells = reconstructed['profiles'], reconstructed['task_condition_profiles']
-            count = len(cases)
-            valid_cohort = (reconstructed == design and len(keys) == len(set(keys)) == count
-                            and all(re.fullmatch(r'[0-9a-f]{64}', key) for key in keys)
-                            and (not independent or bool(spec.get('development_exclusion_sha256'))))
-            execution = spec['execution_policy']
-            if independent and ('heldout_dispatch_sha256' in execution
-                                or execution.get('dispatch_order') == HELDOUT_DISPATCH_ORDER):
-                order = heldout_dispatch_order(cases, (profile['label'] for profile in expected))
-                if (execution.get('dispatch_order') != HELDOUT_DISPATCH_ORDER
-                        or execution.get('heldout_dispatch_sha256') != digest(order)):
-                    raise ValueError('Held-out dispatch order differs from the frozen specification.')
-        else:
-            expected_profiles, cells = linked_profiles(spec['models']['tool_models'],
-                                                       factorial=design.get('factorial', False))
-            expected = [{'label': label, 'config_id': linked_config_id(conditions),
-                         'conditions': {k: c.to_dict() for k, c in conditions.items()}}
-                        for label, conditions in expected_profiles.items()]
-            count = len(GROUPS) * target if target in SUPPORTED_PATIENTS_PER_GROUP else None
-            valid_cohort = (
-                design.get('version') == 'linked_acceptance_v1'
-                and count is not None and maximum in (1, MAX_ENGINEERING_ATTEMPTS)
-                and (target != 2 or design.get('factorial', False))
-                and len(frozen_cases) == count == len({case['case_id'] for case in frozen_cases})
-                and all(sum(c.get('group') == group for c in frozen_cases) == target for group in GROUPS)
-                and all(c.get('data_kind') == 'mimic_derived' and c.get('split') == 'development' for c in frozen_cases)
-            )
-        if (not valid_cohort or spec.get('formal_experiment') is not study or spec.get('anchor_reuse')
-                or design.get('counts_as_formal_experiment') is not study
-                or design.get('profiles') != expected or design.get('task_condition_profiles') != cells
-                or (not repeated and design.get('planned_unique_encounters') != count * len(expected))
-                or batch_summary.get('batch') != spec.get('batch')):
-            raise ValueError('Incomplete or changed linked acceptance design')
-        profiles = {p['label']: p for p in expected}
-        planned = [(label, 'complete_encounter') for label in profiles]
-    elif not spec.get('anchor_reuse'):
-        planned.append(('linked_baseline_anchor', 'complete_encounter'))
+    if not design:
+        raise ValueError('Missing frozen linked design')
+    frozen_cases = spec.get('cases', [])
+    target = design.get('target_per_disease_and_condition')
+    maximum = design.get('max_attempts_per_unit', 1)
+    reader = design.get('version') == READER_DESIGN_VERSION
+    repeated = design.get('version') == 'linked_fixed_assignment_repeat_v1'
+    from sandbox.experiments.linked.study_registration import check_archived_study
+    check_archived_study(spec, batch)
+    study = bool(spec.get('study_comparison'))
+    if repeated:
+        from sandbox.experiments.linked.assignment_repeat import freeze as freeze_repeat
+        cases = [{**case, 'patient_key':case['case_id']} for case in frozen_cases]
+        groups = design.get('source_patients_by_group', {})
+        if not groups or (not study and len(set(groups.values())) != 1):
+            raise ValueError('The repetition must preserve the frozen stratified input cohort')
+        reconstructed = freeze_design(cases, spec['models']['tool_models'],
+            patients_per_group=next(iter(groups.values())), workers=spec['execution_policy']['workers'],
+            max_attempts=1, factorial=True, reader=True)
+        expected_profiles, _ = linked_profiles(spec['models']['tool_models'], factorial=True,
+            **({'scenario_design': 'emergency-v3'} if study else {}))
+        reconstructed = freeze_repeat(reconstructed, design['assignment_plan'], cases,
+            expected_profiles, plan_sha256=design['assignment_plan_sha256'])
+        reconstructed['counts_as_formal_experiment'] = study
+        expected, cells = reconstructed['profiles'], reconstructed['task_condition_profiles']
+        count = len(cases)
+        keys = spec.get('acceptance_source_patient_hashes', [])
+        valid_cohort = (reconstructed == design and maximum == 1
+            and len(keys) == len(set(keys)) == count)
+    elif reader:
+        # The public specification keeps hashes of patient keys, not their values.
+        keys = spec.get('acceptance_source_patient_hashes', [])
+        cases = [{**case, 'patient_key': case['case_id']} for case in frozen_cases]
+        reconstructed = freeze_design(
+            cases, spec['models']['tool_models'], patients_per_group=target or 1,
+            workers=spec['execution_policy']['workers'], max_attempts=maximum,
+            factorial=design.get('factorial', False),
+            reader=reader, quick=design.get('quick', False),
+            **({'scenario_design': 'emergency-v3'} if study else {}),
+        )
+        reconstructed['counts_as_formal_experiment'] = study
+        expected, cells = reconstructed['profiles'], reconstructed['task_condition_profiles']
+        count = len(cases)
+        valid_cohort = (reconstructed == design and len(keys) == len(set(keys)) == count
+                        and all(re.fullmatch(r'[0-9a-f]{64}', key) for key in keys)
+                        )
+    else:
+        raise ValueError('Expected a frozen ED comparison or recovery plan.')
+    if (not valid_cohort or spec.get('formal_experiment') is not study or spec.get('anchor_reuse')
+            or design.get('counts_as_formal_experiment') is not study
+            or design.get('profiles') != expected or design.get('task_condition_profiles') != cells
+            or (not repeated and design.get('planned_unique_encounters') != count * len(expected))
+            or batch_summary.get('batch') != spec.get('batch')):
+        raise ValueError('Incomplete or changed linked acceptance design')
+    profiles = {p['label']: p for p in expected}
+    planned = [(label, 'complete_encounter') for label in profiles]
     if catalog_path is not None:
         mapping = read(catalog_path)
         if digest(mapping) != spec.get('catalog_hash'):
@@ -299,7 +274,6 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
     else:
         mapping = None
         catalogues = sorted(deployment_dir.glob('catalog_mapping*.json'))
-        catalogues.extend(deployment_dir.glob('outpatient_catalogue/catalog_mapping.json'))
         for p in catalogues:
             candidate = read(p)
             if digest(candidate) == spec.get('catalog_hash'):
@@ -346,24 +320,6 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
                 if design and (run.get('run_id') != f"{spec['batch']}:{case['case_id']}:{trial}"
                         or any(run.get(k) != case[k] for k in ('group', 'split', 'data_kind'))):
                     raise ValueError('Run is not bound to the frozen acceptance unit')
-                if design:
-                    patient_ids = {run.get('patient_id')}
-                    encounter_ids = {run.get('encounter_id')}
-                    for previous_number, previous in enumerate(history, 1):
-                        previous_label = attempt_label(label, previous_number)
-                        previous_path = inside(previous['result_path'], case_path/previous_label)
-                        prior_run = tracked(previous_path)
-                        if (previous.get('attempt_number') != previous_number
-                                or previous.get('status') != prior_run.get('status')
-                                or not documented_unpaid_stop(prior_run)
-                                or prior_run.get('run_id') != f"{spec['batch']}:{case['case_id']}:{previous_label}"
-                                or prior_run.get('config_id') != profiles[label]['config_id']
-                                or not prior_run.get('patient_id') or prior_run['patient_id'] in patient_ids
-                                or not prior_run.get('encounter_id') or prior_run['encounter_id'] in encounter_ids
-                                or any(prior_run.get(k) != case[k] for k in ('case_id', 'group', 'split', 'data_kind'))):
-                            raise ValueError('Prior trial is not a documented unpaid stop of this assignment')
-                        patient_ids.add(prior_run['patient_id'])
-                        encounter_ids.add(prior_run['encounter_id'])
                 state_dir = source.parents[2]/'native'
                 errors = []
                 for name in ('native_state', 'protocol_state'):
@@ -438,8 +394,6 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
     experiment_status = 'engineering_only'
     if spec.get('formal_experiment') is True:
         experiment_status = 'prospectively_registered_server_comparison' if design and study else 'formal_declared_in_spec'
-    elif design and design.get('independent_crossed'):
-        experiment_status = 'independent_heldout_crossing'
     report = {'version': VERSION, 'created_at': datetime.now(timezone.utc).isoformat(),
         'experiment_status': experiment_status,
         'source_specification_sha256': sha(batch/'specification.json'), 'source_files_unchanged': True,

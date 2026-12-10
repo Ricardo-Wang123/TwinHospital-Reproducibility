@@ -37,15 +37,8 @@ python -m handoff.mimic_fhir --resources "$MIMIC_FHIR" --case "$SCENARIO" --term
   --source-index "$HISTORY/provenance.json" --hosp "$MIMIC_HOSP" --output "$NEW_CASE"
 ```
 
-Set `MIMIC_IG_PACKAGE` to the extracted `package/` folder of the [MIMIC implementation guide](https://mimic.mit.edu/fhir/mimic/package.tgz). Native ICD wording is retained in the concept text when the guide uses a different display for the same code. The version 2 case stores a patient-scoped FHIR collection in `his_initial.fhir_history`. A private source index supplies native record availability, diagnosis rank and medication names where needed. The physician reads a dated chart view with paged queries. Missing evidence and constructed visit facts remain distinguishable. The patient and evaluator receive their own inputs. Eligibility rules, handoffs, working time and settlement are study definitions. The legacy outpatient workflow verifies payment. The ED workflow verifies the signed orders, locked note and documented disposition.
+Set `MIMIC_IG_PACKAGE` to the extracted `package/` folder of the [MIMIC implementation guide](https://mimic.mit.edu/fhir/mimic/package.tgz). Native ICD wording is retained in the concept text when the guide uses a different display for the same code. The version 2 case stores a patient-scoped FHIR collection in `his_initial.fhir_history`. A private source index supplies native record availability, diagnosis rank and medication names where needed. The physician reads a dated chart view with paged queries. Missing evidence and constructed visit facts remain distinguishable. The patient and evaluator receive their own inputs. Eligibility rules, handoffs, working time and settlement are study definitions. The ED workflow verifies the signed orders, locked note and documented disposition.
 
-## Export a signed encounter
+## ED encounter storage
 
-The FHIR gateway imports the historical collection as a resource parameter of the project-defined `$th-history-fhir-import` operation. It persists the history in the encounter's local study store. The physician's chart index and page queries run against that store. The ED route imports the source-structured chart via `$th-history-ed-chart-import`. Native OpenHIS persists the signed orders and locked ED note. The export needs structured orders. It refuses name-based runs (`--medication-names-only`), which send a catalogue product code with each name but no dose, route or frequency.
-
-```sh
-python -m handoff.fhir_visit --run "$RUN_JSON" --receipts "$NATIVE_JOURNAL" \
-  --case "$CASE_JSON" --output "$SIGNED_DOCUMENT"
-```
-
-The export preserves the signed note text, product identifiers and prescriber. Each document represents the instant of note attestation. Run identifiers, timing estimates and payment receipts remain in the study record. Use the document to inspect what the simulated clinician signed. Its structure alone does not establish clinical appropriateness.
+The FHIR gateway imports the ED chart through `$th-history-ed-chart-import`. OpenHIS persists the issued medication names, disposition and locked note. The ED report reads the signed record back.

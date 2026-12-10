@@ -1,4 +1,4 @@
-"""The fictional ED case runs through emergency-v2 and its catalogues agree with each other."""
+"""The fictional ED case runs through emergency-v3 and its catalogues agree with each other."""
 
 from copy import deepcopy
 import json
@@ -11,7 +11,7 @@ from sandbox.experiments.linked.contracts import digest
 from sandbox.experiments.linked.formulary_search import directory_for_case
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
 from sandbox.experiments.linked.run_batch import validate_diagnosis_mapping
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V2, execution_checks
+from sandbox.experiments.linked.scenario_design import EMERGENCY_V3, execution_checks
 
 from test_medication_names import MODELS
 from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, profile_for, soap_runner, visit_order_holds
@@ -103,7 +103,7 @@ def test_the_case_completes_the_three_diagonal_workflows(tmp_path):
     case = fictional.write(tmp_path / 'case')
     path = tmp_path / 'case' / 'cases' / f'{fictional.CASE_ID}.json'
     directory = directory_for_case(read(path), path)
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     for label, conditions in (diagonal(profiles, level) for level in range(3)):
         runner = soap_runner(tmp_path / label, directory=directory)
         runner.factory = FictionalActors()

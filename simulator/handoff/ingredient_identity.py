@@ -6,7 +6,7 @@ presentation details, then resolve the ingredients of a combination. Keep minera
 from functools import lru_cache
 import re
 
-from .emergency_results import native_ingredients, product_ingredients
+from .medication_reference import native_ingredients, product_ingredients
 
 RULE = 'catalogue-ingredients-v2'
 

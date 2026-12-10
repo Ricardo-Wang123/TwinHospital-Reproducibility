@@ -13,7 +13,7 @@ class Directory:
 
 
 def part(cases, *, halts=None, anomalies=None, recovery=None, descriptor=None, **spec_fields):
-    spec = {'scenario_design': 'emergency-v2', 'code_hashes': {'clinical.py': 'h1'}, 'models': {'role_model': 'm'},
+    spec = {'scenario_design': 'emergency-v3', 'code_hashes': {'clinical.py': 'h1'}, 'models': {'role_model': 'm'},
             'batch': f'part_{cases[0]}', 'cases': [{'case_id': case} for case in cases],
             'acceptance_source_patient_hashes': {case: 'x' for case in cases},
             'linked_acceptance': {'profiles': [{'label': 'A1-B1-C1'}], 'planned_unique_encounters': len(cases)},
@@ -103,7 +103,7 @@ def renamed(scored, old, new):
 
 
 def test_a_merged_report_counts_every_assignment_of_every_part_once(tmp_path):
-    from test_emergency_v2 import run_two_drug_batch
+    from test_ed_soap_report import run_two_drug_batch
 
     names = ['DrugPrimary', 'DrugSecondary', 'DrugAlt']
     base_catalogue = {
@@ -143,7 +143,7 @@ def test_report_cli_merges_three_policy_periods_into_the_written_summary(tmp_pat
         path.write_text(json.dumps(value), encoding='utf-8')
 
     example = prepare_synthetic_ed.write(tmp_path / 'bundle')
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design='emergency-v2')
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design='emergency-v3')
     label, levels = next(iter(profiles.items()))
     profile = {'label': label, 'config_id': 'cfg', 'conditions': {k: v.to_dict() for k, v in levels.items()}}
     code = {'runner.py': 'fixture-fingerprint'}
@@ -158,11 +158,11 @@ def test_report_cli_merges_three_policy_periods_into_the_written_summary(tmp_pat
         write(manifest, {'cases': [{'case_id': cid, 'path': str(source)}]})
         cfg = batch / 'run.json'
         write(cfg, {'mode': 'comparison', 'batch': name, 'batches': str(tmp_path), 'manifest': str(manifest),
-                    'scenario_design': 'emergency-v2', 'medication_names_only': True})
+                    'scenario_design': 'emergency-v3', 'medication_names_only': True})
         configs.append(str(cfg))
         policy = workflow_events.halt_policy() if n else {'app_iii_halt_logging': 'first_classified_terminal_anomaly_per_session'}
         write(batch / 'specification.json', {'batch': name, 'medication_names_only': True, 'models': MODELS,
-              'scenario_design': 'emergency-v2', 'code_hashes': code, 'execution_policy': {**policy, 'workers': i},
+              'scenario_design': 'emergency-v3', 'code_hashes': code, 'execution_policy': {**policy, 'workers': i},
               'cases': [{'case_id': cid, 'group': example['group']}],
               'linked_acceptance': {'profiles': [profile], 'planned_unique_encounters': 1}})
         start = f'2025-02-0{i}T10:00:00+00:00'

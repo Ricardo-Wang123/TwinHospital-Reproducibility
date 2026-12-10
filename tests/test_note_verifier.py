@@ -122,7 +122,7 @@ class RichActors(SoapActors):
 def _run_v2_encounter(tmp_path, *, sections=None, revise_to=None, workflow_index=0):
     directory = FormularyDirectory(catalogue())
     case = _rich_fictional_case(directory)
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design='emergency-v2')
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design='emergency-v3')
     label, conditions = list(profiles.items())[workflow_index]
     runner = soap_runner(tmp_path / label, directory=directory, actors=RichActors(sections=sections, revise_to=revise_to))
     run = runner.run_case(case, run_id=f'v3:{label}', **conditions)

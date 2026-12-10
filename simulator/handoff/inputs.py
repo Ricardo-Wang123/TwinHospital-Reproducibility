@@ -11,7 +11,7 @@ import shutil
 from sandbox.experiments.linked.campaign import validate_window
 from sandbox.experiments.linked.cases import READABLE_CASE_VERSIONS, load_case
 from sandbox.experiments.linked.cases import VERSION as NATIVE_CASE_VERSION
-from sandbox.experiments.linked.ed_treatment_review import SINGLE_PRESCRIPTION
+from sandbox.experiments.linked.ed_protocol import SINGLE_PRESCRIPTION
 from sandbox.experiments.linked.history_examples import FILENAME as HISTORY_FILENAME, HistoricalExamples
 from sandbox.experiments.linked.provider import check_data_policy
 from sandbox.experiments.linked.run_batch import select_cases, shared_api_pacing
@@ -22,7 +22,6 @@ from .run import ROOT, RunConfig, read, require_private_location
 
 BUNDLE_VERSION = 'twinhospital.inputs/1'
 CASE_KEYS = ('case_id', 'patient_key', 'group', 'split', 'data_kind')
-CROSSED_MODES = {'comparison', 'factorial', 'heldout', 'repeat'}
 OPERATION_SCHEDULE = 'operation_schedule.json'
 RELEASE_REQUIRED = ('release/health-app.jar', 'openhis-seed/openhis_300_seed.dump',
                     'openhis-seed/20-restore-openhis-seed.sh', 'openhis-seed/run-upgrades.sh',
@@ -210,17 +209,8 @@ def configure(args):
     portable = manifest['cases']
     manifest['cases'] = [{**row, 'path': str((bundle / row['path']).resolve())} for row in portable]
     select_cases(manifest)
-    if args.mode == 'heldout' and not args.development_manifest:
-        raise ValueError('The held-out run needs a development manifest in the same identity namespace.')
-    if args.development_manifest and args.mode != 'heldout':
-        raise ValueError('Development exclusions apply to held-out runs.')
-    if args.quick and args.mode != 'comparison':
-        raise ValueError('--quick applies to reader comparisons.')
-    assignment_plan = getattr(args, 'assignment_plan', None)
-    if (args.mode == 'repeat') != (assignment_plan is not None):
-        raise ValueError('--mode repeat requires --assignment-plan; other modes do not use it.')
     if OPERATION_SCHEDULE in receipt['files']:
-        raise ValueError('An outpatient case bundle contains cases, catalogues and fixtures only.')
+        raise ValueError('An ED case bundle contains cases, catalogues and fixtures only.')
 
     provider = read(args.provider)
     provider.pop('key_file', None)
@@ -228,16 +218,6 @@ def configure(args):
         provider['data_policy'] = read(args.data_policy)
     for kind in {row['data_kind'] for row in manifest['cases']}:
         check_data_policy(kind, provider.get('data_policy', {}), provider['endpoint'], formal=True)
-    if assignment_plan is not None:
-        from sandbox.experiments.linked.assignment_repeat import from_file
-        from sandbox.experiments.linked.linked_acceptance import freeze_design, linked_profiles
-
-        profiles, _ = linked_profiles(provider['tool_models'], factorial=True, scenario_design=scenario_design)
-        design = freeze_design(manifest['cases'], provider['tool_models'],
-                               patients_per_group=args.patients_per_disease,
-                               workers=args.workers or 1, max_attempts=1, factorial=True, scenario_design=scenario_design)
-        from_file(design, assignment_plan, manifest['cases'], profiles)
-
     target = args.output.resolve()
     fields = {
         'mode': args.mode, 'batch': args.batch, 'scenario_design': scenario_design,
@@ -248,8 +228,6 @@ def configure(args):
         'model_evidence': 'model_calls', 'ledger': 'budget.sqlite', 'workers': args.workers or 1,
         'native_fixtures': [str(bundle / name) for name in receipt['fixtures']],
     }
-    if args.development_manifest:
-        fields['development_manifest'] = str(args.development_manifest.resolve())
     if args.quick:
         fields['quick'] = True
     if getattr(args, 'medication_names_only', False):
@@ -257,10 +235,7 @@ def configure(args):
             raise ValueError('--medication-names-only requires an ED comparison bundle.')
         fields['medication_names_only'] = True
     setting = getattr(args, 'prescribing_diagnosis', None)
-    if setting is not None and scenario_design not in SOAP_DESIGNS:
-        raise ValueError('--prescribing-diagnosis applies only to emergency-v2 or emergency-v3.')
-    if scenario_design in SOAP_DESIGNS:
-        fields['prescribing_diagnosis'] = setting or 'own_assessment'
+    fields['prescribing_diagnosis'] = setting or 'own_assessment'
     if getattr(args, 'verify_document_facts', False):
         if not fields.get('medication_names_only'):
             # Only the medication-name report reads the document audits.
@@ -272,34 +247,24 @@ def configure(args):
     for field, name in CATALOGUES.items():
         if name in receipt['files']:
             fields[field] = str(bundle / name)
-        elif field == 'clinical_catalogue':
-            continue
-        elif args.mode in {'factorial', 'heldout', 'repeat'}:
-            raise ValueError(f'The crossed design requires {name}.')
-    window = None
-    if args.mode in CROSSED_MODES:
-        template = bundle / 'workflow_template.json'
-        window = read(template if template.name in receipt['files'] else ROOT / 'config/workflow.template.json')
-        if scenario_design in EMERGENCY_DESIGNS and template.name not in receipt['files']:
-            from sandbox.experiments.linked.emergency import WINDOW_END, WINDOW_CONSTRAINTS
-            window.update(scenario_design=scenario_design, end_boundary=WINDOW_END, constraints=list(WINDOW_CONSTRAINTS))
-            window['resources'].pop('cash_settlement', None)
-        if window.get('scenario_design', scenario_design) != scenario_design:
-            raise ValueError('Observation window and case setting differ.')
-        if scenario_design in EMERGENCY_DESIGNS:
-            window['scenario_design'] = scenario_design
-            window.setdefault('ed_prescribing_task', 'select_and_sign_regimen')
-            window['resources']['model_endpoint'] = provider['endpoint'].rstrip('/')
-        now = datetime.now(timezone.utc)
-        window['frozen_at'] = now.isoformat()
-        window['submission_window'].update(opens_at=now.isoformat(),
-                                           closes_at=(now + timedelta(hours=args.dispatch_hours)).isoformat())
-        window['workers'] = args.workers or (1 if args.mode == 'comparison' else window['workers'])
-        if pacing := shared_api_pacing(window['workers'], provider['endpoint']):
-            provider.setdefault('minimum_request_interval_seconds', pacing)
-        validate_window(window, workers=window['workers'], now=now, scenario_design=scenario_design)
-        fields.update(workflow_policy='workflow.local.json', patients_per_disease=args.patients_per_disease,
-                      workers=window['workers'])
+    template = bundle / 'workflow_template.json'
+    window = read(template if template.name in receipt['files'] else ROOT / 'config/workflow.template.json')
+    if window.get('scenario_design', scenario_design) != scenario_design:
+        raise ValueError('Observation window and case setting differ.')
+    if scenario_design in EMERGENCY_DESIGNS:
+        window['scenario_design'] = scenario_design
+        window.setdefault('ed_prescribing_task', 'select_and_sign_regimen')
+        window['resources']['model_endpoint'] = provider['endpoint'].rstrip('/')
+    now = datetime.now(timezone.utc)
+    window['frozen_at'] = now.isoformat()
+    window['submission_window'].update(opens_at=now.isoformat(),
+                                       closes_at=(now + timedelta(hours=args.dispatch_hours)).isoformat())
+    window['workers'] = args.workers or 1
+    if pacing := shared_api_pacing(window['workers'], provider['endpoint']):
+        provider.setdefault('minimum_request_interval_seconds', pacing)
+    validate_window(window, workers=window['workers'], now=now, scenario_design=scenario_design)
+    fields.update(workflow_policy='workflow.local.json', patients_per_disease=args.patients_per_disease,
+                  workers=window['workers'])
     plan = os.environ.get('TH_COMPARISON_PLAN')
     if scenario_design == 'emergency-v3' and plan:
         from sandbox.experiments.linked.study_registration import pin
@@ -311,11 +276,7 @@ def configure(args):
     target.mkdir(parents=True, mode=0o700)
     write(target / 'manifest.local.json', manifest)
     write(target / 'provider.local.json', provider)
-    if assignment_plan is not None:
-        fields['assignment_plan'] = 'assignment_plan.json'
-        shutil.copyfile(assignment_plan, target / fields['assignment_plan'])
-    if window is not None:
-        write(target / 'workflow.local.json', window)
+    write(target / 'workflow.local.json', window)
     config = target / 'run.local.json'
     write(config, fields)
     RunConfig(config)
@@ -342,25 +303,20 @@ def main():
     setup = actions.add_parser('configure', help='Verify a bundle and generate a machine-local configuration.')
     setup.add_argument('--bundle', required=True, type=Path)
     setup.add_argument('--batch', required=True)
-    setup.add_argument('--mode', choices=('linked', 'comparison', 'factorial', 'heldout', 'repeat'), default='linked')
-    setup.add_argument('--scenario-design', choices=DESIGNS,
-                       help='Defaults to the setting of the frozen cases: outpatient-v2, or emergency-v1 for ED cases. '
-                            'emergency-v2 and emergency-v3 require --medication-names-only.')
-    setup.add_argument('--assignment-plan', type=Path,
-                       help='Repeat the exact case/configuration pairs of a prior audited assignment plan.')
+    setup.add_argument('--mode', choices=('comparison',), default='comparison')
+    setup.add_argument('--scenario-design', choices=DESIGNS, default=DESIGNS[0])
     setup.add_argument('--quick', action='store_true', help='Run three predefined whole-visit configurations.')
-    setup.add_argument('--medication-names-only', action='store_true',
+    setup.add_argument('--medication-names-only', action='store_true', default=True,
                        help='Sign exact catalogue names for the ED medication-list pilot.')
     setup.add_argument('--prescribing-diagnosis', choices=('own_assessment', 'assigned'),
-                       help='emergency-v2 and emergency-v3: prescribe for the physician\'s recorded diagnoses '
+                       help='Prescribe for the physician\'s recorded diagnoses '
                             '(own_assessment, the default) or for the assigned ED diagnosis (assigned).')
     setup.add_argument('--verify-document-facts', action='store_true',
                        help='Verify the intake handoff and the draft and locked SOAP notes against their sources. '
                             'Requires --medication-names-only.')
     setup.add_argument('--provider', type=Path, default=ROOT / 'config/provider.example.json')
     setup.add_argument('--data-policy', type=Path)
-    setup.add_argument('--his-interface', choices=('native', 'fhir-r4', 'wst-846'), default='fhir-r4')
-    setup.add_argument('--development-manifest', type=Path)
+    setup.add_argument('--his-interface', choices=('native', 'fhir-r4'), default='fhir-r4')
     setup.add_argument('--workers', type=int, choices=range(1, 33),
                        help='Use the input bundle’s recorded workers by default for crossed runs.')
     setup.add_argument('--patients-per-disease', type=int, default=2)

@@ -1,4 +1,4 @@
-"""Admission windows for an outpatient batch."""
+"""Admission windows for a frozen ED comparison."""
 from copy import deepcopy
 from datetime import datetime, timezone
 

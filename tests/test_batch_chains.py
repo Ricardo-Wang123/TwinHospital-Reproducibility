@@ -492,7 +492,7 @@ def test_the_recovery_planner_drives_the_dry_run(tmp_path, statuses, observation
     root = tmp_path / 'fict_p1' / 'batches' / 'fict_p1'
     write(root / 'specification.json', {
         'batch': 'fict_p1', 'mode': 'linked-acceptance', 'medication_names_only': True,
-        'scenario_design': 'emergency-v2', 'cases': [{'case_id': 'fict-a', 'group': 'copd'}],
+        'scenario_design': 'emergency-v3', 'cases': [{'case_id': 'fict-a', 'group': 'copd'}],
         'linked_acceptance': {'profiles': profiles, 'planned_unique_encounters': len(statuses)}, 'execution_policy': {}})
     write(root / 'batch_summary.json', {'cases': [{'case_id': 'fict-a', 'attempts': {
         profile['label']: {'status': status, 'config_id': profile['config_id']}
@@ -1067,7 +1067,7 @@ def test_v3_plan_binds_the_runtime_inputs_policy_and_release(cohort, monkeypatch
 def test_freeze_design_accepts_older_passthrough_and_refuses_conflicts():
     assert bc.design_options(None, ['--workers', '15', '--scenario-design=emergency-v3']) == (
         'emergency-v3', ['--workers', '15'])
-    assert bc.design_options(None, ['--scenario-design', 'emergency-v1']) == ('emergency-v1', [])
-    assert bc.design_options(None, []) == ('emergency-v2', [])
+    assert bc.design_options(None, ['--scenario-design', 'emergency-v3']) == ('emergency-v3', [])
+    assert bc.design_options(None, []) == ('emergency-v3', [])
     with pytest.raises(ValueError, match='one ED scenario'):
         bc.design_options('emergency-v3', ['--scenario-design', 'emergency-v2'])

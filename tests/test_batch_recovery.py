@@ -16,7 +16,7 @@ from sandbox.experiments.linked.emergency import WINDOW_CONSTRAINTS, WINDOW_END
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
 from sandbox.experiments.linked.native_his import isolated_port
 from sandbox.experiments.linked.run_batch import close_interrupted_batch
-from sandbox.experiments.linked.scenario_design import EMERGENCY
+from sandbox.experiments.linked.scenario_design import EMERGENCY_V3
 
 MODELS = {'tool_a': 'fixture-tool'}
 CASES = [{'case_id': 'fixture-a', 'group': 'copd'}, {'case_id': 'fixture-b', 'group': 'uti'}]
@@ -31,7 +31,7 @@ def write(path, value):
 
 def specification(name='fixture-batch'):
     return {'batch': name, 'mode': 'linked-acceptance', 'medication_names_only': True,
-            'scenario_design': EMERGENCY, 'cases': CASES, 'code_hashes': {'run_batch.py': 'a' * 64},
+            'scenario_design': EMERGENCY_V3, 'cases': CASES, 'code_hashes': {'run_batch.py': 'a' * 64},
             'linked_acceptance': {'version': REPEAT_VERSION, 'profiles': PROFILES, 'planned_unique_encounters': 4,
                                   'assignment_plan': {'assignments': [
                                       {'case_id': case, 'profile': label} for case, label in PAIRS]}},
@@ -144,7 +144,7 @@ TECHNICAL = {'status': 'failed', 'error_type': 'TechnicalWorkflowFailure', 'atte
 def closed_batch(root, name, records, *, plan=None, profiles=PROFILES, code=None, prior=None):
     """A closed batch, a recovery batch when ``plan`` is given, with one record per planned assignment."""
     spec = {'batch': name, 'mode': 'linked-acceptance', 'medication_names_only': True,
-            'scenario_design': EMERGENCY, 'cases': CASES, 'code_hashes': code or {'run_batch.py': 'a' * 64},
+            'scenario_design': EMERGENCY_V3, 'cases': CASES, 'code_hashes': code or {'run_batch.py': 'a' * 64},
             'execution_policy': {'technical_attempt_recovery': {'maximum_fresh_retries_per_assignment': 1}},
             'linked_acceptance': {'profiles': profiles, 'planned_unique_encounters': len(records),
                                   **({'assignment_plan': plan} if plan else {})}}
@@ -404,7 +404,7 @@ def test_recovery_must_repeat_the_source_setup():
 
 
 def test_assignment_freeze_accepts_a_recovery_plan():
-    profiles, _ = linked_profiles(MODELS, factorial=True, scenario_design=EMERGENCY)
+    profiles, _ = linked_profiles(MODELS, factorial=True, scenario_design=EMERGENCY_V3)
     label = sorted(profiles)[0]
     row = {'case_id': 'fixture-a', 'profile': label, 'group': 'copd',
            'config_id': linked_config_id(profiles[label]), 'recovery_reason': 'interrupted'}
@@ -445,7 +445,7 @@ def test_halt_counts_add_across_batches():
 
 def workflow_window(workers):
     window = json.loads((ROOT / 'config/workflow.template.json').read_text())
-    window.update(scenario_design=EMERGENCY, end_boundary=WINDOW_END, constraints=list(WINDOW_CONSTRAINTS))
+    window.update(scenario_design=EMERGENCY_V3, end_boundary=WINDOW_END, constraints=list(WINDOW_CONSTRAINTS))
     window['resources'].pop('cash_settlement', None)
     window.setdefault('ed_prescribing_task', 'select_and_sign_regimen')
     window['resources']['model_endpoint'] = 'http://127.0.0.1:18000/v1'
@@ -453,7 +453,7 @@ def workflow_window(workers):
     window['frozen_at'] = now.isoformat()
     window['submission_window'].update(opens_at=now.isoformat(), closes_at=(now + timedelta(hours=72)).isoformat())
     window['workers'] = workers
-    validate_window(window, workers=workers, now=now, scenario_design=EMERGENCY)
+    validate_window(window, workers=workers, now=now, scenario_design=EMERGENCY_V3)
     return window
 
 
@@ -462,7 +462,7 @@ def test_recovery_configuration_reuses_inputs_and_starts_a_fresh_window(tmp_path
     exited_batch(source / 'batches')
     close(source / 'batches')
     write(source / 'workflow.local.json', workflow_window(2))
-    fields = {'mode': 'comparison', 'batch': 'fixture-batch', 'scenario_design': EMERGENCY,
+    fields = {'mode': 'comparison', 'batch': 'fixture-batch', 'scenario_design': EMERGENCY_V3,
               'his_interface': 'fhir-r4', 'his_url': f'http://127.0.0.1:{isolated_port()}/api/app',
               'medication_names_only': True, 'manifest': 'manifest.local.json',
               'provider_config': 'provider.local.json', 'key_file': 'api.key', 'batches': 'batches',
@@ -502,24 +502,25 @@ def test_report_merges_a_recovery_batch_into_its_source(tmp_path, monkeypatch):
     from sandbox.experiments.linked import run_batch
     from sandbox.experiments.linked.run_batch import record_batch_event
     from sandbox.experiments.linked.workflow_events import halt_policy
-    from test_medication_names import MODELS as NAME_MODELS, RecordedActors, RecordedHIS, catalogue, name_case
+    from test_medication_names import MODELS as NAME_MODELS, catalogue
+    from test_soap_visit import SoapActors, SoapHIS, soap_case
 
     directory = FormularyDirectory(catalogue())
-    case = name_case(directory)
+    case = soap_case(directory)
     bundle = tmp_path / 'inputs'
     (bundle / 'cases').mkdir(parents=True)
     (bundle / 'formulary_directory.json').write_text(json.dumps(catalogue()))
     case_path = bundle / 'cases' / 'example.json'
     case_path.write_text(json.dumps(case))
     rows = [{**case, 'path': str(case_path)}]
-    profiles, _ = linked_profiles(NAME_MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
+    profiles, _ = linked_profiles(NAME_MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     finished, interrupted = sorted(profiles)[:2]
     profile_rows = [{'label': label, 'config_id': linked_config_id(profiles[label]),
                      'conditions': {task: value.to_dict() for task, value in profiles[label].items()}}
                     for label in (finished, interrupted)]
 
     def run(batch, label):
-        runner = LinkedEncounterRunner(RecordedActors(), RecordedHIS(), medication_directory=directory,
+        runner = LinkedEncounterRunner(SoapActors(), SoapHIS(), medication_directory=directory,
                                        close_prescription_loop=True, medication_names_only=True,
                                        shared_intake_directory=batch / 'intake_reports',
                                        output_dir=batch / 'example' / label / 'runs')
@@ -539,7 +540,7 @@ def test_report_merges_a_recovery_batch_into_its_source(tmp_path, monkeypatch):
 
     code = {'batch_recovery.py': '1' * 64, 'emergency.py': '2' * 64}
     source_spec = {'batch': 'pilot', 'mode': 'linked-acceptance', 'medication_names_only': True,
-                   'scenario_design': EMERGENCY, 'models': NAME_MODELS, 'code_hashes': code,
+                   'scenario_design': EMERGENCY_V3, 'prescribing_diagnosis': 'own_assessment', 'models': NAME_MODELS, 'code_hashes': code,
                    'execution_policy': {'app_iii_halt_logging': 'first_classified_terminal_anomaly_per_session'},
                    'cases': [{'case_id': 'example', 'group': case['group'],
                               'runtime_input_hash': digest(runtime_case(case))}],

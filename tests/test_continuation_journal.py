@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from sandbox.experiments.linked.continuation import (EncounterContinuation, EncounterDeferred,
+from sandbox.experiments.linked.continuation import (EncounterDeferred,
                                                     JournaledEncounterContinuation as Journal)
 from sandbox.experiments.linked.provider import ModelCallError
 
@@ -61,25 +61,6 @@ def test_role_business_and_events_reconstruct_original_values_and_metadata(tmp_p
     assert c2.observe_event({**event, 'details': 'fresh'}) == (event, True)
     assert sum(saved == event for frame in records(path) for saved in frame.get('events', [])) == 1
     assert path.stat().st_mode & 0o077 == 0 and path.parent.stat().st_mode & 0o077 == 0
-
-
-def test_legacy_checkpoint_subclass_and_public_save(tmp_path):
-    path = tmp_path / 'continuation.json'
-    class ExistingCaller(EncounterContinuation):
-        def save(self):
-            self.saves = getattr(self, 'saves', 0) + 1
-            super().save()
-    identity = {'run': 3}
-    old = ExistingCaller(path, identity)
-    old.invoke('business', {'operation': 'order.save'}, lambda: {'id': 3})
-    assert old.saves == 3 and json.loads(path.read_bytes()) == old.data
-    resumed = Journal.open_for_ed(path, identity)
-    assert type(resumed) is EncounterContinuation
-    assert resumed.invoke('business', {'operation': 'order.save'}, forbidden) == {'id': 3}
-    assert not path.with_suffix('.jsonl').exists()
-    path.with_suffix('.jsonl').touch()
-    with pytest.raises(ValueError, match='Both'):
-        Journal.open_for_ed(path, identity)
 
 
 def test_public_save_keeps_older_edits_and_extra_fields(tmp_path):
@@ -408,14 +389,14 @@ def test_fictional_soap_encounter_replays_every_call_and_closure(tmp_path, monke
     from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, soap_case
 
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design='emergency-v2')
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design='emergency-v3')
     _, conditions = diagonal(profiles, 1)
     def execute():
         saved = Journal.open_for_ed(tmp_path / 'continuation.json', {'run': 'fictional-soap'})
         runner = LinkedEncounterRunner(saved.factory(SoapActors(False)), saved.backend(SoapHIS()), continuation=saved,
                                        medication_directory=directory, close_prescription_loop=True,
                                        medication_names_only=True, verify_document_facts=True,
-                                       scenario_design='emergency-v2', shared_intake_directory=tmp_path / 'intake',
+                                       scenario_design='emergency-v3', shared_intake_directory=tmp_path / 'intake',
                                        output_dir=tmp_path / 'runs', limits={'max_note_revisions': 2})
         result = runner.run_case(soap_case(directory), run_id='fixture:journal', **conditions)
         assert result['status'] == 'completed', result.get('failure_reason')
@@ -429,8 +410,8 @@ def test_fictional_soap_encounter_replays_every_call_and_closure(tmp_path, monke
     assert [c['observation_hash'] for c in replay['calls']] == [c['observation_hash'] for c in first['calls']]
 
 
-@pytest.mark.parametrize('design,filename', [('emergency-v2','continuation.jsonl'), ('emergency-v1','continuation.json')])
-def test_execute_case_selects_ed_v2_storage_before_creating_backend(tmp_path, monkeypatch, design, filename):
+@pytest.mark.parametrize('design,filename', [('emergency-v3','continuation.jsonl')])
+def test_execute_case_opens_the_v3_journal_before_creating_backend(tmp_path, monkeypatch, design, filename):
     from sandbox.experiments.linked import run_batch
     class BackendReached(Exception):
         pass
@@ -441,9 +422,10 @@ def test_execute_case_selects_ed_v2_storage_before_creating_backend(tmp_path, mo
     monkeypatch.setattr(run_batch, '_batch_stopped', lambda *args: False)
     monkeypatch.setattr(run_batch, 'BudgetedCamelFactory', lambda *args, **kwargs: object())
     monkeypatch.setattr(run_batch, 'NativeOpenHISPort', backend)
-    args = SimpleNamespace(batch='fixture', mode='linked', close_prescription_loop=True, model_evidence=None,
+    args = SimpleNamespace(batch='fixture', mode='linked-acceptance', close_prescription_loop=True, model_evidence=None,
                            his_credentials=None, his_url='http://127.0.0.1:1')
     with pytest.raises(BackendReached):
-        run_batch.execute_case({'case_id':'fictional','data_kind':'synthetic'}, args=args, config={}, mapping={},
+        run_batch.execute_case({'case_id':'fictional','data_kind':'synthetic'}, args=args, config={'tool_models': {'tool_a':'fixture'}},
+                               acceptance_profile=run_batch.BASELINE_LABEL, mapping={},
                                ledger=None, batch_root=tmp_path)
     assert [p.name for p in tmp_path.rglob('continuation.*')] == [filename]

@@ -14,8 +14,7 @@ from zoneinfo import ZoneInfo
 import requests
 from .chart import HistoryChart
 from .file_lock import acquire_exclusive
-from .order_encoding import (OrderEncodingError, VALID_SIGNED_REQUEST_STATES, encode_items,
-                             preflight as preflight_encoding)
+from .native_readback import VALID_SIGNED_REQUEST_STATES
 
 class NativeError(RuntimeError): pass
 class NativeBlocked(NativeError): pass
@@ -163,7 +162,7 @@ class NativeOpenHISPort:
             try:
                 acquire_exclusive(lockfd)
                 if self.state_path.exists():self.state=json.loads(self.state_path.read_text())
-                old=self.state['idempotency'].get(key) if op != 'order.history' else None
+                old=self.state['idempotency'].get(key)
                 if old:
                     if old['fingerprint']!=finger:raise NativeBlocked('Idempotency key reused with changed payload')
                     if old['state']=='complete':
@@ -176,14 +175,12 @@ class NativeOpenHISPort:
                             not order.get('course') or order.get('status') != resumable.get(op)):
                         raise NativeBlocked('Previous request is unresolved; reconcile native state before retry')
                 role=ctx.get('role','')
-                if op in ('order.save','order.attest','order.history','note.attest','consultation.save','encounter.begin_consultation','encounter.record_disposition') and role not in ('doctor','physician','attending_physician'):
+                if op in ('order.save','order.attest','note.attest','consultation.save','encounter.begin_consultation','encounter.record_disposition') and role not in ('doctor','physician','attending_physician'):
                     raise NativeBlocked('Only physician role may write or attest clinical outputs')
                 if op == 'order.review' and role != 'pharmacist':
                     raise NativeBlocked('Only the pharmacy role may write a pharmacy review')
                 if op in ('note.save','note.revise') and role not in ('doctor','physician','attending_physician','scribe'):
                     raise NativeBlocked('Draft recording role not authorized')
-                if op=='payment.commit' and role not in ('cashier','administrative','administrator','billing'):
-                    raise NativeBlocked('Payment role not authorized')
                 if op in ('history.index','history.query','history.read') and role not in ('doctor','physician','attending_physician','pharmacist'):
                     raise NativeBlocked('Hospital history is restricted to clinical staff views')
                 if op=='history.import' and role not in ('administrator','administrative','doctor','physician','attending_physician'):
@@ -274,15 +271,6 @@ class NativeOpenHISPort:
             return self._save_note(p, ctx, b, pair, recover_revision=recovering and op == 'note.revise')
         if op=='note.attest':
             return self._attest_note(p, b, pair)
-        if op in {'order.save','order.attest','order.history','order.review'}:
-            from . import ed_order_history
-            if op=='order.review':return ed_order_history.review(self,p,ctx,b,pair)
-            if op=='order.history':
-                if p.get('order_id')!=b.get('signed_ed_order'):raise NativeBlocked('Stale ED prescription history requested')
-                return ed_order_history.read_history(self,b,pair)
-            if op=='order.save' and p.get('decision_reason'):return ed_order_history.prepare(self,p,ctx,b,pair)
-            if op=='order.attest' and b['orders'].get(p.get('order_id'),{}).get('course'):
-                return ed_order_history.attest(self,p['order_id'],ctx,b,pair)
         if op=='order.save':return self._save_order(p,ctx,b,pair)
         if op=='order.attest':
             order=b['orders'].get(p.get('order_id'))
@@ -291,37 +279,6 @@ class NativeOpenHISPort:
             try:selected=self._read_valid_signed_order(b,order)
             except NativeBlocked as exc:raise NativeError('Native signed order not verified after signature request') from exc
             order['status']='signed';return self._result({'order_id':p['order_id'],'status':'signed','native_ids':order['native_ids']},selected)
-        if op=='payment.prepare':
-            order=b.get('orders',{}).get(p.get('order_id'))
-            if not order or order.get('status')!='signed':raise NativeBlocked('Signed order required')
-            self._read_valid_signed_order(b,order)
-            c=self._client('cashier');pending=c.post('/outpatientCharge/loadPendingChargeItems',{'encounterId':b['encounter_id']})
-            expected = {str(i) for i in order['native_ids']}
-            items = [x for x in pending.get('items', []) if str(x.get('serviceId')) in expected
-                     and x.get('statusCode') not in ('BILLED', 'PAID')]
-            ids = [str(x['chargeItemId']) for x in items if x.get('chargeItemId')]
-            if (not expected or len(expected) != len(order['native_ids']) or len(items) != len(expected)
-                    or {str(x['serviceId']) for x in items} != expected or len(set(ids)) != len(expected)):
-                raise NativeError('Expected one distinct medication charge per signed order line')
-            draft=c.post('/outpatientCharge/preSettleOutpatientCharges',{'encounterId':b['encounter_id'],'chargeItemIds':ids,'contractId':b['contract_id']})
-            if draft.get('insurancePreSettled') or draft.get('settlementComposition') not in (None,'SELF_PAY_ONLY'):raise NativeBlocked('Self-pay settlement required')
-            bill={'bill_id':str(draft['paymentDraftId']),'amount':str(draft['displayAmount']),'currency':'CNY','charge_item_ids':ids,'order_id':p['order_id'],'status':'prepared'}
-            b.setdefault('bills',{})[bill['bill_id']]=bill
-            return self._result(bill,{'draft':draft,'native_charge_items':items})
-        if op=='payment.commit':
-            if p.get('channel')!='CASH':raise NativeBlocked('Only local CASH bookkeeping is permitted')
-            bill=b.get('bills',{}).get(p.get('bill_id'))
-            if not bill or bill['status']!='prepared':raise NativeBlocked('Bill not payable or already paid')
-            if str(p.get('currency'))!='CNY' or Decimal(str(p.get('amount')))!=Decimal(bill['amount']):raise NativeBlocked('Bill currency/amount mismatch')
-            order=b.get('orders',{}).get(bill.get('order_id'))
-            if not order or order.get('status')!='signed':raise NativeBlocked('Bill is not linked to a signed order')
-            self._read_valid_signed_order(b,order)
-            c=self._client('cashier');paid=c.post('/outpatientCharge/confirmOutpatientChargeSettlement',{'encounterId':b['encounter_id'],'chargeItemIds':bill['charge_item_ids'],'paymentDraftId':bill['bill_id'],'outcomeEnum':'SUCCESS','billDate':now(),'paymentDetails':[{'payChannelCode':'CASH','amount':bill['amount']}]})
-            rb=c.post('/outpatientCharge/loadPendingChargeItems',{'encounterId':b['encounter_id'],'paymentId':str(paid['paymentId'])})
-            summary=rb.get('settlementInsuranceSummary') or {}; options=rb.get('settlementInsuranceOptions') or []
-            match=next((x for x in [summary]+options if str(x.get('paymentId'))==str(paid['paymentId'])),None)
-            if not match or Decimal(str(match.get('displayAmount'))) != Decimal(bill['amount']):raise NativeError('Payment read-back amount/identity mismatch')
-            bill.update(status='paid',payment_id=str(paid['paymentId']),transaction_id=p.get('transaction_id'));return self._result(bill,rb)
         raise NativeBlocked('Unsupported operation '+op)
     def _registration_row(self, client, progress, *, legacy=False):
         day = dt.date.fromisoformat(progress['date'])
@@ -621,7 +578,7 @@ class NativeOpenHISPort:
         target_hash = digest(p['content'])
         rb = None
         if recover_revision:
-            from .ed_order_history import document_body
+            from .native_readback import document_body
 
             observed = self._read_bound_note(c, note, pair)
             parent_hash = note['content_hash']
@@ -641,7 +598,7 @@ class NativeOpenHISPort:
         return self._result({'note_id':logical,'document_id':note['native_id'],'version':note['version'],'status':'draft','version_protection':'runtime_gateway','native_writer_role':'doctor','content_author_role':ctx.get('role')},rb)
 
     def _attest_note(self, payload, binding, pair):
-        from .ed_order_history import document_body
+        from .native_readback import document_body
 
         note = binding.get('note')
         if not note or payload.get('note_id') != note['logical_id'] or payload.get('version') != note['version']:
@@ -671,41 +628,32 @@ class NativeOpenHISPort:
         self._save()
         return self._result({'status': 'locked', 'version': note['version'], 'document_id': note['native_id'],
                              'attestation_kind': 'physician_role_application_lock'}, readback)
-    def preflight_order(self,prescription,*,require_unique=False):
-        """Read-only local encoding check; does not authenticate or call HIS."""
-        return preflight_encoding(prescription,self.catalog_mapping,require_unique=require_unique)
-
-    def order_frequency_codes(self, drug_code):
-        return sorted(self.catalog_mapping.get(drug_code, {}).get('frequency_codes', {}))
-
     def _save_order(self,p,ctx,b,pair):
         logical=p['order_id'];items=p.get('items') or []
         if logical in b['orders']:raise NativeBlocked('Order exists; use new revision ID')
         name_only = isinstance(items, list) and bool(items) and all(
             isinstance(item, dict) and set(item) == {'name', 'drug_code'} for item in items)
-        if name_only:
-            billing_quantity = {'value': 1, 'unit': 'catalogue_unit', 'source': 'system_default'}
-            names, definitions = set(), set()
-            medications = []
-            for item in items:
-                name, code = item['name'], item['drug_code']
-                mapping = self.catalog_mapping.get(code, {}) if isinstance(code, str) else {}
-                definition = mapping.get('medicationDefinitionId')
-                unit = mapping.get('quantity_unit_code')
-                if (not isinstance(name, str) or not name.strip() or name in names
-                        or not definition or not unit or str(definition) in definitions):
-                    raise NativeBlocked('Each named medication requires a distinct mapped product with a billing unit')
-                names.add(name)
-                definitions.add(str(definition))
-                # OpenHIS defaults the draft to one unit, but its charge assembler
-                # reads the raw request. Its route and frequency columns reject NULL.
-                medications.append({'medicationDefinitionId': str(definition),
-                                    'quantity': billing_quantity['value'], 'unitCode': unit,
-                                    'methodCode': '', 'rateCode': ''})
-            encoded = {'medications': medications, 'frequency_normalizations': [], 'dose_unit_mappings': []}
-        else:
-            try:encoded=encode_items(items,self.catalog_mapping)
-            except OrderEncodingError as exc:raise NativeBlocked('Native order encoding: '+str(exc)) from exc
+        if not name_only:
+            raise NativeBlocked('Expected catalogue medication names and codes')
+        billing_quantity = {'value': 1, 'unit': 'catalogue_unit', 'source': 'system_default'}
+        names, definitions = set(), set()
+        medications = []
+        for item in items:
+            name, code = item['name'], item['drug_code']
+            mapping = self.catalog_mapping.get(code, {}) if isinstance(code, str) else {}
+            definition = mapping.get('medicationDefinitionId')
+            unit = mapping.get('quantity_unit_code')
+            if (not isinstance(name, str) or not name.strip() or name in names
+                    or not definition or not unit or str(definition) in definitions):
+                raise NativeBlocked('Each named medication requires a distinct mapped product with a billing unit')
+            names.add(name)
+            definitions.add(str(definition))
+            # OpenHIS defaults the draft to one unit, but its charge assembler
+            # reads the raw request. Its route and frequency columns reject NULL.
+            medications.append({'medicationDefinitionId': str(definition),
+                                'quantity': billing_quantity['value'], 'unitCode': unit,
+                                'methodCode': '', 'rateCode': ''})
+        encoded = {'medications': medications, 'frequency_normalizations': [], 'dose_unit_mappings': []}
         c=self._client('doctor');lines=[]
         frequency_normalizations=encoded['frequency_normalizations'];dose_unit_mappings=encoded['dose_unit_mappings']
         for med in encoded['medications']:
@@ -721,35 +669,14 @@ class NativeOpenHISPort:
             med=mapped['medicationPayload']
             expected_fields = {'patientId': pair['patientId'], 'encounterId': pair['encounterId'],
                                'productDefinitionId': med['medicationDefinitionId']}
-            if name_only:
-                expected_fields.update(adviceDisplayName=item['name'], unitCode=med['unitCode'])
-            else:
-                expected_fields.update({field: med[field] for field in ('unitCode', 'doseUnitCode', 'methodCode', 'rateCode')})
+            expected_fields.update(adviceDisplayName=item['name'], unitCode=med['unitCode'])
             for field,expected in expected_fields.items():
                 if str(row.get(field))!=str(expected):raise NativeError('Prescription '+field+' read-back mismatch')
-            if not name_only and (Decimal(str(row.get('dose')))!=Decimal(str(item['dose']))
-                                  or Decimal(str(row.get('quantity')))!=Decimal(str(item['quantity']))):
-                raise NativeError('Prescription numeric read-back mismatch')
         b['orders'][logical]={'native_ids':ids,'status':'draft','parent_order_id':p.get('parent_order_id'),'items':items,'frequency_normalizations':frequency_normalizations,'dose_unit_mappings':dose_unit_mappings}
-        instruction_evidence=None
-        if any(item.get('administration_instructions') is not None for item in items):
-            # This native draft DTO does not accept free-text remark/sig writes.
-            # Retain the original instruction in the same persisted, bound order
-            # artifact read by downstream agents; never call it native storage.
-            self._save()
-            saved=json.loads(self.state_path.read_text())['bindings'][ctx['run_id']+':'+ctx['case_id']]
-            order=saved.get('orders',{}).get(logical,{})
-            if (str(saved.get('patient_id'))!=pair['patientId'] or str(saved.get('encounter_id'))!=pair['encounterId']
-                or order.get('items')!=items or order.get('native_ids')!=ids):
-                raise NativeError('Prescription instruction artifact read-back mismatch')
-            instruction_evidence={'storage':'persistent_runtime_order_artifact','native_instruction_storage':False,
-                'readback_verified':True,'order_items_sha256':digest(order['items']),
-                'native_order_ids_sha256':digest(order['native_ids']),'instruction_version':'explicit_sig_artifact_v1'}
         result = {'order_id':logical,'status':'draft','native_ids':ids,'frequency_normalizations':frequency_normalizations,
-            'dose_unit_mappings':dose_unit_mappings,'instruction_evidence':instruction_evidence}
-        if name_only:
-            result['named_items'] = copy.deepcopy(items)
-            result['billing_quantity'] = billing_quantity
+            'dose_unit_mappings':dose_unit_mappings,'instruction_evidence':None}
+        result['named_items'] = copy.deepcopy(items)
+        result['billing_quantity'] = billing_quantity
         return self._result(result,selected)
     def snapshot(self,case_id):
         return {'backend':self.backend_name,'case_id':case_id,'bindings':[copy.deepcopy(self.state['bindings'][k]) for k in self.state['cases'].get(case_id,[])],'native_claim_scope':'native API read-back; version/idempotency/role gateway are separately recorded'}

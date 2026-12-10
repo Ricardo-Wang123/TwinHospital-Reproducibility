@@ -11,14 +11,14 @@ from agents.base_agent import MEMORY_POLICY
 from .provider import BudgetedTransport, ModelCallError, check_data_policy
 from .actors import role_type, validate_role_route
 from . import provider_profile
+from .emergency import DESIGN_V3
 
 
 class BudgetedCamelFactory:
     def __init__(self, config, ledger, evidence_dir, *, case_id, data_kind,
                  run_id, config_id=None, transport=None, scenario_design=None):
         self.config, self.ledger = deepcopy(config), ledger
-        # The design selects the system prompt; None gives the prompts of the earlier designs.
-        self.scenario_design = scenario_design
+        self.scenario_design = scenario_design or DESIGN_V3
         self.transport = transport or BudgetedTransport(config, ledger, evidence_dir)
         self.case_id, self.data_kind = case_id, data_kind
         self.run_id, self.config_id = run_id, config_id
@@ -96,9 +96,6 @@ class BudgetedCamelFactory:
                           timeout=self.config.get('timeout_seconds', 120))
         agent_class = role_type(role)
         prompt = agent_class.system_prompt(self.scenario_design)
-        if self.config.get('prescribing_study') and role in {'doctor', 'rx_ai'}:
-            from .prescribing_trial import role_prompt
-            prompt = role_prompt(role)
         agent = ChatAgent(system_message=BaseMessage.make_assistant_message(
             role_name=role, content=prompt), model=backend,
             retry_attempts=1, max_iteration=1, summarize_threshold=None,

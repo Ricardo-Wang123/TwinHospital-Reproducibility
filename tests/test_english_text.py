@@ -1,14 +1,10 @@
 """Fixed dialogue, report and fictional case text is English."""
 
 import importlib.util
-import json
 from pathlib import Path
 import re
 
-from handoff.prepare_synthetic import EXAMPLE_PRIOR_PLANS
 from sandbox.experiments.linked import ed_allergy_review as allergies
-from sandbox.experiments.linked.case_preparation.synthetic_execution_v2 import build_execution_case
-from sandbox.experiments.linked.cases import FORMULARY, GROUPS
 from sandbox.experiments.linked.intake import UNKNOWN_REPLY, intake_summary, patient_answer
 from sandbox.experiments.linked.patient_medications import MEDRECON, with_medication_memory
 
@@ -73,10 +69,3 @@ def test_medication_recall_facts_are_english():
     memory = with_medication_memory('fictional', {'patient_facts': []}, chart)
     assert [fact['value'] for fact in memory['patient_facts']] == [
         'My medication list from before this ED visit includes Fictional inhaler.']
-
-
-def test_fictional_example_patients_speak_english():
-    for group in GROUPS:
-        case = build_execution_case(group, 100101, FORMULARY, prior_plans=EXAMPLE_PRIOR_PLANS)
-        assert not CJK.search(json.dumps(case['patient_initial'], ensure_ascii=False)), group
-        assert not CJK.search(json.dumps(case['his_initial']['historical_encounters'], ensure_ascii=False)), group

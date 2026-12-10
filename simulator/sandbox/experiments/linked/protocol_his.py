@@ -26,8 +26,6 @@ class PaperProtocolPort:
     def __getattr__(self,key):return getattr(self.native,key)
     def _load(self):
         return json.loads(self.state_path.read_text()) if self.state_path.exists() else {'protocol_version':PROTOCOL_VERSION,'queues':{},'attestations':{},'queue_idempotency':{},'staff_registry':{}}
-    def preflight_order(self,prescription,*,require_unique=False):
-        return self.native.preflight_order(prescription,require_unique=require_unique)
     def _save(self):write_private(self.state_path,self.state,indent=None)
     def _event(self,row):
         fd=os.open(self.journal,os.O_CREAT|os.O_APPEND|os.O_WRONLY,0o600)
@@ -134,7 +132,7 @@ class PaperProtocolPort:
             result=self.native.execute(op,p,ctx)
             self.state['queues'][key]['status']='in_consultation';self._save()
             return result
-        if op in ('consultation.save','order.save','order.attest','order.history','order.review','note.save','note.revise','note.attest','payment.prepare','payment.commit'):
+        if op in ('consultation.save','order.save','order.attest','order.review','note.save','note.revise','note.attest'):
             self._queue(ctx)
             if not b.get('consultation_started'):raise NativeBlocked('Doctor reception has not begun')
         if op=='encounter.record_disposition':
@@ -150,9 +148,7 @@ class PaperProtocolPort:
             payload={k:v for k,v in p.items() if k!='signatory_id'}
             result=self.native.execute(op,payload,ctx)
             rows=result['readback'];order=b['orders'][p['order_id']]
-            signed_empty = result['data'].get('decision_document') and (
-                order.get('parent_order_id') or order.get('course', {}).get('order_actions') == [])
-            if (not rows and not signed_empty) or any(r.get('statusEnum') not in VALID_SIGNED_REQUEST_STATES or not r.get('reqAuthoredTime') or not r.get('prescriptionNo') or str(r.get('authoredById'))!=signer['native_practitioner_id'] or (r.get('signedById') and str(r['signedById'])!=signer['native_practitioner_id']) for r in rows):
+            if not rows or any(r.get('statusEnum') not in VALID_SIGNED_REQUEST_STATES or not r.get('reqAuthoredTime') or not r.get('prescriptionNo') or str(r.get('authoredById'))!=signer['native_practitioner_id'] or (r.get('signedById') and str(r['signedById'])!=signer['native_practitioner_id']) for r in rows):
                 raise NativeError('Native order authorship not bound to authenticated signatory')
             proof={'signatory_id':signer['native_practitioner_id'],'native_user_id':signer['native_user_id'],
                 'native_ids':order['native_ids'],'role_session':'doctor','actor_id':ctx['actor_id'],
@@ -161,16 +157,6 @@ class PaperProtocolPort:
                 'authorization_scope':'runtime signatory registry, not native-only identity enforcement'}
             self.state['attestations'][key+':'+p['order_id']]=proof;self._save()
             result['data']['signatory_verification']=proof;result['protection_source']='native_signed_state_plus_authenticated_signatory_runtime_gateway'
-            return result
-        if op in ('payment.prepare','payment.commit'):
-            self._executor(ctx,'cashier')
-            order_id=p.get('order_id') if op=='payment.prepare' else b.get('bills',{}).get(p.get('bill_id'),{}).get('order_id')
-            if not order_id:raise NativeBlocked('Bill is not linked to this patient and signed order')
-            verification=self._signature_readback(ctx,order_id)
-            result=self.native.execute(op,p,ctx);result['data']['prepayment_signatory_verification']=verification
-            result['protection_source']='native_cash_state_plus_signed_order_runtime_gateway'
-            if op=='payment.commit' and result['data'].get('status')=='paid':
-                self.state['queues'][key]['status']='settled';self._save()
             return result
         return self.native.execute(op,p,ctx)
     def snapshot(self,case_id):

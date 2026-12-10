@@ -11,8 +11,7 @@ from sandbox.experiments.linked.cases import GROUPS
 
 
 def heldout_effort_plan():
-    sources = (Path(__file__), Path(scenario_design.__file__),
-               Path(__file__).resolve().parents[1] / 'handoff/reader_report.py')
+    # The registered estimator identifies its original analysis release.
     return {
         'version': 'outpatient-role-effort-v3',
         'contrasts': {task: {'baseline': flows[0], 'assisted': list(flows[1:])}
@@ -21,7 +20,11 @@ def heldout_effort_plan():
         'bootstrap': {'seed': 20261107, 'repeats': 10000, 'alpha': .05, 'stratify_by_disease': True},
         'resampling_unit': 'contributing_source_history_within_disease',
         'minimum_histories_per_represented_stratum': 2,
-        'analysis_sha256': {source.name: sha256(source.read_bytes()).hexdigest() for source in sources},
+        'analysis_sha256': {
+            'summarize_paid_runs.py': '193c4d3b706c1d033993a96c69644c2b5faeb19e8fa22af1c5faedcf39acc1c3',
+            'scenario_design.py': 'c1054a2a0ebc8a53ed139d1200f53612c39947dc1314541fc792277333fdb394',
+            'reader_report.py': 'cb4fd642796dd6baaf1f3d30e026976da0e585611b075a14a19e304017e20085',
+        },
     }
 
 

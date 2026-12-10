@@ -11,7 +11,7 @@ import shutil
 from freeze_ed_protocol import digest, file_sha256, read, runtime_case, save
 from handoff.mimic_ed_note import attach_index_note
 from sandbox.experiments.linked.chart import reported_before
-from sandbox.experiments.linked.ed_treatment_review import SINGLE_PRESCRIPTION
+from sandbox.experiments.linked.ed_protocol import SINGLE_PRESCRIPTION
 
 
 def prepare_single_prescription(source, output, *, align_source_notes=False):

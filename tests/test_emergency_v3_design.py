@@ -23,11 +23,14 @@ def test_v3_crosses_each_consultation_prescription_and_documentation_condition_o
     levels = {tuple(conditions[task].workflow for task in tasks) for conditions in profiles.values()}
     assert len(profiles) == len(levels) == 27
     assert levels == set(product(*(design.WORKFLOWS[task] for task in tasks)))
-    assert emergency.SOAP_DESIGNS == (design.EMERGENCY_V2, design.EMERGENCY_V3)
     ed = {'encounter_setting': 'emergency'}
-    assert design.design_for(ed) == design.EMERGENCY
-    assert design.design_for(ed, design.EMERGENCY_V3) == design.EMERGENCY_V3
-    assert design.design_for({'encounter_setting': 'outpatient'}, design.EMERGENCY_V3) == design.VERSION
+    assert design.DESIGNS == (design.EMERGENCY_V3,)
+    assert design.design_for(ed) == design.EMERGENCY_V3
+    for retired in ('emergency-v1', 'emergency-v2', 'outpatient-v2'):
+        with pytest.raises(ValueError):
+            design.design_for(ed, retired)
+    with pytest.raises(ValueError):
+        design.design_for({'encounter_setting': 'outpatient'})
 
 
 def run_profile(tmp_path, label, conditions, actors=None):
@@ -155,19 +158,3 @@ def test_v3_pack_configure_and_runner_preflight(tmp_path, monkeypatch):
     assert follow['scenario_design'] == design.EMERGENCY_V3
     assert follow['linked_acceptance']['planned_unique_encounters'] == 1
     assert follow['linked_acceptance']['assignment_plan']['kept_final_statuses'] == {'completed': 26}
-
-
-def test_v2_keeps_its_legacy_observations_and_check_set(tmp_path):
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=design.EMERGENCY_V2)
-    label, conditions = next(iter(profiles.items()))
-    directory = FormularyDirectory(catalogue())
-    run = soap_runner(tmp_path, directory=directory).run_case(soap_case(directory), run_id='fixture-v2', **conditions)
-    assert run['status'] == 'completed'
-    checks = design.execution_checks(run, profile_for(label, conditions, run), MODELS)
-    assert all(checks.values()) and set(design.V3_EXECUTION_CHECKS).isdisjoint(checks)
-    for call in run['calls']:
-        obs = call['observation']
-        assert 'output_limits' not in obs and 'primary_binding_confirmation' not in obs
-        assert 'catalogue_page_feedback' not in obs and obs.get('scenario_design') != design.EMERGENCY_V3
-    assert not any(e['event'] in {'medication_primary_binding_requested', 'medication_primary_binding_confirmed',
-                                  'medication_name_search_reused'} for e in run['events'])

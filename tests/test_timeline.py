@@ -7,7 +7,7 @@ import pytest
 from handoff import timeline
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V2
+from sandbox.experiments.linked.scenario_design import EMERGENCY_V3
 
 from test_medication_names import MODELS, catalogue
 from test_soap_visit import soap_case, soap_runner
@@ -29,7 +29,7 @@ def utterance(sequence, role, text, phase='consultation'):
 def run(calls, transcript=(), activities=(), workflow=('direct_consultation', 'physician_prescribing',
                                                        'manual_documentation'), case_id='c', group='copd'):
     return {'run_id': f'{case_id}:{"-".join(workflow)}', 'case_id': case_id, 'group': group,
-            'status': 'completed', 'scenario_design': EMERGENCY_V2,
+            'status': 'completed', 'scenario_design': EMERGENCY_V3,
             'prescribing_diagnosis': 'own_assessment', 'calls': list(calls), 'activities': list(activities),
             'artifacts': {'transcript': list(transcript)},
             'conditions': {task: {'workflow': level} for task, level in zip(timeline.WORKFLOWS, workflow)}}
@@ -413,7 +413,7 @@ def test_the_command_writes_a_fitted_parameter_file(tmp_path):
 
 @pytest.fixture(scope='module')
 def fixture_runs(tmp_path_factory):
-    """Five emergency-v2 workflows of the fictional case: the baseline and one step away on each factor."""
+    """Five emergency-v3 workflows of the fictional case: the baseline and one step away on each factor."""
     wanted = {('direct_consultation', 'physician_prescribing', 'manual_documentation'),
               ('direct_consultation', 'physician_prescribing', 'postvisit'),
               ('direct_consultation', 'ai_first_prescribing', 'manual_documentation'),
@@ -421,7 +421,7 @@ def fixture_runs(tmp_path_factory):
               ('report_before_consultation', 'physician_prescribing', 'manual_documentation')}
     directory = FormularyDirectory(catalogue())
     case = soap_case(directory)
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     runs = {}
     for label, conditions in profiles.items():
         workflow = tuple(conditions[task].workflow for task in timeline.WORKFLOWS)
@@ -515,7 +515,7 @@ def final_lineage(tmp_path):
         profiles.append({'config_id': level, 'label': level, 'conditions': value['conditions']})
         runs[level] = {**value, 'config_id': level, 'input_hash': 'fictional'}
     spec = {'batch': first.name, 'mode': 'linked-acceptance', 'medication_names_only': True,
-            'scenario_design': EMERGENCY_V2, 'prescribing_diagnosis': 'own_assessment',
+            'scenario_design': EMERGENCY_V3, 'prescribing_diagnosis': 'own_assessment',
             'cases': [{'case_id': cid, 'runtime_input_hash': 'fictional', 'group': 'copd'}],
             'linked_acceptance': {'profiles': profiles, 'planned_unique_encounters': len(profiles)}}
     write(first / 'specification.json', spec)

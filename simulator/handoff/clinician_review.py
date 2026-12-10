@@ -11,7 +11,7 @@ from sandbox.experiments.linked.cases import load_case
 from sandbox.experiments.linked.chart import HistoryChart
 from sandbox.experiments.linked.contracts import digest, runtime_case
 from sandbox.experiments.linked.emergency import PRIOR_REVIEW_SECTIONS, is_triage_reason, triage_reasons
-from sandbox.experiments.linked.ed_treatment_review import SINGLE_PRESCRIPTION
+from sandbox.experiments.linked.ed_protocol import SINGLE_PRESCRIPTION
 from sandbox.experiments.linked.formulary_search import FILENAME, FormularyDirectory
 from sandbox.experiments.visibility import assert_visible
 

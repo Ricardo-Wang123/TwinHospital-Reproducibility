@@ -50,10 +50,10 @@ ROLE_ACTIONS['rx_ai'] += ('propose_medication_names',)
 ROLE_ACTIONS['pharmacist'] += ('review_medication_names',)
 # emergency-v2 splits the ED consultation into the interview and the diagnosis (soap_visit.py). Only the
 # SOAP-ordered ED role sessions list these actions.
-DESIGN_ROLE_ACTIONS = {design: {'doctor': ('interview', 'record_diagnosis')} for design in ('emergency-v2', EMERGENCY_V3)}
+DESIGN_ROLE_ACTIONS = {EMERGENCY_V3: {'doctor': ('interview', 'record_diagnosis')}}
 
 
-def role_actions(role, design=None):
+def role_actions(role, design=EMERGENCY_V3):
     return ROLE_ACTIONS[role] + DESIGN_ROLE_ACTIONS.get(design, {}).get(role, ())
 
 

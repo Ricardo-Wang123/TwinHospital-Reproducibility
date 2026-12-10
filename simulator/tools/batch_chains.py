@@ -176,8 +176,8 @@ def design_options(design, options):
         else:
             other.append(option)
     if not choices:
-        return 'emergency-v2', other
-    if len(choices) != 1 or not re.fullmatch(r'emergency-v[1-9][0-9]*', next(iter(choices))):
+        return 'emergency-v3', other
+    if choices != {'emergency-v3'}:
         raise ValueError('Give one ED scenario design for all parts.')
     return choices.pop(), other
 
@@ -403,7 +403,7 @@ class Chains:
                     or any(k in local and local[k] != env.get(k) for k in (*REQUIRED_ENV, *OPTIONAL_ENV))):
                 raise ValueError('openhis.env differs from the planned instance or its recorded settings.')
             env.update(local)
-        env['TH_SCENARIO_DESIGN'] = plan.get('scenario_design', 'emergency-v2')
+        env['TH_SCENARIO_DESIGN'] = plan.get('scenario_design', 'emergency-v3')
         # A recovery wrapper is a new process. Recreate the binding from its own plan and part.
         env.pop('TH_COMPARISON_PLAN', None)
         env.pop('TH_COMPARISON_PART', None)
@@ -1195,7 +1195,7 @@ def build_parser():
     prepare.add_argument('--parts', type=int, required=True)
     prepare.add_argument('--first-port', type=int, required=True)
     prepare.add_argument('--release-root', type=Path, help='Repository path from which these parts will run.')
-    prepare.add_argument('--scenario-design', help='Freeze the ED design for every partition (default emergency-v2).')
+    prepare.add_argument('--scenario-design', help='Freeze the ED design for every partition (default emergency-v3).')
     prepare.add_argument('--part-route', action='append', nargs=3, default=[], metavar=('PART', 'PROVIDER', 'POLICY'),
                          help='Existing provider and data-policy files for this part. Repeat for all parts.')
     prepare.add_argument('--inherit-native', type=Path, help='Packed bundle whose native catalogues the parts inherit.')

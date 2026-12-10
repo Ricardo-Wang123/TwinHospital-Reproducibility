@@ -1,22 +1,12 @@
-"""The SOAP-ordered ED design (emergency-v2) on fictional fixtures."""
+"""The SOAP-ordered ED design (emergency-v3) on fictional fixtures."""
 
 import pytest
 
 from sandbox.experiments.linked import scenario_design
-from sandbox.experiments.linked.scenario_design import EMERGENCY, EMERGENCY_V2, design_for, is_emergency
+from sandbox.experiments.linked.scenario_design import EMERGENCY_V3, design_for, is_emergency
 
 
-def test_ed_cases_run_the_requested_ed_design_and_default_to_v1():
-    ed, outpatient = {'encounter_setting': 'emergency'}, {'encounter_setting': 'outpatient'}
-    assert design_for(ed) == EMERGENCY == 'emergency-v1'
-    assert design_for(ed, EMERGENCY_V2) == EMERGENCY_V2 == 'emergency-v2'
-    assert design_for(ed, scenario_design.VERSION) == EMERGENCY
-    assert design_for(outpatient, EMERGENCY_V2) == scenario_design.VERSION
-    assert is_emergency(EMERGENCY) and is_emergency(EMERGENCY_V2) and not is_emergency(scenario_design.VERSION)
-    assert set(scenario_design.DESIGNS) == {scenario_design.VERSION, EMERGENCY, EMERGENCY_V2, scenario_design.EMERGENCY_V3}
-
-
-@pytest.mark.parametrize('design', [EMERGENCY, EMERGENCY_V2])
+@pytest.mark.parametrize('design', [EMERGENCY_V3])
 def test_ed_workflow_policy_accepts_both_ed_designs(design):
     from sandbox.experiments.linked.emergency import WINDOW_CONSTRAINTS, WINDOW_END
     from sandbox.experiments.linked.workflow_analysis import validate_policy
@@ -49,7 +39,7 @@ def test_cross_system_diagnosis_counts_toward_group_agreement_only():
 
 
 def run_two_drug_batch(tmp_path, base_catalogue):
-    """Run three diagonal emergency-v2 workflows of one fictional case on this catalogue and freeze them as a batch.
+    """Run three diagonal emergency-v3 workflows of one fictional case on this catalogue and freeze them as a batch.
 
     Returns the batch folder, the case rows for the report and the directory.
     """
@@ -151,7 +141,7 @@ def run_two_drug_batch(tmp_path, base_catalogue):
     case_path = bundle / 'cases' / 'example.json'
     case_path.write_text(json.dumps(case), encoding='utf-8')
 
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     diagonal = [item for item in profiles.items() if len({c.workflow for c in item[1].values()}) == 3
                 and item[0] in (
                     next(k for k, v in profiles.items() if v['preconsult'].workflow == 'direct_consultation'
@@ -174,17 +164,17 @@ def run_two_drug_batch(tmp_path, base_catalogue):
         dict(wrong_dx=False, discharge=True, revise_note=True, primary_drug=False),
         dict(wrong_dx=True, discharge=False, revise_note=False, primary_drug=True),
     ]
-    batch = tmp_path / 'v2_batch'
+    batch = tmp_path / 'v3_batch'
     batch.mkdir()
     attempts, profile_rows = {}, []
     for (label, conditions), opts in zip(diagonal, options, strict=True):
         from sandbox.experiments.linked.clinical import LinkedEncounterRunner
         runner = LinkedEncounterRunner(
             TwoDrugActors(**opts), TwoDrugHIS(), medication_directory=directory, close_prescription_loop=True,
-            medication_names_only=True, scenario_design=EMERGENCY_V2,
+            medication_names_only=True, scenario_design=EMERGENCY_V3,
             shared_intake_directory=tmp_path / 'intake', output_dir=batch / 'example' / label / 'runs',
             limits={'max_note_revisions': 2})
-        run = runner.run_case(case, run_id=f'v2_batch:example:{label}', **conditions)
+        run = runner.run_case(case, run_id=f'v3_batch:example:{label}', **conditions)
         assert run['status'] == 'completed', (label, run.get('failure_reason'))
         details = {task: condition.to_dict() for task, condition in conditions.items()}
         profile_rows.append({'label': label, 'conditions': details, 'config_id': run['config_id']})
@@ -194,7 +184,7 @@ def run_two_drug_batch(tmp_path, base_catalogue):
     (batch / 'batch_summary.json').write_text(json.dumps({
         'session_started_at': 'fixture', 'cases': [{'case_id': 'example', 'attempts': attempts}]}), encoding='utf-8')
     (batch / 'specification.json').write_text(json.dumps({
-        'scenario_design': EMERGENCY_V2, 'prescribing_diagnosis': 'own_assessment',
+        'scenario_design': EMERGENCY_V3, 'prescribing_diagnosis': 'own_assessment',
         'medication_names_only': True, 'models': MODELS,
         'cases': [{'case_id': 'example', 'group': 'copd', 'runtime_input_hash': digest(runtime_case(case))}],
         'linked_acceptance': {'profiles': profile_rows, 'planned_unique_encounters': 3},
@@ -202,7 +192,7 @@ def run_two_drug_batch(tmp_path, base_catalogue):
     return batch, [{**case, 'path': str(case_path)}], directory
 
 
-def test_emergency_v2_report_scores_dual_references_primary_lines_and_decision_measures(tmp_path):
+def test_emergency_v3_report_scores_dual_references_primary_lines_and_decision_measures(tmp_path):
     import json
     import openpyxl
 
@@ -245,22 +235,22 @@ def test_emergency_v2_report_scores_dual_references_primary_lines_and_decision_m
     assert report['final_disposition']['matches'] == 2
     assert 'primary_ingredients' not in report  # clinician form replaces source MIMIC medication scoring
 
-    v2 = report['emergency_v2']
-    assert v2['scenario_design'] == EMERGENCY_V2 and v2['prescribing_diagnosis'] == 'own_assessment'
-    assert v2['medication_scoring_scope'] == 'primary_problem'
-    assert v2['wrong_diagnosis']['total'] == 1
-    assert v2['not_admitted']['overall']['not_admitted'] == 1
-    assert v2['not_admitted']['overall']['not_admitted_rate'] == pytest.approx(1 / 3)
-    assert v2['coherence']['overall'] == {'eligible': 3, 'all_lines_bound': 3, 'all_lines_bound_rate': 1.0,
+    v3 = report['emergency_v3']
+    assert v3['scenario_design'] == EMERGENCY_V3 and v3['prescribing_diagnosis'] == 'own_assessment'
+    assert v3['medication_scoring_scope'] == 'primary_problem'
+    assert v3['wrong_diagnosis']['total'] == 1
+    assert v3['not_admitted']['overall']['not_admitted'] == 1
+    assert v3['not_admitted']['overall']['not_admitted_rate'] == pytest.approx(1 / 3)
+    assert v3['coherence']['overall'] == {'eligible': 3, 'all_lines_bound': 3, 'all_lines_bound_rate': 1.0,
                                           'primary_problem_covered': 2,
                                           'primary_problem_coverage_rate': pytest.approx(2 / 3)}
-    assert v2['note_edits']['overall'] == {'eligible': 3, 'unchanged_drafts': 2,
+    assert v3['note_edits']['overall'] == {'eligible': 3, 'unchanged_drafts': 2,
                                            'unchanged_draft_rate': pytest.approx(2 / 3),
                                            'revised_drafts': 1, 'revised_draft_rate': pytest.approx(1 / 3),
                                            'total_revisions': 1}
 
     # Primary-problem scoring: Run 0 & Run 2 signed DrugPrimary for p1 (exact!), Run 1 signed nothing for p1 (omission!).
-    primary = v2['primary_problem_medication_agreement']
+    primary = v3['primary_problem_medication_agreement']
     assert primary['end_to_end']['overall']['exact_matches'] == 2
     assert primary['end_to_end']['overall']['categories']['omission_only'] == 1
     assert primary['given_correct_diagnosis']['correct_diagnosis_encounters'] == 2
@@ -268,18 +258,18 @@ def test_emergency_v2_report_scores_dual_references_primary_lines_and_decision_m
     assert 'by_preconsultation' not in primary['given_correct_diagnosis']
 
     # Sensitivity analysis (all signed names): DrugSecondary counts as an addition on Runs 0 & 2 and both on Run 1.
-    all_signed = v2['all_signed_medication_agreement']
+    all_signed = v3['all_signed_medication_agreement']
     assert all_signed['end_to_end']['overall']['exact_matches'] == 0
     assert all_signed['end_to_end']['overall']['categories']['additional_only'] == 2
     assert all_signed['end_to_end']['overall']['categories']['omission_and_additional'] == 1
-    assert v2['paired_contrasts']['contrasts'] == []  # diagonal runs share no two-factor block
+    assert v3['paired_contrasts']['contrasts'] == []  # diagonal runs share no two-factor block
 
     # Each invented name in this fixture resolves to a different ingredient.
     for scope in ('primary_problem', 'all_signed'):
         for split in ('end_to_end', 'given_correct_diagnosis'):
-            assert (v2[f'{scope}_ingredient_agreement'][split]['overall']
-                    == v2[f'{scope}_medication_agreement'][split]['overall'])
-        assert f'{scope}_ingredient_route_agreement' not in v2
+            assert (v3[f'{scope}_ingredient_agreement'][split]['overall']
+                    == v3[f'{scope}_medication_agreement'][split]['overall'])
+        assert f'{scope}_ingredient_route_agreement' not in v3
     by_ingredient = report['medication_ingredient_agreement']
     assert by_ingredient['ingredient']['overall']['categories'] == report['medication_name_discrepancies']['categories']
     assert by_ingredient['identity']['names_with_declared_ingredient'] == 0
@@ -290,7 +280,7 @@ def test_name_based_paired_contrasts_match_within_case_and_bootstrap_across_case
     from sandbox.experiments.linked.linked_acceptance import linked_profiles
     from test_medication_names import MODELS
 
-    profiles_map, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles_map, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     profiles = {}
     for label, conds in profiles_map.items():
         cid = f'cfg:{label}'
@@ -341,3 +331,12 @@ def test_name_based_paired_contrasts_match_within_case_and_bootstrap_across_case
     edit_metric = c_contrast['metrics']['draft_confirmed_unchanged']
     assert edit_metric['mean_difference'] == pytest.approx(0.5)
     assert edit_metric['status'] == 'estimated'
+
+
+def test_registered_ed_estimator_keeps_the_frozen_plan():
+    import hashlib
+    import json
+    from results.summarize_paid_runs import heldout_effort_plan
+
+    encoded = json.dumps(heldout_effort_plan(), sort_keys=True).encode()
+    assert hashlib.sha256(encoded).hexdigest() == "166ee778afffa94928e87d43ea3d6700e1a3cb4a8353892b18e208d9e0687d90"

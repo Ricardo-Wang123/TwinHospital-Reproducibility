@@ -2,12 +2,8 @@
 import json
 import re
 
-DESIGN = 'emergency-v1'
-# SOAP-ordered ED visit: diagnosis and S/O/A note before the order (study/SOAP_WORKFLOW.md).
-DESIGN_V2 = 'emergency-v2'
 DESIGN_V3 = 'emergency-v3'
-SOAP_DESIGNS = (DESIGN_V2, DESIGN_V3)
-DESIGNS = (DESIGN, *SOAP_DESIGNS)
+DESIGNS = SOAP_DESIGNS = (DESIGN_V3,)
 DISPOSITIONS = ('admit', 'discharge', 'transfer', 'observation', 'other')
 ENDPOINT = 'signed_ed_note_signed_medication_orders_and_documented_disposition'
 WINDOW_END = 'signed_ed_note_readback'
@@ -729,177 +725,6 @@ def registered_encounter(run):
     return patient, encounter
 
 
-def signed_medications(run, patient, encounter):
-    from .ed_order_actions import (INDICATION_POLICY, confirmed_checkpoint_transactions, indication_scope, read_actions,
-                                   validate_withheld_treatments)
-    from .ed_treatment_review import SINGLE_PRESCRIPTION, order_commitment_errors
-    from .native_his import VALID_SIGNED_REQUEST_STATES
-
-    artifacts = run['artifacts']
-    order = artifacts['prescription_business_state']
-    items = artifacts['final_prescription']['items']
-    logical = order['logical_order_id']
-    draft = receipt(run, 'order.save', 'order_id', logical)
-    signed = receipt(run, 'order.attest', 'order_id', logical)
-    rows = signed['readback']
-    ids = [str(item) for item in signed['data']['native_ids']]
-    saved_products = {str(row['requestId']): str(row['productDefinitionId']) for row in draft['readback']}
-    signed_products = {str(row['requestId']): str(row['productDefinitionId']) for row in rows}
-    signer = str(signed['data'].get('signatory_verification', {}).get('signatory_id') or '')
-    history = artifacts.get('ed_signed_order_history')
-    states = []
-    single = run.get('ed_prescribing_schedule') == SINGLE_PRESCRIPTION
-    policy = run.get('ed_order_indication_policy')
-    require(policy in (None, INDICATION_POLICY), 'unknown signed medication indication policy')
-    if policy:
-        require(bool(history), 'missing signed medication indication history')
-    if run.get('ed_initial_signature_requires_medication'):
-        require(bool(history and history[0]['active']), 'required first medication has no signed order line')
-    if history is not None:
-        reread = receipt(run, 'order.history')
-        pharmacy = artifacts.get('ed_pharmacy_readback')
-        if pharmacy is not None:
-            require(reread['data'].get('pharmacy_reviews') == pharmacy and set(pharmacy) == {v['order_id'] for v in history},
-                    'signed pharmacy review history missing')
-        require(bool(history) and reread['data']['versions'] == history and
-                reread['readback']['documents'] == [v['document_id'] for v in history] and
-                (bool(history[0]['active']) or history[0].get('order_actions') == []),
-                'initial order or signed ED decision history missing')
-        if single:
-            native = reread['readback']
-            active_ids = {line['request_id'] for line in history[-1]['active']}
-            require(native['current_order_id'] == logical and native['version_states'] == {
-                        v['order_id']: ('current' if v['order_id'] == logical else 'superseded') for v in history}
-                    and active_ids == {rid for rid, status in native['line_states'].items()
-                                       if status in VALID_SIGNED_REQUEST_STATES},
-                    'the current prescription differs from the native versions or active line states')
-        previous = None
-        versions = []
-        for current in history:
-            confirmation = receipt(run, 'order.attest', 'order_id', current['order_id'])['data']
-            require(current['parent_order_id'] == (previous['order_id'] if previous else None)
-                    and current['previous_document'] == (previous['document_id'] if previous else None)
-                    and current['document_id'] == confirmation['decision_document']
-                    and [x['request_id'] for x in current['active']] == confirmation['native_ids']
-                    and current['author'] == signer and bool(current['reason']),
-                    'ED decision differs from its registered signature or predecessor')
-            if single:
-                require(bool(current['active']) and current['prescribing_schedule'] == SINGLE_PRESCRIPTION,
-                        'a formal single prescription is empty or uses a different workflow')
-                if previous:
-                    transition = confirmation.get('replacement_readback', {})
-                    require(transition.get('current_order_id') == current['order_id']
-                            and transition.get('current_document_id') == current['document_id']
-                            and transition.get('superseded_order_id') == previous['order_id']
-                            and transition.get('superseded_document_id') == previous['document_id']
-                            and set(transition['active_line_states']) == {line['request_id'] for line in current['active']}
-                            and all(status in VALID_SIGNED_REQUEST_STATES for status in transition['active_line_states'].values())
-                            and set(transition['withdrawn_line_states']) == {line['request_id'] for line in current['withdrawn']}
-                            and all(status not in VALID_SIGNED_REQUEST_STATES for status in transition['withdrawn_line_states'].values()),
-                            'the predecessor and withdrawn medication lines did not read back as superseded')
-            if previous and current.get('decision_offset_seconds') is not None:
-                same_node = current['decision_offset_seconds'] == previous['decision_offset_seconds']
-                returned = pharmacy and pharmacy[previous['order_id']]['decision'] in {'reject', 'defer'}
-                require((same_node and returned) or (not returned and
-                        current['decision_offset_seconds'] > previous['decision_offset_seconds']),
-                        'ED decision times are out of order')
-            state = {'offset_seconds': current.get('decision_offset_seconds'),
-                     'drug_codes': sorted({x['item']['drug_code'] for x in current['active']})}
-            if run.get('ed_signed_treatment_reasons'):
-                require('withheld_treatments' in current, 'missing signed treatment reasons')
-            if run.get('ed_treatment_review_protocol'):
-                require('treatment_review' in current, 'missing signed treatment review')
-            reason_field = 'treatment_review' if 'treatment_review' in current else 'withheld_treatments'
-            if reason_field in current or 'physician_call' in current:
-                if reason_field == 'withheld_treatments':
-                    validate_withheld_treatments(current.get(reason_field))
-                seq = current.get('physician_call')
-                calls = run['calls']
-                require(type(seq) is int and 0 < seq <= len(calls), 'missing ED prescribing call')
-                call = calls[seq - 1]
-                require(call['sequence'] == seq and call['role'] == 'doctor' and call['status'] == 'completed'
-                        and call['response'].get(reason_field) == current[reason_field]
-                        and call['response'].get('reason') == current['reason']
-                        and (call['response'].get('prescription') or {}).get('items')
-                            == [line['item'] for line in current['active']],
-                        'signed ED reasons differ from the verifying physician response')
-                if single:
-                    issues = pharmacy[previous['order_id']]['required_followup'] if previous else {}
-                    require(current['pharmacy_followup'] == {key: {'issue': issue,
-                                'finding': call['response']['check_results'][key]} for key, issue in issues.items()},
-                            'the signed revision does not record all pharmacy concerns and their physician findings')
-                if reason_field == 'treatment_review':
-                    require(not order_commitment_errors(call['observation'], call['response']),
-                            'signed ED orders differ from the physician\'s treatment commitments')
-                state.update(physician_call=seq)
-                state[reason_field] = current[reason_field]
-                if 'considered_not_ordered' in current or 'considered_not_ordered' in call['response']:
-                    require(current.get('considered_not_ordered') == call['response'].get('considered_not_ordered'),
-                            'signed omitted-product decisions differ from the verifying physician response')
-                    state['considered_not_ordered'] = current['considered_not_ordered']
-            if policy:
-                require('order_actions' in current, 'missing signed ED transactions')
-                codes = {'primary': set(), 'other': set()}
-                for line in current['active']:
-                    item = line['item']
-                    codes[indication_scope(item)].add(item['drug_code'])
-                state['primary_drug_codes'] = sorted(codes['primary'])
-                state['other_drug_codes'] = sorted(codes['other'])
-            if 'order_actions' in current:
-                state['transactions'] = read_actions(previous, current, by_indication=bool(policy))
-            if pharmacy is None:
-                states.append(state)
-            else:
-                outcome = pharmacy[current['order_id']]
-                disposition = outcome['decision']
-                if disposition == 'not_applicable':
-                    require(not current['active'] and not current['order_actions'], 'A signed medication decision lacks pharmacy review')
-                else:
-                    response = receipt(run, 'order.review', 'order_id', current['order_id'])
-                    require(response['data'] == outcome and outcome['signed_decision_document'] == current['document_id'],
-                            'The pharmacy review did not read back against this signature')
-                versions.append(state)
-                if disposition in {'approve', 'not_applicable'}:
-                    state = {**state, 'signed_version_transactions': state['transactions'],
-                             'transactions': confirmed_checkpoint_transactions(versions)}
-                    states.append(state)
-                    versions.clear()
-            previous = current
-        require(not versions, 'A reviewed prescribing checkpoint lacks a resolved decision')
-        require(history[-1]['order_id'] == logical and
-                [r['item'] for r in history[-1]['active']] == items, 'final ED prescription history differs')
-    if run.get('ed_final_signature_requires_active_medication'):
-        require(bool(states and states[-1].get('primary_drug_codes')),
-                'the final native regimen has no active primary medication')
-    if run.get('ed_prescribing_schedule'):
-        require(single and len(states) == 1 and pharmacy[logical]['decision'] == 'approve',
-                'a single-prescription run must have one resolved prescribing decision')
-    require(bool(signer) and order.get('signatory_verified_from_registry') is True and
-            order['status'] == signed['data']['status'] == 'signed', 'physician signature missing')
-    require((bool(items) or bool(history)) and order['items'] == items and len(items) == len(rows) == len(set(ids))
-            and set(ids) == set(signed_products) and saved_products == signed_products
-            and all(str(r['patientId']) == patient and str(r['encounterId']) == encounter
-                    and str(r.get('authoredById')) == signer for r in rows), 'signed order lines differ')
-    reviews = artifacts['prescription_versions']
-    empty_confirmation = bool(history) and not items and history[-1].get('order_actions') == []
-    review = reviews[-1]['review']['decision']
-    require(reviews[-1]['order_id'] == logical and reviews[-1]['prescription'] == artifacts['final_prescription']
-            and (review == 'approve' or (empty_confirmation and review == 'not_applicable')), 'final pharmacist approval missing')
-    if run.get('clinical_disposition_policy', {}).get('prescribing_checks') == PRESCRIBING_CHECK_POLICY:
-        from .contracts import digest
-        checks = artifacts.get('ed_prescribing_checks', [])
-        require(bool(checks) and not checks[-1]['pending']
-                and checks[-1]['order_hash'] == digest(artifacts['final_prescription'])
-                and set(checks[-1]['questions']) <= set(checks[-1]['findings']),
-                'final prescription differs from the order checked by the treating physician')
-
-    return {'order_id': logical, 'native_request_ids': ids,
-            'drug_codes': sorted({item['drug_code'] for item in items}),
-            **({'ed_order_indication_policy': policy, 'primary_drug_codes': states[-1]['primary_drug_codes'],
-                'other_drug_codes': states[-1]['other_drug_codes']} if policy else {}),
-            **({'signed_order_states': states} if history else {})}
-
-
 def stored_note_body(doc):
     """Parse the single JSON text node of a locked OpenHIS note readback."""
     editor = json.loads(doc['content']) if isinstance(doc['content'], str) else doc['content']
@@ -953,19 +778,8 @@ def signed_note(run, patient, encounter, *, approved_order=None):
 
 
 def verified_closure(run):
-    if run.get('scenario_design') in SOAP_DESIGNS:
-        from .soap_visit import verified_closure as soap_closure
-
-        return soap_closure(run)
-    patient, encounter = registered_encounter(run)
-    if run.get('medication_names_only'):
-        from .medication_names import ENDPOINT as NAMES_ENDPOINT, verified_medication_names
-
-        order = verified_medication_names(run, patient, encounter)
-        return {'endpoint': NAMES_ENDPOINT, 'patient_id': patient, 'encounter_id': encounter,
-                **order, **signed_note(run, patient, encounter, approved_order=order)}
-    return {'endpoint': ENDPOINT, 'patient_id': patient, 'encounter_id': encounter,
-            **signed_medications(run, patient, encounter), **signed_note(run, patient, encounter)}
+    from .soap_visit import verified_closure as soap_closure
+    return soap_closure(run)
 
 
 def observed_clinical_stages(run):
@@ -977,12 +791,8 @@ def observed_clinical_stages(run):
     except missing:
         return {'reviewed_signed_prescription': False, 'locked_ed_note_with_disposition': False}
     result = {}
-    medication_evidence = signed_medications
-    if run.get('medication_names_only'):
-        from .medication_names import verified_medication_names
-
-        medication_evidence = verified_medication_names
-    for name, evidence in [('reviewed_signed_prescription', medication_evidence),
+    from .medication_names import verified_medication_names
+    for name, evidence in [('reviewed_signed_prescription', verified_medication_names),
                            ('locked_ed_note_with_disposition', signed_note)]:
         try:
             evidence(run, patient, encounter)

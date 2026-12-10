@@ -34,7 +34,7 @@ class EncounterDeferred(RuntimeError):
         self.issue = deepcopy(issue)
 
 
-class EncounterContinuation:
+class _EncounterReplay:
     def __init__(self, path, identity, *, retry_output_limit=False):
         self.path = Path(path)
         self.resuming = self.path.exists()
@@ -62,24 +62,6 @@ class EncounterContinuation:
         self.last_entry = None
         self.data['segments'] += 1
         self._save_step()
-
-    def _load(self):
-        return json.loads(self.path.read_text())
-
-    def _save_step(self):
-        self.save()
-
-    def save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        temporary = self.path.with_suffix('.tmp')
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, 'w') as stream:
-            # The whole state is rewritten after every event and request. json.dumps writes the same text as
-            # json.dump through the C encoder; json.dump always uses the pure-Python one.
-            stream.write(json.dumps(self.data, ensure_ascii=False, allow_nan=False))
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, self.path)
 
     def invoke(self, kind, request, function, metadata=None):
         self.last_entry = None
@@ -280,7 +262,7 @@ def _journal_flock(file, *, dispatch=False):
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
-class JournaledEncounterContinuation(EncounterContinuation):
+class JournaledEncounterContinuation(_EncounterReplay):
     """ED JSONL. Each complete line is a v1 record or an independent zlib-base64-v1 envelope.
 
     The compressed bytes contain the same UTF-8 record, including its sequence. A missing newline denotes
@@ -326,9 +308,7 @@ class JournaledEncounterContinuation(EncounterContinuation):
         snapshot = Path(snapshot)
         journal = snapshot.with_suffix('.jsonl')
         if snapshot.exists():
-            if journal.exists():
-                raise ValueError('Both continuation formats exist; resolve the encounter history before replay')
-            return EncounterContinuation(snapshot, identity, retry_output_limit=retry_output_limit)
+            raise ValueError('Recover a snapshot encounter with the release that created it')
         return cls(journal, identity, retry_output_limit=retry_output_limit)
 
     def __init__(self, path, identity, *, retry_output_limit=False):

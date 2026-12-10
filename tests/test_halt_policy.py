@@ -227,7 +227,7 @@ def test_a_run_records_the_reason_code_of_the_model_call_that_ended_it(tmp_path)
     from sandbox.experiments.linked.formulary_search import FormularyDirectory
     from sandbox.experiments.linked.linked_acceptance import linked_profiles
     from sandbox.experiments.linked.provider import ModelCallError
-    from sandbox.experiments.linked.scenario_design import EMERGENCY
+    from sandbox.experiments.linked.scenario_design import EMERGENCY_V3
     from test_medication_names import MODELS, RecordedActors, RecordedHIS, RecordedRole, catalogue, name_case
 
     class Truncated(RecordedRole):
@@ -235,16 +235,18 @@ def test_a_run_records_the_reason_code_of_the_model_call_that_ended_it(tmp_path)
             raise ModelCallError('model call failed; request_id=fixture', request_id='fixture',
                                  reason_code='completion_length_limit')
 
-    class Actors(RecordedActors):
+    from test_soap_visit import SoapActors, SoapHIS, soap_case
+
+    class Actors(SoapActors):
         def session(self, scope, role, family):
             return Truncated(role, family)
 
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
-    runner = LinkedEncounterRunner(Actors(), RecordedHIS(), medication_directory=directory,
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
+    runner = LinkedEncounterRunner(Actors(), SoapHIS(), medication_directory=directory,
                                    close_prescription_loop=True, medication_names_only=True,
                                    shared_intake_directory=tmp_path / 'intake_reports', output_dir=tmp_path / 'runs')
-    result = runner.run_case(name_case(directory), run_id='fixture:model-call', **profiles[sorted(profiles)[0]])
+    result = runner.run_case(soap_case(directory), run_id='fixture:model-call', **profiles[sorted(profiles)[0]])
     assert (result['status'], result['error_type'], result['model_call_failure_code']) == (
         'failed', 'ModelCallError', 'completion_length_limit')
     assert terminal_anomaly(result, HaltPolicy(halt_policy()).model_call_failures)['reason_code'] == (

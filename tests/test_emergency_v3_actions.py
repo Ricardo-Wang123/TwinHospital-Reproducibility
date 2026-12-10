@@ -7,8 +7,8 @@ import pytest
 import requests
 from jsonschema import ValidationError, validate
 
-from sandbox.experiments.linked import clinical, medication_names, ollama, response_contracts, soap_visit
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V2, EMERGENCY_V3
+from sandbox.experiments.linked import clinical, medication_names, vllm, response_contracts, soap_visit
+from sandbox.experiments.linked.scenario_design import EMERGENCY_V3
 from sandbox.experiments.linked.technical_attempts import TechnicalWorkflowFailure
 
 
@@ -28,42 +28,32 @@ def messages(obs):
 
 
 @pytest.mark.parametrize('action', ['document', 'finalize_note', 'review_medication_names'])
-@pytest.mark.parametrize('transport', ['vllm', 'ollama'])
-def test_wire_schemas_bound_only_v3_actions_without_changing_token_budget(monkeypatch, action, transport):
+def test_wire_schemas_bound_only_v3_actions_without_changing_token_budget(monkeypatch, action):
     captured = []
     def capture(self, url, *, json, **kwargs):
         captured.append(json)
         return SimpleNamespace(status_code=503)
     monkeypatch.setattr(requests.Session, 'post', capture)
-    endpoint = 'http://127.0.0.1:8123' + ('/v1' if transport == 'vllm' else '')
-    models = {'fake': {'context_window_tokens': 65536}}
-    client = (ollama.VLLMChat if transport == 'vllm' else ollama.OllamaChat)(endpoint, models)
-    schemas = []
-    for version in (EMERGENCY_V2, EMERGENCY_V3):
-        body = {'model':'fake', 'stream':False, 'max_tokens':16384, 'temperature':0,
-                'messages':messages(observation(action, version))}
-        client.post(endpoint + '/chat/completions', json=body)
-        sent = captured[-1]
-        if transport == 'vllm':
-            assert sent['max_tokens'] == 16384
-            schemas.append(sent['response_format']['json_schema']['schema'])
-        else:
-            assert sent['options']['num_predict'] == 16384
-            schemas.append(sent['format'])
+    endpoint = 'http://127.0.0.1:8123/v1'
+    client = vllm.VLLMChat(endpoint, {'fake': {'context_window_tokens': 65536}})
+    body = {'model':'fake', 'stream':False, 'max_tokens':16384, 'temperature':0,
+            'messages':messages(observation(action, EMERGENCY_V3))}
+    client.post(endpoint + '/chat/completions', json=body)
+    assert captured[-1]['max_tokens'] == 16384
+    schema = captured[-1]['response_format']['json_schema']['schema']
     if action == 'document':
         good = {'action':'draft_note','content':note()}
-        good['action'] = schemas[1]['properties']['action']['enum'][0]
+        good['action'] = schema['properties']['action']['enum'][0]
         bad = deepcopy(good)
         bad['content']['sections']['Objective']['Results'] *= 13
     elif action == 'finalize_note':
         good = {'decision':'accept','reason':'checked'}; bad = {**good, 'reason':'a'*601}
     else:
         good = {'action':action,'decision':'return','reason':'review concern'}; bad = {**good,'reason':'a'*601}
-    validate(good, schemas[1]); validate(bad, schemas[0])
+    validate(good, schema)
     with pytest.raises(ValidationError):
-        validate(bad, schemas[1])
+        validate(bad, schema)
     assert response_contracts.v3_output_errors(observation(action, EMERGENCY_V3), bad)
-    assert not response_contracts.v3_output_errors(observation(action, EMERGENCY_V2), bad)
 
 
 def test_total_and_references_are_bounded_without_truncating_the_response():
@@ -131,7 +121,7 @@ def test_cached_page_enables_explicit_choices_without_another_identical_lookup(r
     assert selected in ex.calls[-1]['observation']['available_medication_names']
 
 
-@pytest.mark.parametrize('design,reads,reuse', [(EMERGENCY_V2,3,0), (EMERGENCY_V3,1,2)])
+@pytest.mark.parametrize('design,reads,reuse', [(EMERGENCY_V3,1,2)])
 def test_stubborn_query_fails_without_fabricating_a_decision(design, reads, reuse):
     ex = SearchExecution([query('absent')]*3, design)
     with pytest.raises(TechnicalWorkflowFailure) as error:
@@ -157,13 +147,11 @@ def test_binding_repair_requires_an_explicit_original_row_and_preserves_other_me
     original = {'action':obs['action'],'medications':rows,'reason':'fixture',
                 'disposition':{'code':'admit','reason':'fixture'}}
     assert medication_names.response_errors(obs, original) == []  # proposal pending independent confirmation
-    assert medication_names.response_errors({**obs, 'scenario_design':EMERGENCY_V2},original) == [medication_names.DUPLICATE_NAME_ERROR]
-    assert medication_names.v3_binding_correction({**obs,'scenario_design':EMERGENCY_V2},original) is None
     patch = medication_names.v3_binding_correction(obs, original)
     assert patch['candidate_problem_ids'] == {'Alpha':['p1','p2']}
     assert patch['preserve_problem_ids'] == {'Beta':'p3'}
     prompted = {**obs,'primary_binding_confirmation':patch}
-    schema = ollama.response_format(messages(prompted))
+    schema = vllm.response_format(messages(prompted))
     for chosen in rows[:2]:
         explicit = {**original,'medications':[chosen,rows[2]]}
         validate(explicit,schema)

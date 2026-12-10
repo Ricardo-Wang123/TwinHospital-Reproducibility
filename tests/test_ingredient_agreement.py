@@ -14,9 +14,9 @@ from handoff.medication_name_results import (INGREDIENT_RULE, IngredientIndex, c
 from handoff.prescription_reference import closest_union
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V2
+from sandbox.experiments.linked.scenario_design import EMERGENCY_V3
 
-from test_emergency_v2 import run_two_drug_batch
+from test_ed_soap_report import run_two_drug_batch
 from test_medication_names import MODELS
 
 
@@ -164,7 +164,7 @@ def test_name_only_ingredient_rules(name, expected):
 
 
 def test_declared_ingredients_take_precedence_and_product_code_scoring_keeps_its_rule():
-    from handoff.emergency_results import product_ingredients
+    from handoff.medication_reference import product_ingredients
 
     product = {'name': 'Fictionalol [Brand] 10 mg + Testazine 2 mg'}
     assert catalogue_ingredients(product) == {'fictionalol', 'testazine'}
@@ -204,7 +204,7 @@ def test_closest_union_equals_the_exhaustive_search():
 
 
 def test_ingredient_levels_join_the_paired_contrasts():
-    profiles_map, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V2)
+    profiles_map, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     profiles = {f'cfg:{label}': {'label': label, 'config_id': f'cfg:{label}',
                                  'conditions': {task: c.to_dict() for task, c in conditions.items()}}
                 for label, conditions in profiles_map.items()
@@ -239,7 +239,7 @@ def test_ingredient_levels_join_the_paired_contrasts():
     assert 'primary_ingredient_exact_match_given_correct_diagnosis' not in consultation
 
 
-def test_the_report_adds_ingredient_levels_overall_by_prescribing_and_in_the_v2_blocks(tmp_path):
+def test_the_report_adds_ingredient_levels_overall_by_prescribing_and_in_the_v3_blocks(tmp_path):
     products = (('DrugPrimary', 'primarium', 'PO'), ('DrugSecondary', 'secundarium', 'PO'),
                 ('DrugAlt', 'primarium', 'IV'))
     catalogue = {'version': 'fixture', 'native_mapping_sha256': 'fixture',
@@ -259,15 +259,15 @@ def test_the_report_adds_ingredient_levels_overall_by_prescribing_and_in_the_v2_
     report = write_medication_name_report(batch, case_rows, source_reference, tmp_path / 'results',
                                           medication_reference_path=clinician)
 
-    v2 = report['emergency_v2']
-    by_name = v2['primary_problem_medication_agreement']['end_to_end']['overall']
+    v3 = report['emergency_v3']
+    by_name = v3['primary_problem_medication_agreement']['end_to_end']['overall']
     assert by_name['exact_matches'] == 0 and by_name['categories']['omission_and_additional'] == 2
-    primary = v2['primary_problem_ingredient_agreement']
+    primary = v3['primary_problem_ingredient_agreement']
     assert primary['end_to_end']['overall']['exact_matches'] == 2
     assert primary['end_to_end']['overall']['categories']['omission_only'] == 1
     assert primary['given_correct_diagnosis']['correct_diagnosis_encounters'] == 2
     assert primary['given_correct_diagnosis']['overall']['exact_matches'] == 1
-    all_signed = v2['all_signed_ingredient_agreement']['end_to_end']['overall']
+    all_signed = v3['all_signed_ingredient_agreement']['end_to_end']['overall']
     assert all_signed['categories'] == {'exact': 0, 'omission_only': 0, 'additional_only': 2,
                                         'omission_and_additional': 1}
     assert all_signed['mean_recall'] == pytest.approx(2 / 3)
@@ -292,7 +292,7 @@ def test_the_report_adds_ingredient_levels_overall_by_prescribing_and_in_the_v2_
         assert {'ingredient_comparison', 'primary_problem_ingredient_comparison'} <= row.keys()
         assert not any('ingredient_route' in key for key in row)
 
-    # A v1 report in the same destination retains its original files when a caller requests v2.
+    # A v1 report in the same destination retains its original files when a caller requests the current ingredient rule.
     summary_path = next((tmp_path / 'results').glob('*/summary.json'))
     saved = json.loads(summary_path.read_bytes())
     saved['medication_ingredient_agreement']['identity']['rule'] = 'catalogue-ingredients-and-route-classes-v1'

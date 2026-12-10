@@ -5,7 +5,7 @@ import json
 import pytest
 
 from handoff.ed_metrics import compare_initial_ed_diagnosis
-from handoff.emergency_results import PRIMARY_SCOPE, product_ingredients
+from handoff.medication_reference import PRIMARY_SCOPE, product_ingredients
 from handoff.medication_name_results import (compare_names, compare_primary_ingredients,
                                              name_discrepancy_summary, write_medication_name_report)
 from sandbox.experiments.linked.chart import HistoryChart
@@ -19,7 +19,7 @@ from sandbox.experiments.linked.linked_acceptance import linked_profiles
 from sandbox.experiments.linked.medication_names import response_errors
 from sandbox.experiments.linked.medication_rationale import PLAN_START, carry_into_note, note_rationales_match
 from sandbox.experiments.linked.native_his import ROLE_SETTINGS, NativeOpenHISPort
-from sandbox.experiments.linked.scenario_design import EMERGENCY, execution_checks
+from sandbox.experiments.linked.scenario_design import EMERGENCY_V3, execution_checks
 
 
 DIAGNOSIS = {'code': 'R69', 'system': 'http://hl7.org/fhir/sid/icd-10-cm', 'display': 'Fixture condition'}
@@ -158,12 +158,6 @@ def test_name_note_checks_explicit_plan_against_exact_names(plan, expected):
             f'Assessment: Fixture assessment\nPlan:\n{plan}\nED disposition: admit')
     assert note_order_disposition_check(text, ['**OtherMed**', 'EXAMPLEMED'], 'admit',
                                         exact_medication_names=True) == {'medication': expected, 'disposition': 'match'}
-
-
-def test_legacy_note_checks_product_codes():
-    text = ('Subjective: Fixture complaint\nObjective: Fixture findings\n'
-            'Assessment: Fixture assessment\nPlan:\nFinal ED orders: mim-2\nED disposition: admit')
-    assert note_order_disposition_check(text, ['MIM-2'], 'admit') == {'medication': 'match', 'disposition': 'match'}
 
 
 def test_source_preparation_labels_do_not_prevent_ingredient_comparison():
@@ -389,132 +383,6 @@ def test_diagnostic_value_can_be_dictated_without_its_timestamp():
         assert score['supported'] == expected
 
 
-@pytest.mark.parametrize('workflow', ['manual_documentation', 'brief_to_note', 'postvisit'])
-def test_document_fact_verification_keeps_author_scope_through_native_lock(tmp_path, workflow):
-    class DocumentingRole(RecordedRole):
-        def respond(self, observation):
-            action = observation['action']
-            response = super().respond(observation)
-            if action not in {'write_brief', 'dictate_addendum', 'document'}:
-                return response
-            facts = observation['documentation_facts']
-            if action != 'document':
-                # Pass only the assessment. The other information must obey the writing condition.
-                response['content']['text'] = '\n'.join(f"{row['id']} | {row['text']}" for row in facts
-                                                        if row['section'] == 'Assessment')
-                return response
-            text = []
-            for section in ('Subjective', 'Objective', 'Assessment'):
-                text.append(section + ':')
-                lines = [f"{row['id']} | {row['text']}" for row in facts if row['section'] == section]
-                text.extend(lines or ['Undocumented.'])
-            authored_name = 'DifferentMed' if workflow == 'brief_to_note' else 'EXAMPLEMED'
-            text.extend(['Plan:', f'Final ED orders: {authored_name}', 'ED disposition: admit'])
-            response['content']['text'] = '\n'.join(text)
-            return response
-
-    class DocumentingActors:
-        def session(self, scope, role, family):
-            return DocumentingRole(role, family)
-
-    directory = FormularyDirectory(catalogue())
-    case = name_case(directory)
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
-    conditions = next(p for p in profiles.values() if p['preconsult'].workflow == 'report_before_consultation'
-                      and p['prescription'].workflow == 'ai_first_prescribing'
-                      and p['documentation'].workflow == workflow)
-    runner = LinkedEncounterRunner(DocumentingActors(), RecordedHIS(), medication_directory=directory,
-                                   close_prescription_loop=True, medication_names_only=True, output_dir=tmp_path,
-                                   verify_document_facts=True, shared_intake_directory=tmp_path / 'reports')
-    run = runner.run_case(case, run_id='document-facts', **conditions)
-    assert run['status'] == 'completed', run.get('failure_reason')
-    assert verified_closure(run)['document_id'] == 'fixture-note'
-    artifacts = run['artifacts']
-    intake = artifacts['intake_fact_verification']
-    assert intake['report_hash'] == digest(artifacts['physician_read_handoff'])
-    assert intake['fact_accuracy'] == 1
-    soap = artifacts['soap_fact_verification']
-    assert soap['signed_matches'] and soap['signed']['plan'] == {'medication': 'match', 'disposition': 'match'}
-    authored_medication = 'conflict' if workflow == 'brief_to_note' else 'match'
-    for version in ('draft', 'signed'):
-        assert soap[version]['authored_plan'] == {'medication': authored_medication, 'disposition': 'match'}
-    assert soap['signed']['fact_accuracy'] == 1
-    assert soap['signed']['sections']['Assessment']['covered'] == 1
-    assert soap['draft']['sections']['Subjective']['expected'] == (0 if workflow == 'brief_to_note' else 1)
-    assert verified_audits(run, policy=DOCUMENT_POLICY, assisted=True)['soap_fact_verification'] == soap
-    soap['signed']['content_hash'] = 'stale'
-    with pytest.raises(ValueError, match='locked note'):
-        verified_audits(run, policy=DOCUMENT_POLICY, assisted=True)
-
-
-
-@pytest.mark.parametrize('request_order', [('ask', 'read_history'), ('read_history', 'ask')])
-def test_doctor_receives_prescribing_clarifications_before_signature(tmp_path, request_order):
-    question = 'What additional detail can you confirm?'
-    patient_detail = 'Fictional patient clarification.'
-    chart_detail = 'Fictional chart medicine'
-    requests = {
-        'ask': {'action': 'ask', 'question': question},
-        'read_history': {'action': 'read_history', 'section': 'historical_orders',
-                         'term': chart_detail, 'offset': 0, 'limit': 5},
-    }
-
-    class ClarificationActors:
-        def session(self, scope, role, family):
-            return ClarificationRole(role, family, scope.endswith(':prescribing_names_signature_0'))
-
-    class ClarificationRole(RecordedRole):
-        def __init__(self, role, family, first_signature):
-            super().__init__(role, family)
-            self.requests = iter(request_order if first_signature else ())
-
-        def respond(self, observation):
-            if observation['action'] == 'sign_medication_names':
-                action = next(self.requests, None)
-                if action:
-                    return requests[action]
-            if observation['action'] == 'answer' and observation['question'] == question:
-                return {'action': 'answer', 'expressed_fact_ids': ['clarification'], 'unanswered': False}
-            return super().respond(observation)
-
-    directory = FormularyDirectory(catalogue())
-    case = name_case(directory)
-    case['patient_initial']['patient_facts'].append({
-        'fact_id': 'clarification', 'topic': 'reported_symptom', 'value': patient_detail, 'status': 'reported',
-    })
-    case['his_initial']['historical_orders'] = [{'drug_name': chart_detail}]
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
-    runner = LinkedEncounterRunner(ClarificationActors(), RecordedHIS(), medication_directory=directory,
-                                   close_prescription_loop=True, medication_names_only=True, output_dir=tmp_path)
-    run = runner.run_case(case, run_id='prescribing-clarifications', **next(iter(profiles.values())))
-    assert run['status'] == 'completed', run.get('failure_reason')
-    assert verified_closure(run)['medication_names'] == ['EXAMPLEMED']
-    first_signature = next(call for call in run['calls']
-                           if call['response'].get('action') == 'sign_medication_names')
-    context = first_signature['observation']['clinical_context']
-    assert any(turn['speaker_role'] == 'patient' and turn['text'] == patient_detail
-               for turn in context['conversation'])
-    assert chart_detail in json.dumps(context['hospital_history']['queried_pages'])
-    assert [row['request']['action'] for row in context['prescribing_clarifications']] == list(request_order)
-    versions = run['artifacts']['medication_name_versions']
-    assert [v['review']['decision'] for v in versions] == ['return', 'approve']
-    calls = {c['sequence']: c for c in run['calls']}
-    for version in versions:
-        review = calls[version['pharmacist_call']]['observation']
-        assert review['signed_physician_reason'] == calls[version['physician_call']]['response']['reason']
-        assert review['prescribing_clarifications'] == context['prescribing_clarifications']
-        assert review['signed_medication_rationales'] == version['medication_rationales']
-    signed_note = run['artifacts']['attested_note']['content']
-    approved = versions[-1]['medication_rationales']
-    assert approved == signed_note['approved_medication_rationales']
-    assert approved[0]['evidence']['excerpt'] in signed_note['text']
-    assert approved[0]['name'] in signed_note['text'] and PLAN_START in signed_note['text']
-    last = calls[versions[-1]['pharmacist_call']]['observation']
-    last['signed_physician_reason'] = 'Another prescription'
-    with pytest.raises(WorkflowFailure, match='signed rationale'):
-        verified_closure(run)
-
-
 def test_returned_chart_page_and_unanswered_question_do_not_repeat():
     chart = {'action': 'read_history', 'section': 'historical_orders', 'term': 'Example', 'offset': 0, 'limit': 5}
     ask = {'action': 'ask', 'question': 'Any other detail?'}
@@ -525,51 +393,14 @@ def test_returned_chart_page_and_unanswered_question_do_not_repeat():
     assert not response_errors(observation, {**ask, 'question': 'When did it start?'})
 
 
-def test_repeated_patient_question_receives_actionable_correction(tmp_path):
-    question = 'When did the symptom start?'
-
-    class RepeatingRole(RecordedRole):
-        def __init__(self, role, family, first_signature):
-            super().__init__(role, family)
-            self.first_signature = first_signature
-            self.questions = 0
-
-        def respond(self, observation):
-            if observation['action'] == 'sign_medication_names' and self.first_signature:
-                if self.questions < 3:
-                    if self.questions == 2:
-                        instruction = observation['schema_correction']['instruction']
-                        assert 'clinical_context.prescribing_clarifications' in instruction
-                        assert 'sign your own' in instruction
-                    self.questions += 1
-                    return {'action': 'ask', 'question': question}
-                assert observation.get('require_medication_name_decision')
-                assert 'ask' not in observation['allowed_response_actions']
-            if observation['action'] == 'answer' and observation['question'] == question:
-                return {'action': 'answer', 'expressed_fact_ids': [], 'unanswered': True}
-            return super().respond(observation)
-
-    class Roles:
-        def session(self, scope, role, family):
-            return RepeatingRole(role, family, scope.endswith(':prescribing_names_signature_0'))
-
-    directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
-    runner = LinkedEncounterRunner(Roles(), RecordedHIS(), medication_directory=directory,
-                                   close_prescription_loop=True, medication_names_only=True, output_dir=tmp_path)
-    run = runner.run_case(name_case(directory), run_id='repeated-question', **next(iter(profiles.values())))
-    assert run['status'] == 'completed', run.get('failure_reason')
-    assert verified_closure(run)['medication_names'] == ['EXAMPLEMED']
-    assert sum(c.get('status') == 'invalid_schema' for c in run['calls']) == 2
-    assert sum(c['role'] == 'patient' and c['observation'].get('question') == question for c in run['calls']) == 1
-
-
 def test_patient_rephrasing_without_new_facts_ends_intake_inquiry(tmp_path):
-    class RephrasingRole(RecordedRole):
+    from test_soap_visit import SoapHIS, SoapRole, soap_case
+
+    class RephrasingRole(SoapRole):
         question_number = 0
 
         def respond(self, observation):
-            if observation['action'] == 'assess' and not observation.get('require_working_assessment'):
+            if observation['action'] == 'interview':
                 self.question_number += 1
                 assert self.question_number <= 5
                 return {'action': 'ask', 'question_purpose': 'diagnostic',
@@ -582,10 +413,10 @@ def test_patient_rephrasing_without_new_facts_ends_intake_inquiry(tmp_path):
             return RephrasingRole(role, family)
 
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
-    runner = LinkedEncounterRunner(Roles(), RecordedHIS(), medication_directory=directory,
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
+    runner = LinkedEncounterRunner(Roles(), SoapHIS(), medication_directory=directory,
                                    close_prescription_loop=True, medication_names_only=True, output_dir=tmp_path)
-    run = runner.run_case(name_case(directory), run_id='nonprogressing-intake', **next(iter(profiles.values())))
+    run = runner.run_case(soap_case(directory), run_id='nonprogressing-intake', **next(iter(profiles.values())))
     assert run['status'] == 'completed', run.get('failure_reason')
     assert sum(e['event'] == 'consultation_inquiry_no_progress' for e in run['events']) == 1
     assert verified_closure(run)['medication_names'] == ['EXAMPLEMED']
@@ -600,7 +431,9 @@ def test_native_coding_preserves_physician_findings_and_order(tmp_path, coding_m
     options = [{**DIAGNOSIS, 'code': 'R68.1'}, {**DIAGNOSIS, 'code': 'R68.2'}]
     assert display_candidates(DIAGNOSIS, [*reversed(options), {**DIAGNOSIS, 'system': 'other'}]) == options
 
-    class Role(RecordedRole):
+    from test_soap_visit import SoapHIS, SoapRole, soap_case
+
+    class Role(SoapRole):
         def respond(self, observation):
             if observation['action'] == 'resolve_diagnosis_coding':
                 if coding_mode == 'new_lookup' and not observation['coding_options']:
@@ -610,7 +443,7 @@ def test_native_coding_preserves_physician_findings_and_order(tmp_path, coding_m
                 return {'action': 'coded_diagnoses', 'coding_option': len(expected_options) - 1,
                         'reason': 'Selected the matching code'}
             answer = super().respond(observation)
-            if observation['action'] == 'assess':
+            if observation['action'] == 'record_diagnosis' and answer['action'] == 'assessment_complete':
                 answer['diagnoses'] = [deepcopy(secondary),
                     {**primary, 'code': 'R00.99'} if coding_mode != 'mapped' else deepcopy(primary)]
             return answer
@@ -619,7 +452,7 @@ def test_native_coding_preserves_physician_findings_and_order(tmp_path, coding_m
         def session(self, scope, role, family):
             return Role(role, family)
 
-    class HIS(RecordedHIS):
+    class HIS(SoapHIS):
         def execute(self, operation, payload, context):
             result = super().execute(operation, payload, context)
             if operation == 'diagnosis.catalogue' and payload.get('codes'):
@@ -633,11 +466,11 @@ def test_native_coding_preserves_physician_findings_and_order(tmp_path, coding_m
             return result
 
     directory = FormularyDirectory(catalogue())
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
     port = HIS()
     runner = LinkedEncounterRunner(Roles(), port, medication_directory=directory, close_prescription_loop=True,
                                    medication_names_only=True, output_dir=tmp_path)
-    run = runner.run_case(name_case(directory), run_id='coding-example', **next(iter(profiles.values())))
+    run = runner.run_case(soap_case(directory), run_id='coding-example', **next(iter(profiles.values())))
     assert run['status'] == 'completed', run.get('failure_reason')
     expected = {**primary, **options[1]} if coding_mode != 'mapped' else primary
     assert run['artifacts']['consultation']['diagnoses'] == [secondary, expected]
@@ -678,164 +511,6 @@ def test_handoff_receipt_accepts_a_verbatim_excerpt_of_the_selected_fact():
     # A quote from another fact, a cut through a word or a number, or no value at all is not an excerpt.
     for quote in ('Productive cough', 'mperature', '8.5', 'fever', '.', '', None):
         assert receipt(quote) == ''
-
-
-@pytest.mark.slow
-@pytest.mark.legacy
-@pytest.mark.parametrize('verify', [True, False], ids=['with_document_audit', 'without_document_audit'])
-def test_complete_name_workflows_and_rescoring(tmp_path, verify):
-    from sandbox.experiments.linked.run_batch import record_batch_event
-    from sandbox.experiments.linked.workflow_events import HALT_CATEGORIES
-
-    directory = FormularyDirectory(catalogue())
-    case = name_case(directory)
-    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY)
-    batch = tmp_path / 'pilot'
-    batch.mkdir()
-    journal = batch / 'batch_sessions.jsonl'
-    record_batch_event(journal, 'batch_session_started', session_id='fixture')
-    bundle = tmp_path / 'inputs'
-    (bundle / 'cases').mkdir(parents=True)
-    (bundle / 'formulary_directory.json').write_text(json.dumps(catalogue()))
-    case_path = bundle / 'cases' / 'example.json'
-    case_path.write_text(json.dumps(case))
-    attempts = {}
-    profile_rows = []
-    for label, conditions in profiles.items():
-        record_batch_event(journal, 'case_dispatched', session_id='fixture', case_id='example',
-                           acceptance_profile=label)
-        backend = RecordedHIS()
-        runner = LinkedEncounterRunner(RecordedActors(), backend, medication_directory=directory,
-                                       close_prescription_loop=True, medication_names_only=True,
-                                       verify_document_facts=verify, shared_intake_directory=tmp_path / 'intake',
-                                       output_dir=batch / 'example' / label / 'runs',
-                                       limits={'max_note_revisions': 2})
-        run = runner.run_case(case, run_id=f'pilot:example:{label}', **conditions)
-        details = {task: condition.to_dict() for task, condition in conditions.items()}
-        profile = {'label': label, 'conditions': details, 'config_id': run['config_id']}
-        assert run['status'] == 'completed', (label, run.get('failure_reason'))
-        assert run['native_complete'] is True
-        assert run['artifacts']['ed_closure']['medication_names'] == ['EXAMPLEMED']
-        assert run['artifacts']['ed_closure']['native_request_ids'] == ['request-1']
-        draft = next(c for c in run['calls'] if c['observation']['action'] == 'document')
-        disposition = next(c for c in run['calls'] if c['observation']['action'] == 'decide_ed_disposition')
-        review = next(c for c in run['calls'] if c['observation']['action'] == 'finalize_note')
-        assert draft['sequence'] < disposition['sequence'] < review['sequence']
-        assert draft['observation']['ed_disposition'] is None
-        assert disposition['observation']['note_draft'] == draft['response']['content']['text']
-        assert all(execution_checks(run, profile, MODELS).values()), (label, execution_checks(run, profile, MODELS))
-        attempts[label] = {'status': run['status'], 'config_id': run['config_id'],
-                           'result_path': str(next(runner.output_dir.glob('*/run.json')))}
-        profile_rows.append(profile)
-    record_batch_event(journal, 'batch_session_finished', session_id='fixture')
-    (batch / 'batch_summary.json').write_text(json.dumps({'session_started_at': 'fixture',
-        'cases': [{'case_id': 'example', 'attempts': attempts}]}))
-    (batch / 'specification.json').write_text(json.dumps({'medication_names_only': True, 'models': MODELS,
-        **({'document_fact_verification_policy': DOCUMENT_POLICY} if verify else {}),
-        'execution_policy': {'app_iii_halt_logging': 'first_classified_terminal_anomaly_per_session'},
-        'cases': [{'case_id': 'example', 'group': 'copd', 'runtime_input_hash': digest(runtime_case(case))}],
-        'linked_acceptance': {'profiles': profile_rows, 'planned_unique_encounters': 27}}))
-    original = tmp_path / 'mimic.json'
-    original.write_text(json.dumps({'example': {
-        'ed_primary_icd': {'code': 'J449', 'icd_version': 10},
-        'disposition': 'discharge',
-        'medication_evidence': {'fixture': {'ed_orders': [{'drug': ['ExampleMed']}]}}}}))
-    clinician = tmp_path / 'clinician.json'
-    clinician.write_text(json.dumps({'example': {'medication_names': ['EXAMPLEMED']}}))
-    rows = [{**case, 'path': str(case_path)}]
-    first = write_medication_name_report(batch, rows, original, tmp_path / 'results')
-    second = write_medication_name_report(batch, rows, clinician, tmp_path / 'results')
-    assert first['medication_name_list_and_note_completed'] == second['medication_name_list_and_note_completed'] == 27
-    assert first['exact_name_list_matches'] == second['exact_name_list_matches'] == 27
-    if verify:
-        audits = first['document_fact_verification']
-        assert audits == second['document_fact_verification']
-        assert audits['planned'] == 27
-        assert audits['status_counts'] == {'verified': 27}
-        assert audits['intake']['distinct_reports'] == 1
-        assert len(audits['soap_by_documentation']) == 3
-        assert all(group['encounters'] == 9 for group in audits['soap_by_documentation'].values())
-    else:
-        assert 'document_fact_verification' not in first and 'document_fact_verification' not in second
-
-    assert first['medication_name_discrepancies']['categories']['exact'] == 27
-    assert second['medication_name_discrepancies']['additional_prescription_rate'] == 0.0
-    assert len(first['medication_name_discrepancies_by_prescribing']) == 3
-    assert first['initial_ed_diagnosis'] == {'status_counts': {'scored': 27}, 'scored': 27,
-                                           'group_matches': 0, 'exact_code_matches': 0, 'group_only_matches': 0,
-                                           'group_agreement': 0.0, 'exact_code_agreement': 0.0}
-    assert {m['scored'] for m in first['initial_ed_diagnosis_by_preconsultation'].values()} == {9}
-    assert second['initial_ed_diagnosis']['status_counts'] == {'missing_reference': 27}
-    assert first['final_disposition'] == {'eligible': 27, 'matches': 0, 'agreement': 0.0,
-                                         'verified_without_reference': 0}
-    assert second['final_disposition']['verified_without_reference'] == 27
-    assert len(first['work_and_time']) == 8 and all(row['n'] == 27 for row in first['work_and_time'].values())
-    assert all(row['attempts'] == row['elapsed_seconds']['n'] for row in first['operation_breakdown'])
-    halts = first['app_iii_workflow_halts']
-    assert halts['status'] == 'observed' and halts['dispatched_cases_by_group']['copd'] == 1
-    assert set(halts['counts']) == set(HALT_CATEGORIES) and not any(c['total'] for c in halts['counts'].values())
-    assert first['note_consistency'] == second['note_consistency'] == {
-        stage: {'medication': {}, 'disposition': {'match': 27}}
-        for stage in ('draft', 'signed')
-    }
-    assert first['verified_openhis_note_medication_plans'] == second['verified_openhis_note_medication_plans'] == 27
-    assert first['process_measures']['authored_note_fields']['medication']['paired_notes'] == 0
-    assert first['process_measures']['returned_prescription_names_changed'] == 27
-    assert first['signed_rationale_verification'] == {
-        'encounters_with_verified_drug_links': 27, 'verified_drug_links': 27, 'verified_signatures': 54,
-    }
-    assignment_path = tmp_path / 'results' / f"medication_names_{first['reference_sha256']}" / 'assignments.private.json'
-    assert all(row['note_consistency'] == {
-        'draft': {'disposition': 'match'},
-        'signed': {'disposition': 'match'},
-    } for row in json.loads(assignment_path.read_bytes()))
-    for row in json.loads(assignment_path.read_bytes()):
-        time = row['work_and_time']
-        assert time['pharmacist_actions'] == 2
-        assert time['physician_actions'] == sum(op['counts_as_role_action'] and op['role'] == 'doctor'
-                                                for op in row['operations'])
-        assert time['registration_to_note_lock_seconds'] == pytest.approx(
-            time['registration_to_first_signature_seconds'] + time['first_signature_to_approved_issue_seconds']
-            + time['approved_issue_to_note_lock_seconds'])
-
-    archived_profile = next(iter(profiles))
-    (batch / 'batch_summary.json').write_text(json.dumps({'cases': [{
-        'case_id': 'example',
-        'attempts': {**attempts, archived_profile: {
-            'status': 'not_run_native_reconciliation', 'config_id': attempts[archived_profile]['config_id'],
-            'attempt_number': 2}},
-        'prior_attempts': {archived_profile: [attempts[archived_profile]]},
-    }]}))
-    selected = write_medication_name_report(batch, rows, clinician, tmp_path / 'selected')
-    assert selected['assignment_statuses'] == {'completed': 26, 'not_run_native_reconciliation': 1}
-    assert selected['scored'] == selected['exact_name_list_matches'] == 26
-
-    # An explicitly frozen repeat reports only the assigned cells, including an unstarted one.
-    from sandbox.experiments.linked import assignment_repeat
-    from sandbox.experiments.linked.linked_acceptance import freeze_design
-    spec_path = batch / 'specification.json'
-    spec = json.loads(spec_path.read_text())
-    label = next(iter(profiles))
-    row = {'case_id': 'example', 'group': case['group'], 'profile': label,
-           'config_id': attempts[label]['config_id'], 'source_trace_sha256': 'a' * 64}
-    other = {**case, 'case_id': 'unused', 'patient_key': 'unused'}
-    plan = {'version': assignment_repeat.PLAN_VERSION, 'source_case_count': 2, 'selected_case_count': 1,
-            'planned_assignments': 1, 'assignments': [row]}
-    design = freeze_design([case, other], MODELS['tool_models'], reader=True, factorial=True,
-                           max_attempts=1, scenario_design=EMERGENCY)
-    spec.update(scenario_design=EMERGENCY, linked_acceptance=assignment_repeat.freeze(
-        design, plan, [case, other], profiles, plan_sha256='b' * 64))
-    spec['cases'].append({'case_id': 'unused', 'group': case['group']})
-    spec_path.write_text(json.dumps(spec))
-    (batch / 'batch_summary.json').write_text(json.dumps({'cases': []}))
-    rerun = write_medication_name_report(batch, [*rows, {**other, 'path': 'unused'}], None, tmp_path / 'repeat')
-    assert rerun['planned'] == 1 and rerun['assignment_statuses'] == {'not_run': 1}
-
-    # A signed note alone, even with the correct name text, does not satisfy closure.
-    event = next(e for e in run['events'] if e.get('operation') == 'order.attest' and e['event'] == 'business_operation')
-    event['response']['readback'][0]['statusEnum'] = 'DRAFT'
-    with pytest.raises(WorkflowFailure, match='native medication is unsigned'):
-        verified_closure(run)
 
 
 def test_native_order_issues_names_without_serializing_dosage(tmp_path):
