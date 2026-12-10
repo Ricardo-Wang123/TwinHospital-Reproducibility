@@ -1,10 +1,14 @@
 """ED journal durability and replay, using only fictional values."""
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, ExitStack
 import base64
+import fcntl
 import json
 import os
 import random
 import zlib
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -255,6 +259,125 @@ def test_an_active_registration_cannot_be_reopened_by_a_second_writer(tmp_path):
     assert first.invoke('business', registration, register) == {'encounter': 'fictional'}
     resumed = Journal(path, {})
     assert resumed.invoke('business', registration, forbidden) == {'encounter': 'fictional'}
+
+
+@contextmanager
+def idle_fork():
+    reading, writing = os.pipe()
+    child = os.fork()
+    if child == 0:
+        # Emulate a helper between fork and exec. It does no journal or application work.
+        os.close(writing)
+        os.read(reading, 1)
+        os._exit(0)
+    try:
+        yield child
+    finally:
+        os.close(writing)
+        os.close(reading)
+        os.waitpid(child, 0)
+
+
+@pytest.mark.filterwarnings('ignore:This process .* is multi-threaded, use of fork.*:DeprecationWarning')
+def test_idle_fork_does_not_hold_the_finished_dispatch_lock(tmp_path):
+    path = tmp_path / 'continuation.jsonl'
+    journal = Journal(path, {})
+    registration, order = {'operation': 'registration.create'}, {'operation': 'order.save'}
+    requests = []
+    in_callback, finish = Event(), Event()
+    def register():
+        requests.append('register')
+        in_callback.set()
+        assert finish.wait(10)
+        return 'fixture-registration'
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        dispatch = worker.submit(journal.invoke, 'business', registration, register)
+        try:
+            assert in_callback.wait(10)
+            # A different thread forks the helper while the encounter worker owns the directory.
+            with idle_fork() as child:
+                finish.set()
+                assert dispatch.result(timeout=10) == 'fixture-registration'
+                assert os.waitpid(child, os.WNOHANG) == (0, 0)
+                journal.invoke('business', order, lambda: requests.append('order'))
+                reopened = Journal(path, {})
+                assert reopened.invoke('business', registration, forbidden) == 'fixture-registration'
+                assert reopened.invoke('business', order, forbidden) is None
+                assert requests == ['register', 'order']
+        finally:
+            finish.set()
+
+
+def test_idle_fork_during_fsync_does_not_hold_the_completed_frame_lock(tmp_path, monkeypatch):
+    path = tmp_path / 'continuation.jsonl'
+    journal = Journal(path, {})
+    fsync = os.fsync
+    with ExitStack() as children:
+        def fork_before_fsync(fd):
+            children.enter_context(idle_fork())
+            fsync(fd)
+        with monkeypatch.context() as patch:
+            patch.setattr(os, 'fsync', fork_before_fsync)
+            journal.save()
+        # Probe nonblocking before the normal replay so a regression fails without waiting for the child.
+        with path.open('rb') as probe:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert Journal(path, {}).invoke('role', {'action': 'fictional'}, lambda: 1) == 1
+
+
+def test_inherited_callback_cannot_commit_or_unlock_the_parents_dispatch(tmp_path):
+    path = tmp_path / 'continuation.jsonl'
+    journal = Journal(path, {})
+    parent = os.getpid()
+    registration = {'operation': 'registration.create'}
+    def register():
+        child = os.fork()
+        if child == 0:
+            return 'inherited callback'
+        assert os.waitpid(child, 0) == (child, 0)
+        with pytest.raises(ValueError, match='Another dispatcher'):
+            Journal(path, {})
+        return 'parent receipt'
+    try:
+        result = journal.invoke('business', registration, register)
+    except ValueError as error:
+        if os.getpid() != parent:
+            os._exit(0 if 'after fork' in str(error) else 1)
+        raise
+    if os.getpid() != parent:
+        os._exit(2)
+    assert result == Journal(path, {}).invoke('business', registration, forbidden) == 'parent receipt'
+
+
+def test_separate_live_dispatcher_still_excludes_other_processes(tmp_path):
+    path = tmp_path / 'continuation.jsonl'
+    entered, signal = os.pipe()
+    release, done = os.pipe()
+    registration = {'operation': 'registration.create'}
+    child = os.fork()
+    if child == 0:
+        os.close(entered)
+        os.close(done)
+        def register():
+            os.write(signal, b'x')
+            os.read(release, 1)
+            return 'fixture-registration'
+        try:
+            Journal(path, {}).invoke('business', registration, register)
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    os.close(signal)
+    os.close(release)
+    try:
+        assert os.read(entered, 1) == b'x'
+        with pytest.raises(ValueError, match='Another dispatcher'):
+            Journal(path, {})
+    finally:
+        os.close(done)
+        os.close(entered)
+        assert os.waitpid(child, 0) == (child, 0)
+    assert Journal(path, {}).invoke('business', registration, forbidden) == 'fixture-registration'
 
 
 def test_interruption_resolution_and_recorded_parse_error_survive_resume(tmp_path):

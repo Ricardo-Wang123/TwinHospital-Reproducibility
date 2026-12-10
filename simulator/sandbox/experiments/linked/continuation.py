@@ -261,6 +261,25 @@ class EncounterContinuation:
         return self.invoke('timestamp', key, lambda: datetime.now(timezone.utc).isoformat())
 
 
+@contextmanager
+def _journal_flock(file, *, dispatch=False):
+    owner = os.getpid()
+    if dispatch:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('Another dispatcher is using this encounter continuation') from None
+    else:
+        acquire_exclusive(file)
+    try:
+        yield
+    finally:
+        # fork duplicates the open file description. Release our completed critical section
+        # even while a pre-exec helper still holds a descriptor; only its owner may unlock it.
+        if os.getpid() == owner:
+            fcntl.flock(file, fcntl.LOCK_UN)
+
+
 class JournaledEncounterContinuation(EncounterContinuation):
     """ED JSONL. Each complete line is a v1 record or an independent zlib-base64-v1 envelope.
 
@@ -317,6 +336,7 @@ class JournaledEncounterContinuation(EncounterContinuation):
         self._size = self._valid_end = 0
         self._entries = self._events = 0
         self._failed = False
+        self._process_id = os.getpid()
         self._thread_lock = RLock()
         self._owns_directory = False
         directory = Path(path).parent
@@ -324,30 +344,33 @@ class JournaledEncounterContinuation(EncounterContinuation):
         with self._exclusive_dispatch(directory):
             super().__init__(path, identity, retry_output_limit=retry_output_limit)
 
+    def _require_process_owner(self):
+        if os.getpid() != self._process_id:
+            raise ValueError('Reopen the encounter continuation after fork before dispatch')
+
     @contextmanager
     def _exclusive_dispatch(self, directory):
         # A registration may be reconciled on restart, but never while the original dispatcher is in flight.
         # The bound callback may synchronously record an event on this same instance.
+        self._require_process_owner()
         with self._thread_lock:
             if self._owns_directory:
                 yield
                 return
             fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             try:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise ValueError('Another dispatcher is using this encounter continuation') from None
-                self._owns_directory = True
-                yield
+                with _journal_flock(fd, dispatch=True):
+                    self._owns_directory = True
+                    try:
+                        yield
+                    finally:
+                        self._owns_directory = False
             finally:
-                self._owns_directory = False
                 os.close(fd)
 
     def _load(self):
         state = None
-        with self.path.open('rb') as stream:
-            acquire_exclusive(stream)
+        with self.path.open('rb') as stream, _journal_flock(stream):
             for raw in stream:
                 if not raw.endswith(b'\n'):
                     # Only an unterminated final frame may be discarded. The next append repairs it after
@@ -401,15 +424,15 @@ class JournaledEncounterContinuation(EncounterContinuation):
             self._append({'snapshot': self.data})
 
     def _append(self, fields):
+        self._require_process_owner()
         if self._failed:
             raise ValueError('Reopen the continuation after a storage failure')
         try:
             data = self._encode({'version': 1, 'sequence': self._sequence, **fields})
             fresh = self._sequence == 0
             flags = os.O_WRONLY | os.O_APPEND | (os.O_CREAT | os.O_EXCL if fresh else 0)
-            fd = os.open(self.path, flags, 0o600)
-            try:
-                acquire_exclusive(fd)
+            with os.fdopen(os.open(self.path, flags, 0o600), 'ab', buffering=0) as stream, _journal_flock(stream):
+                fd = stream.fileno()
                 if os.fstat(fd).st_size != self._size:
                     raise ValueError('Continuation journal changed in another writer; reopen before dispatch')
                 if self._valid_end < self._size:
@@ -427,8 +450,6 @@ class JournaledEncounterContinuation(EncounterContinuation):
                         os.fsync(parent_fd)
                     finally:
                         os.close(parent_fd)
-            finally:
-                os.close(fd)
         except BaseException:
             self._failed = True
             raise
