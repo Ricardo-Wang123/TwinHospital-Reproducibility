@@ -24,7 +24,7 @@ python3 deploy/openhis-experiment/manage.py up
 | `postgres:16.2` image and its data volume | Distribution PostgreSQL 16, one cluster per project in `pgdata/`, run by `thpg` |
 | `upgrade` service | `openhis-seed/run-upgrades.sh` on every `up` |
 | `eclipse-temurin:17-jre` backend | Distribution OpenJDK 17 with the backend command and environment read from `compose.yaml` |
-| `nginx:1.27-alpine` gateway | Distribution nginx with `proxy.conf`, listening on the project's port; workers run as `www-data` |
+| `nginx:1.27-alpine` gateway | Distribution nginx with `proxy.conf`, listening on the project's port; workers run as `www-data` and reach their temp folders through the project's `nginx` folder (mode 0711) |
 | Isolated Docker networks | Loopback ports only |
 | Compose labels | `project.json`, which records the `compose.yaml` path of the first `up` |
 | `docker compose exec postgres psql` | `psql` over the cluster's Unix socket in `pgdata/`, where local connections are trusted |

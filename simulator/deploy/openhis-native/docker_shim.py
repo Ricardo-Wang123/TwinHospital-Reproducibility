@@ -182,6 +182,21 @@ def gateway_conf(compose_file, gateway_port, backend_port):
     return server
 
 
+def gateway_folders(d):
+    """Create the gateway's folder and the temp folders its workers write."""
+    import shutil
+    ngx = d / 'nginx'
+    # Workers run as GATEWAY_USER and must pass through this root-owned folder: 0711 whatever the umask.
+    # Without it every body nginx buffers to disk, such as a note, fails with HTTP 500.
+    ngx.mkdir(mode=0o711, exist_ok=True)
+    os.chmod(ngx, 0o711)
+    for sub in ('client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'):
+        (ngx / sub).mkdir(mode=0o700, exist_ok=True)
+        # Workers buffer large request and response bodies here, such as a note or the history import.
+        shutil.chown(ngx / sub, GATEWAY_USER)
+    return ngx
+
+
 def run_as_pg(args, **kw):
     import subprocess
     return subprocess.run(['runuser', '-u', PG_USER, '--', *map(str, args)], check=True, **kw)
@@ -279,11 +294,7 @@ def up(project, compose_file, env_file):
         (d / 'backend.pid').write_text(str(proc.pid))
     # Gateway: proxy.conf with the backend address and the published port; nothing else is exposed.
     server = gateway_conf(compose_file, meta['gateway_port'], meta['backend_port'])
-    ngx = d / 'nginx'
-    for sub in ('client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'):
-        (ngx / sub).mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Workers buffer large request and response bodies here, such as the history import.
-        shutil.chown(ngx / sub, GATEWAY_USER)
+    ngx = gateway_folders(d)
     (ngx / 'nginx.conf').write_text(
         f"user {GATEWAY_USER};\nworker_processes 2;\npid {d / 'gateway.pid'};\n"
         f"error_log {d / 'logs' / 'gateway.log'} warn;\n"

@@ -115,6 +115,28 @@ def test_a_pid_file_counts_only_while_its_process_is_the_service(shim, tmp_path)
     assert project.running('backend') is None
 
 
+def test_gateway_workers_can_enter_their_temp_folders(shim, monkeypatch):
+    # On a server the folders belong to root and the workers run as www-data. A folder the workers cannot enter
+    # turns every body nginx buffers to disk, such as a note, into HTTP 500.
+    import pwd
+    me = pwd.getpwuid(os.getuid()).pw_name
+    monkeypatch.setattr(shim, 'GATEWAY_USER', me)  # handing a folder to oneself needs no root
+    project = shim.Project(SMOKE)
+    project.save()  # creates the project folder as `up` does
+    (project.dir / 'nginx').mkdir(mode=0o700)  # as an earlier version left it
+    umask = os.umask(0o077)
+    try:
+        ngx = shim.gateway_folders(project.dir)
+    finally:
+        os.umask(umask)
+    assert ngx == project.dir / 'nginx'
+    for folder in (project.dir, ngx):
+        assert folder.stat().st_mode & 0o001, f'{folder} cannot be entered by other accounts'
+    for sub in ('client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'):
+        assert (ngx / sub).stat().st_mode & 0o777 == 0o700
+        assert (ngx / sub).owner() == me
+
+
 def test_saving_a_project_writes_the_fields_the_shell_path_reads(shim):
     project = shim.Project(SMOKE)
     project.meta.update(config_file=str(COMPOSE), pg_port=41150)
