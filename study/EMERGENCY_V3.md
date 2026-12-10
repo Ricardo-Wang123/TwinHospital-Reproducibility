@@ -54,7 +54,7 @@ A workflow written A2–B3–C1 in the code is A2–B1–C3 here. The all-baseli
 | --- | --- |
 | Design | `emergency-v3`: 100 MIMIC-IV ED cases (5 groups × 20) × 27 workflows (consultation A × documentation B × prescribing C, 3 levels each) = 2,700 assignments |
 | Release | `6a92a3c` (tag `acl-software-20261210-ed100-v3-srv03`) |
-| Amendment | `continuation_lock_release_v2`: release `eec6dbb` (tag `acl-software-20261210-ed100-v3-srv03-amend2`) ([lock rerun](#technical-losses-and-the-lock-rerun)). It replaces `continuation_lock_release_v1` (release `4cd5105`, tag `acl-software-20261210-ed100-v3-srv03-amend1`), declared on the server at 15:16:03 UTC and never run. |
+| Amendment | `continuation_lock_release_v2`: release `eec6dbb` (tag `acl-software-20261210-ed100-v3-srv03-amend2`), declared on the server at 15:36:58 UTC ([lock rerun](#technical-losses-and-the-lock-rerun)). It replaces `continuation_lock_release_v1` (release `4cd5105`, tag `acl-software-20261210-ed100-v3-srv03-amend1`), declared on the server at 15:16:03 UTC and never run. |
 | Registration | 2026-12-10 13:24:15 UTC; plan SHA-256 `b1d1fa15febd57898c93a01476a59d6382278fd3a59bd301ffbf5379c9925723` |
 | References | Source ED record, SHA-256 `8624eed9…`: diagnosis and disposition. Blinded clinician medication form, SHA-256 `4d71dbf7…`: medications. |
 | Model | Qwen3.8-27B-FP8 on local vLLM, for every role and tool |
@@ -166,7 +166,7 @@ The session that wrote verifier v3.2 saw the results of both looks. v3.2 has not
 | --- | --- | --- |
 | Medication scoring level | Ingredient (`catalogue-ingredients-v2`) is primary; the name level is a sensitivity analysis. In the ED the physician chooses a drug, and salt, form and strength are pharmacy details. The grouping rule's boundaries get blinded review, reported beside the results. | Author, 2026-12-10 |
 | Primary outcomes and multiplicity | One outcome per factor as above, with Bonferroni over the six primary contrasts | Author, 2026-12-10 |
-| Continuation-lock losses | Rerun under `continuation_lock_release_v2`. The complete set is primary; the study as registered is a sensitivity analysis. | Author, 2026-12-10 about 14:33 UTC, before the interim looks. `continuation_lock_release_v1` declared on the server at 15:16:03 UTC and replaced by v2 before it ran. |
+| Continuation-lock losses | Rerun under `continuation_lock_release_v2`. The complete set is primary; the study as registered is a sensitivity analysis. | Author, 2026-12-10 about 14:33 UTC, before the interim looks. `continuation_lock_release_v1` declared on the server at 15:16:03 UTC and replaced before it ran by v2, declared at 15:36:58 UTC. |
 | Verifier version for B | v3.2 is primary; v3.1, the registered release's verifier, is a sensitivity analysis. | Author, 2026-12-10 about 15:33 UTC, before any arm-level v3.2 result; relayed by the operating session |
 | Denominator of B | Every S and O statement, as registered, with the two sensitivity analyses of change 3 | Author, 2026-12-10 about 15:33 UTC; relayed by the operating session |
 | Factor letters | Visit order in study-facing text: A consultation, B documentation, C prescribing. Code and records keep their letters. | Author, 2026-12-10 about 15:33 UTC; relayed by the operating session |
