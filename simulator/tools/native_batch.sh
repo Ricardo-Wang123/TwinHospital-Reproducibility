@@ -37,7 +37,8 @@ err() { grep -o -E "[A-Za-z]+(Error|Exception)[^\"]{0,200}" "$1" | tail -2; }
 test ! -e "$W/$B" || { log "$W/$B exists"; exit 1; }
 test -d "$W/$BUNDLE" || { log "no bundle $W/$BUNDLE"; exit 1; }
 test -f "$TH_DATA_POLICY" || { log "no data policy"; exit 1; }
-python3 -c "import socket,sys; s=socket.socket(); s.bind(('127.0.0.1',int(sys.argv[1])))" "$PORT" || { log "port $PORT busy"; exit 1; }
+# SO_REUSEADDR, as nginx sets it: a port is busy only while a socket is bound to it, not while closed connections wait in TIME_WAIT.
+python3 -c "import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('127.0.0.1',int(sys.argv[1])))" "$PORT" || { log "port $PORT busy"; exit 1; }
 [ -z "$(docker ps -aq --filter label=com.docker.compose.project=$NAME)" ] || { log "project $NAME exists"; exit 1; }
 .venv/bin/python -m handoff.inputs configure \
   --bundle "$W/$BUNDLE" --assets "$A" --provider "$TH_PROVIDER" --data-policy "$TH_DATA_POLICY" \
