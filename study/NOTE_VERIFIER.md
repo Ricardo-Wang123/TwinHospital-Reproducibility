@@ -1,8 +1,26 @@
-# Proposal: structured note verification (`document_fact_verification_v3`)
+# Structured note verification
 
-**Status:** lightweight NME-aligned verifier built and tested on fictional fixtures (2026-12-09): itemized [note format](#note-format) (`soap_visit.render_note`, `ollama.soa_content_format`), pure-rule [key-fact checklist drafter](#gold-key-facts) (`data/preparation/draft_key_facts.py`) and offline verifier v3 scorer with synthetic error injection harness (`note_verifier.py`, `tests/test_note_verifier.py`). Pilot scoring on the 15-encounter local trial and clinician audit follow. Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
+**Status:** lightweight NME-aligned verifier built and tested on fictional fixtures (2026-12-09): itemized [note format](#note-format) (`soap_visit.render_note`, `ollama.soa_content_format`), pure-rule [key-fact checklist drafter](#gold-key-facts) (`data/preparation/draft_key_facts.py`) and offline scorer with a fictional error-injection harness ([v3.1 scoring policy](#offline-scoring-policy-v31)) (`note_verifier.py`, `tests/test_note_verifier.py`). Pilot scoring on the 15-encounter local trial and clinician audit follow. Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
 
 Companion proposal: [SOAP-ordered ED workflow](SOAP_WORKFLOW.md).
+
+## Offline scoring policy v3.1
+
+`document_fact_verification_v3.1` scores the draft against the writer’s inputs and the confirmed and locked versions against the signing physician’s inputs. The command prints aggregate counts. Detailed verdicts stay in the private output file.
+
+| Check | Decision |
+| --- | --- |
+| Medication | Recognize names from the catalogue, the local vocabulary and visible medication records. A drug name alone establishes neither a dose nor a last-dose time. |
+| Measurements | Compare against all visible measurements of the same test and specimen. Compare recognized units at the precision of the written value. Ambiguous ranges, reporting limits and unit conversions go to the judge. |
+| Patient facts | Include reported and denied facts. Match the experiencer and the polarity of the relevant clause. Unknown status supplies no positive or negative symptom fact. |
+| Unresolved prose | Record `needs_judge` when the rules cannot decide. A configured independent judge can adjudicate the item. A positive full-record match can identify a statement outside the writer’s view. An invention requires adjudicated absence from the supplied full record. |
+| Severity | Count established allergy conflicts, negation flips on key symptoms, mismatches against explicitly critical measurements, and adjudicated inventions of a named drug or allergy. The commit-drift report checks signed diagnoses separately. Other clinical importance requires review. |
+
+Each version reports `statement_by_label`, `statement_by_detail_code`, `checklist_by_label` and `checklist_by_detail_code`. The keys come from fixed rule categories such as `measurement_value_mismatch`, `measurement_unit_differs`, `medication_context_unresolved`, `polarity_conflict` and `model_supported`. The aggregate output contains counts only.
+
+Support and contradiction rates use resolved, checkable statements. The invention denominator also excludes statements still awaiting a full-record determination. Omission rates use resolved checklist items in each importance group. Report the total, resolved and unresolved counts alongside each rate. Reviewed key facts form the shared checklist across workflows. The additional HPI facts depend on what was released in the encounter. Each high-severity count sums statement and checklist verdicts; both directions can flag a single underlying error.
+
+The CLI runs the rules on the supplied traces. The Python API accepts an optional case and independent judge for the full-record check. Missing a source match alone leaves an invention unconfirmed. Human review on representative notes is still needed to estimate sensitivity, specificity and severity agreement. The five injected errors in the fictional fixture exercise the rule paths, including an invented murmur contradicted by an explicit negative examination finding.
 
 ## What v2 checks and what it misses
 
@@ -155,7 +173,7 @@ Each claim is checked against up to three references.
 | Commits (Assessment and Plan claims only) | consistent, or drift: added, omitted, changed certainty, changed disposition |
 | Full MIMIC record (only claims not found in the visible sources) | present but not visible to the writer (check the visibility boundary); absent (invented; grade by clinical importance); contradicts the record |
 
-**Coverage.** Each gold key fact is `covered`, `omitted` or `covered incorrectly`.
+**Coverage.** Each gold key fact is covered, omitted, contradicted or awaiting independent judgment.
 
 **Severity.** These errors are high severity: wrong allergy, medication, diagnosis or critical value, and negation flips on key symptoms. The auditor grades all other errors.
 
@@ -185,11 +203,11 @@ A single-stage benchmark cannot produce this measure: where an error entered the
 
 Because every encounter is a closed-world simulation with a small, structured set of released sources (typically 20–50 items) and a fixed per-case gold checklist, v3 avoids open-ended free-text claim extraction and runs two focused passes:
 
-1. **Checklist → Note (Omission & Contradiction, fixed denominator across all 27 workflows).**
+1. **Checklist → Note (omission and contradiction).**
    - Match each reviewed gold key fact (plus released `patient_facts` for HPI) directly against the statements under the note's corresponding heading.
    - Rules handle numeric vitals and laboratories (unit conversion + tolerance), catalogued medications (`formulary_search.py`), allergies, recorded diagnoses (`diagnosis_codes.py`), orders and disposition.
    - An independent local judge model (`temperature=0`, JSON Schema output) classifies prose headings (complaint, HPI, past/family history, examination findings) into `covered`, `contradicted` or `omitted`.
-   - Every workflow of the same case shares the exact same checklist denominator, enabling clean paired contrasts.
+   - Reviewed gold facts are shared across workflows. Report unresolved and additional released HPI facts separately when comparing coverage.
 2. **Note → Visible Sources (Invention / Hallucination).**
    - Check each itemized statement from `content.sections` (excluding `"none recorded"`) against the writer's visible evidence for that heading, deduplicated across the case's 27 notes: `supported`, `contradicted` or `unsupported`.
    - Check `unsupported` items against the full MIMIC record to separate visibility-boundary leaks from inventions.
@@ -207,8 +225,8 @@ Report each measure per note version and pooled by workflow, with its denominato
 | --- | --- |
 | Support | supported claims / checkable claims |
 | Contradiction | contradicted claims / checkable claims |
-| Invention | claims absent from the full record / checkable claims |
-| Omission | omitted `must` key facts / `must` key facts, over cases with a key-fact list |
+| Invention | confirmed inventions / claims with an assessed invention status |
+| Omission | omitted `must` key facts / resolved `must` key facts, alongside the full checklist size |
 | Drift | Assessment and Plan claims inconsistent with the commits, per note |
 | High-severity errors | count per note |
 | Provenance | errors by the step where they entered; corrections by the step that made them |
@@ -223,7 +241,7 @@ As in v2, a draft is scored against the writer's visible sources, and a signed n
   - offline verifier v3 scorer (`simulator/sandbox/experiments/linked/note_verifier.py`, `tests/test_note_verifier.py`): checklist-to-note omission and contradiction rules + pluggable independent judge with deduplication cache, item-level note-to-source verification with full-record boundary leak separation, commit drift check, lightweight provenance and synthetic 5-error injection validation harness.
 - **Pending live data:** pilot on the 15-encounter local trial traces, clinician review of `ed100_key_fact_review.private.xlsx`, and stratified human audit (30–50 notes).
 - **Reused:** the `intake.py` fact IDs, `soap_visit.physician_chart`, the drug-to-evidence binding in `medication_rationale.py`, name comparison in `simulator/handoff/prescription_reference.py`, option classes in `ed_treatment_review.py`, `formulary_search.py` and `diagnosis_codes.py`.
-- **Version:** release this as `document_fact_verification_v3`. v2.1 stays available for `emergency-v1` runs and unchanged during the trial; its fact coverage is not used to compare documentation conditions.
+- **Version:** the offline scorer uses `document_fact_verification_v3.1`. v2.1 stays available for `emergency-v1` runs and unchanged during the trial; its fact coverage is not used to compare documentation conditions.
 
 ## Data policy
 
