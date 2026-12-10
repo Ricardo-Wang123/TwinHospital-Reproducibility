@@ -433,6 +433,7 @@ def test_execute_case_opens_the_v3_journal_before_creating_backend(tmp_path, mon
     assert [p.name for p in tmp_path.rglob('continuation.*')] == [filename]
 
 
+@pytest.mark.filterwarnings('ignore:This process .* is multi-threaded, use of fork.*:DeprecationWarning')
 @pytest.mark.parametrize('fork_helper', [False, True])
 def test_failed_dispatch_holds_one_lock_through_index_publication(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fork_helper: bool) -> None:

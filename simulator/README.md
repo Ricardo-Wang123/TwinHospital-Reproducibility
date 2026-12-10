@@ -192,7 +192,6 @@ RUN_R1="$WORK/ed_01_r1/run.local.json"
 
 The recovery batch reruns, as new encounters, only assignments without a final result. The outcome table in `outcomes.py` applies the retry limit to the recorded status and failure evidence. A continuation-lock refusal stays final under ordinary recovery. The registered lock amendments select the attempts their rules cover.
 
-
 | Source status | Rerun |
 | --- | --- |
 | `not_run_*`: never started | Yes |
@@ -210,6 +209,8 @@ The dispatcher holds one encounter directory lock while it opens the journal, ru
 **Previewing the selection**
 
 Run `python -B -m handoff.run --config RUN plan-recovery --preview`. Add `--amendment NAME` to apply its registered selection rule. On an analysis checkout, `--preview-release ROOT` uses the frozen execution release for the planner’s code-hash checks. A finished tip reports zero selected assignments.
+
+The release is hashed with this checkout’s fingerprint rule, which covers every Python file of the simulator. Earlier batches, including the registered `ed100-v3` server study, recorded only a fixed list of runner modules. An amendment preview of such a batch therefore refuses. Plan its recovery with its own release.
 
 | JSON field | Meaning |
 | --- | --- |
