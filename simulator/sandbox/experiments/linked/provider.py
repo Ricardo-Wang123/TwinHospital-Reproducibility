@@ -618,8 +618,6 @@ class BudgetedTransport:
             body = {**deepcopy(base_body), limit_field:effective_limit}
             reserve = max(0.000001, (prompt_upper*input_rate + effective_limit*output_rate) / 1e6 + self.rounding_margin)
             request_id = uuid.uuid4().hex
-            self.ledger.reserve(request_id, reserve, case_id=case_id, role=role, model=model,
-                health_probe=provider_probe)
             record = {'request_id': request_id, 'recorded_at': datetime.now(timezone.utc).isoformat(),
                       'case_id': case_id, 'run_id': run_id, 'config_id': config_id, 'role': role,
                       'model': model, 'data_kind': data_kind, 'endpoint': self.endpoint,
@@ -643,6 +641,8 @@ class BudgetedTransport:
                 record['provider_health_probe'] = True
             started = time.monotonic()
             value, response, settled, retry = None, None, False, False
+            self.ledger.reserve(request_id, reserve, case_id=case_id, role=role, model=model,
+                health_probe=provider_probe)
             try:
                 response = self.http.post(self.endpoint+'/chat/completions', json=body,
                     headers={'Authorization': 'Bearer '+self.key, 'Content-Type': 'application/json'},
@@ -691,8 +691,9 @@ class BudgetedTransport:
                     raise ModelCallError('missing verifiable token usage')
                 charged = (usage['prompt_tokens']*input_rate + usage['completion_tokens']*output_rate) / 1e6 + self.rounding_margin
                 record.update(usage=usage, accounted_upper_cny=charged, returned_model=value.get('model'))
-                self.ledger.settle(request_id, amount=charged, status='completed', usage=usage)
+                # settle commits an overage before it raises BudgetExceeded.
                 settled = True
+                self.ledger.settle(request_id, amount=charged, status='completed', usage=usage)
                 if self.api_protocol == provider_profile.PROTOCOL and value.get('model') != model:
                     record['generation_contract_error'] = 'returned_model_differs_from_frozen_identity'
                     raise ModelCallError('returned model differs from the explicitly configured model')
@@ -748,16 +749,6 @@ class BudgetedTransport:
                 record.update(outcome='stopped_budget', error_type='BudgetExceeded', retry_planned=False)
                 raise
             except (requests.RequestException, ModelCallError, StreamProtocolError, KeyError, IndexError, TypeError) as exc:
-                if not settled:
-                    partial_usage=(record.get('partial_response_body') or {}).get('usage')
-                    if isinstance(partial_usage,dict) and all(isinstance(partial_usage.get(k),int) and partial_usage[k]>=0
-                            for k in ('prompt_tokens','completion_tokens')):
-                        amount=(partial_usage['prompt_tokens']*input_rate+partial_usage['completion_tokens']*output_rate)/1e6+self.rounding_margin
-                        record.update(usage=partial_usage,accounted_upper_cny=amount)
-                        self.ledger.settle(request_id,amount=amount,status='completed',usage=partial_usage)
-                    else:
-                        self.ledger.settle(request_id, amount=None, status='unknown_charge')
-                    settled = True
                 if isinstance(exc,StreamProtocolError):
                     record['failure_reason_code']='invalid_or_incomplete_sse_response'
                     # No incomplete stream has reached a role or business action.
@@ -789,7 +780,19 @@ class BudgetedTransport:
                         retryable=retry, reason_code=record.get('failure_reason_code')
                             or record.get('generation_contract_error') or record.get('retry_reason')
                             or ('http_' + str(record['http_status']) if 'http_status' in record else 'provider_response_invalid')) from None
+            except BaseException as exc:
+                record.update(outcome='failed', error_type=type(exc).__name__, retry_planned=False)
+                raise
             finally:
+                if not settled:
+                    partial_usage=(record.get('partial_response_body') or {}).get('usage')
+                    if isinstance(partial_usage,dict) and all(isinstance(partial_usage.get(k),int) and partial_usage[k]>=0
+                            for k in ('prompt_tokens','completion_tokens')):
+                        amount=(partial_usage['prompt_tokens']*input_rate+partial_usage['completion_tokens']*output_rate)/1e6+self.rounding_margin
+                        record.update(usage=partial_usage,accounted_upper_cny=amount)
+                        self.ledger.settle(request_id,amount=amount,status='completed',usage=partial_usage)
+                    else:
+                        self.ledger.settle(request_id, amount=None, status='unknown_charge')
                 record['elapsed_seconds'] = time.monotonic()-started
                 # Some gateways echo submitted headers in errors. Redact the exact
                 # credential before writing any returned content.

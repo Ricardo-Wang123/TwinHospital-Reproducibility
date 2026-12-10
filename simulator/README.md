@@ -48,6 +48,8 @@ During consultation, the physician can inspect dated results, ask the patient ab
 
 The source setting is the ED. This OpenHIS distribution uses its ambulatory registration and document services to persist the simulation. Its administrative registration transaction creates the visit identifier. The ED endpoint measures the signed clinical record, orders and destination. Ward admission and medication settlement are outside the measured episode. The legacy `outpatient-v2` configuration retains its paid endpoint.
 
+Every dispatched model call settles its budget reservation. A transport failure with unknown usage accounts for the reserved upper bound.
+
 ## Run an experiment
 
 A comparison uses Python 3.12 on macOS or Linux, Docker Compose v2, the OpenHIS 2.0.5 runtime and a model endpoint compatible with Chat Completions. The role model drives the patient, physician and pharmacist. One tool model serves the assisted conditions throughout the comparison.

@@ -100,6 +100,19 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(DataPolicyError):
             t.complete([],model=cfg['role_model'],case_id='restricted',role='doctor',data_kind='mimic_derived')
         self.assertEqual(http.calls,[]);self.assertEqual(ledger.summary()['requests'],0)
+    def test_transport_value_error_settles_reserved_budget(self):
+        from unittest.mock import patch
+        cfg, ledger, http, transport = self.setup_transport()
+        with patch.object(http, 'post', side_effect=ValueError('invalid action schema')) as post:
+            with self.assertRaisesRegex(ValueError, 'invalid action schema'):
+                transport.complete([], model=cfg['role_model'], case_id='fiction', role='doctor',
+                                   data_kind='synthetic_independent')
+        post.assert_called_once()
+        summary = ledger.summary()
+        self.assertEqual(summary['statuses'], {'unknown_charge': 1})
+        self.assertEqual(summary['reserved_cny'], 0)
+        self.assertGreater(summary['accounted_upper_cny'], 0)
+
     def test_model_mismatch_is_billed_and_retained_but_not_used(self):
         cfg,ledger,http,t=self.setup_transport();http.override_model='different-server-model'
         with self.assertRaises(ModelCallError):
