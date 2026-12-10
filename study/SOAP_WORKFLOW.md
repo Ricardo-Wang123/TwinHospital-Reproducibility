@@ -354,8 +354,8 @@ Decided on 2026-12-09. The simulation runs as fast as the model allows and never
    - protocol: instructions, response contracts, budgets and identifiers; never read;
    - interface: pick lists and search indexes such as the diagnosis catalogue and the drug-name list; using them is a look-up, not reading;
    - dialogue: read only by a role that did not take part, for example the intake transcript shown to the physician;
-   - prose: reports, drafts, advice and returns, at the prose reading rate;
-   - chart: chart views, records and result tables, at the chart reading rate. A result table is read as one record per row, with the fields its rows share.
+   - prose: reports, note drafts, advice and returns, at the prose reading rate. A note draft is counted apart from other prose: the draft under review at `finalize_note`, the draft a rejection returns for rewriting (`previous_draft` at `document`) and the `emergency-v1` draft in view at the disposition (`note_draft`);
+   - chart: chart views, records and result tables, at the chart reading rate. A result table is read as one record per row, with the fields its rows share. A unit of a table record with at most 12 words, such as a laboratory value, one vital sign or a medication line, is one result row, read at a glance. A longer unit, such as an examination or ECG excerpt, is read word by word.
 
    Inside a record, only content fields are read; codes, references, time qualifiers and reading guidance are not. A key or a prose field outside these lists is counted and reported, never dropped.
 3. **Each event is charged to an actor.**
@@ -367,18 +367,21 @@ Decided on 2026-12-09. The simulation runs as fast as the model allows and never
    | A report, chart rows, a draft or advice | Reading | — | — |
    | Pharmacist review | — (the physician can see another patient) | — | Reading and deciding |
 
-   The main outcome is physician busy time per encounter, split into talking, reading prose, reading the chart, writing, dictating, editing, looking up, entering and deciding. Patient time and elapsed time are secondary.
+   The main outcome is physician busy time per encounter, split into talking, reading prose, reading note drafts, reading the chart, reading result rows, writing, dictating, editing, pulling copies, looking up, entering and deciding. Patient time and elapsed time are secondary.
 4. **Durations.**
 
    | Action | Duration | Parameter |
    | --- | --- | --- |
    | Consultation and AI intake dialogue | 0.263 s per content word of both speakers + 1.64 s per turn. Turn-taking, pauses and overlap are included. | Fitted on PriMock57 and checked by leave-one-out ([Validation](#validation-on-real-consultations)) |
    | Monologue: C2 dictation, C3 addendum | Words ÷ physician speaking rate | Measured from consultation recordings; no dictation data yet |
-   | Read prose: reports, drafts, advice, returns | New words ÷ prose reading rate | Literature |
-   | Read the chart: views, records, result tables | New words ÷ chart reading rate | Calibrated to ED record review time |
-   | Write: C1 note, edits to a draft | Words ÷ effective writing rate | Calibrated to ED documentation time |
+   | Read prose: reports, advice, returns | New words ÷ prose reading rate | Literature |
+   | Read a note draft: at review, at a rewrite | New words ÷ prose reading rate | Literature; counted as documentation |
+   | Read the chart: views, records, longer table rows | New words ÷ chart reading rate | Calibrated with result rows to ED record review time |
+   | Read result rows: table rows of at most 12 words | Fixed time per new row | Calibrated with the chart reading rate to ED record review time |
+   | Write: C1 note, edits to a draft | New words ÷ effective writing rate | Calibrated to ED documentation time |
+   | Pull: an item copied from own text or pulled from the chart | Fixed time per item | Keystroke-level model: a mental act, a point and a click, 2.65 s (1.35–5.3 s) |
    | Look up: chart, formulary, catalogue | Fixed time per query; the returned rows count as chart reading | Assumed range |
-   | Enter: a diagnosis, a drug line | Fixed time per entry | Assumed range; upper end from ED order-entry time |
+   | Enter: a diagnosis, a drug line | Fixed time per entry | Assumed range; fitted to ED order-entry time by `calibrate` |
    | Decide: each completed physician or pharmacist call | Constant | Sensitivity range; no text measures it. Lower bound 1.35 s, the mental operator of the keystroke-level model. |
    | AI generation | Deployment latency | Parameter |
    | Wait for results | Not charged | The same in all 27 workflows of a case, so it cancels in within-case contrasts |
@@ -409,17 +412,33 @@ The PriMock57 rates were computed on 2026-12-09 from its 57 transcript pairs.
 
 **Calibration.**
 - Calibrate on the unassisted workflow, A1–B1–C1, which is closest to current practice. Its reconstructed EHR time, made up of reading, writing, look-ups and order entry, should fall within the audit-log distribution. Every source case was admitted, so expect it above the median.
-- Physicians write with templates and copied text. The effective writing rate therefore comes from the documentation time; typing speed is only a lower bound.
+- Physicians write with templates and copied text. The copy rule charges that text as pulls, so the writing rate applies to new words only. Typing speed is its lower bound. With speech recognition the effective rate is bounded by the measured speaking rate, so its upper bound is 185 words/min, the upper end of the physician speaking rate.
+- Audit logs count all time in a note as documentation, reading and correcting a draft included (note activity in Iscoe et al. 2024). The scribe trials measure time in the note the same way. So reading a note draft counts as documentation, at the prose reading rate. Reading the intake report and other prose is record review.
+- The audit-log documentation category excludes dictation; `documentation_with_dictation`, which is reported but not calibrated, includes it, because a brief or addendum dictated to a tool is physician time that no audit log sees, and the paper reports both.
+- `calibrate` fits three categories on the A1–B1–C1 runs, each to its audit-log median, by bisection within the parameter ranges. Each category is monotonic in its own parameters.
+
+  | Category | Fitted | Held at the central value |
+  | --- | --- | --- |
+  | Documentation | Writing rate | Seconds per pull, prose reading rate for drafts |
+  | Record review | One factor k: chart reading rate × k, seconds per result row ÷ k | Prose reading rate, seconds per look-up |
+  | Order entry | Seconds per entry | — |
+
+  A fit that cannot meet its target within the ranges stops at the nearer bound and is marked clipped. `--calibrate FITTED` writes a parameter file with the fitted values, marked `calibrated`, and a record of the fit. The committed central values stay unchanged.
 - Audit logs miss time away from the computer, such as talking with the patient. Face-to-face time is checked separately, against the direct-care share and the throughput.
 - The AI workflows are then predictions. Check their direction and size against clinical trials of the same kind of tool, such as ambient scribes for C2 and C3.
 
 **Known bias.** The reconstruction inherits the model's verbosity. If the model writes a longer note or asks longer questions than a physician would, writing and talking times grow with it. MIMIC-IV-Note has no ED physician note to compare lengths against. Report the words spoken, written and read per encounter beside the times. For dialogue, compare the model's turn lengths with the PriMock57 turn lengths.
 
 **Writing, entries and decisions.**
-- Writing counts text that reaches a record: the C1 note, edits to a draft, the assessment, plan and reconciliation notes entered with the diagnosis, the disposition reason and the pharmacist's reason. Per-drug rationales are a study construct that no hospital record keeps, so they are not charged.
-- A C2 brief or C3 addendum is dictation, at the physician speaking rate.
+- Writing counts text that reaches a record: the C1 note, a draft that the physician edits or rewrites, the assessment, plan and reconciliation notes entered with the diagnosis, the disposition reason and the pharmacist's reason. Per-drug rationales are a study construct that no hospital record keeps, so they are not charged.
+- Only new words are typed. Words are compared casefolded, without identifiers. A word is not new when the pair it forms with the word before it, or with a start marker for the first word, occurs in a source:
+  - the role's own earlier responses in the encounter, and for a revision or a rewrite the draft under revision;
+  - for items of a note's Objective section only, the chart text the role has seen so far, because templates pull vital signs and results there. The Subjective is typed even where it restates the chart.
+  - for the same items, each chart-table record in clinical order: name, value, unit, flag and reference range, found by the table's field names. A template pulls a result in that order whatever the order of the table's columns. A record without a name or a value counts in the table's order only.
+- An item is one list entry or one line of a note section, or one line of other free text. An item with at least half of its words not new counts one pull: a copy or template block put in place. Items that a revision or rewrite leaves unchanged cost nothing.
+- A C2 brief or C3 addendum is dictation, at the physician speaking rate. Every dictated word counts: speaking again is not a copy.
 - Each diagnosis and each signed drug line is one structured entry. Each chart query or formulary search is one look-up.
-- A propose or sign call that a catalogue lookup superseded is an order-entry attempt, not a signature. Each name that its lookup added counts as one look-up, and the call that follows carries the entries and the disposition reason.
+- A propose or sign call that a catalogue lookup superseded is an order-entry attempt, not a signature. Each name that its lookup added counts as one look-up, and the call that follows carries the entries and the disposition reason. The attempt's text is no source to copy from, so the reason is typed once.
 - Each completed physician or pharmacist call is one decision, in the manner of the keystroke-level model's mental operator.
 - The note lock in step 7 makes no physician call, so it is not charged. It is the same in every workflow; `DEFAULT_TIMING` charges it as a 10 s attestation.
 - An AI tool's answer costs the deployment latency. The physician waits for the prescribing and documentation tools; that wait is reported apart from active time.
@@ -427,11 +446,18 @@ The PriMock57 rates were computed on 2026-12-09 from its 57 transcript pairs.
 **Output.** `simulator/handoff/timeline.py`; parameters in `simulator/config/timing_parameters.json`.
 
     python -m handoff.timeline RUNS... --parameters config/timing_parameters.json --output timeline.json
+    python -m handoff.timeline RUNS... --calibrate fitted_parameters.json
 
-- Per encounter: a timeline (kind, actor, action, start, end, quantities) and a summary: physician active seconds by kind, waiting for AI, patient seconds, pharmacist seconds, elapsed seconds, the quantities behind them, and the `DEFAULT_TIMING` seconds of the same run.
+To fit and report a completed comparison in one command, pass the final batch directory of each part:
+
+    python -m handoff.timeline --final-batches PART1 PART2 PART3 --calibrate fitted_parameters.json --output timeline.json
+
+Each directory contains `specification.json` and `batch_summary.json`. The recovery plan selects the latest recorded attempt for each assignment. The report counts final assignments with and without a saved trace. Its timelines and paired contrasts use the fitted parameters.
+
+- Per encounter: a timeline (kind, actor, action, start, end, quantities) and a summary: physician active seconds by kind, the audit-log categories, documentation with dictation, waiting for AI, patient seconds, pharmacist seconds, elapsed seconds, the quantities behind them, and the `DEFAULT_TIMING` seconds of the same run.
 - Elapsed time places the actions in call order without overlap. Each dialogue phase is placed before the first call made in it.
-- Audit-log categories for calibration: documentation is writing and editing; record review is reading and look-ups; order entry is structured entries. The report sets the A1–B1–C1 medians beside the audit-log medians.
-- Contrasts: for each factor and pair of levels, the difference in physician active time between runs of one case that share the other two factors. Cases weigh equally. Each of the draws takes one parameter set for every run, so shared uncertainty cancels. When every disease group holds at least two contributing cases, each draw also resamples cases within groups, as the study's stratified bootstrap does; otherwise the interval covers parameter uncertainty only. The report gives the central difference, a 95% interval, the share of draws with the same sign, and whether the sign agrees with `DEFAULT_TIMING`.
+- Audit-log categories for calibration: documentation is reading note drafts, writing, editing and pulls; record review is other reading, result rows and look-ups; order entry is structured entries. Dictation is in no category; documentation with dictation adds it to documentation. The report sets the A1–B1–C1 medians beside the audit-log medians, and the median of documentation with dictation beside them.
+- Contrasts: for each factor and pair of levels, the difference in physician active time between runs of one case that share the other two factors. Cases weigh equally. Each of the draws takes one parameter set for every run, so shared uncertainty cancels. When every disease group holds at least two contributing cases, each draw also resamples cases within groups, as the study's stratified bootstrap does; otherwise the interval covers parameter uncertainty only. The report gives the central difference, a 95% interval, the share of draws with the same sign, and whether the sign agrees with `DEFAULT_TIMING`. Beside it, each contrast gives the same for documentation and documentation with dictation, from the same draws, without the `DEFAULT_TIMING` comparison.
 - Parameters have a central value and a range, drawn from a triangular distribution. The dialogue coefficients are drawn independently, which widens their interval slightly.
 - The reconstruction is an offline step over traces and does not change the simulation. Its tests use fictional fixtures only (`tests/test_timeline.py`).
 - Timelines of MIMIC cases are MIMIC-derived data. They stay in the authorized environment.
@@ -478,7 +504,7 @@ EDSim studies flow and crowding; this study studies physician work and its accur
 | Lever | Method | Status |
 | --- | --- | --- |
 | Validated models | Where real recordings exist, choose the text-to-time model by leave-one-out error, as for dialogue above. | Built for dialogue (`tools/primock57_timing.py`) |
-| Calibration to aggregates | Where only aggregates exist, as for EHR time, fit the parameter on A1–B1–C1 against the audit-log distribution. | The report sets the baseline beside the audit logs; the fit needs the trial's traces |
+| Calibration to aggregates | Where only aggregates exist, as for EHR time, fit the parameter on A1–B1–C1 against the audit-log distribution. | Built (`calibrate`); the report sets the baseline beside the audit logs. The fit needs the formal run's A1–B1–C1 encounters. |
 | Propagated uncertainty | Draw each parameter over its range, centred on the measured or literature value. One draw serves all 27 workflows of a case, so shared uncertainty cancels in within-case contrasts. | Built (`handoff/timeline.py`) |
 | Contrast report | For each contrast, report the central difference, an interval over parameter draws and, with enough cases, over cases, and the share of draws in which the sign holds. | Built |
 | Deciding parameter | Vary one parameter at a time across its range, and name the parameter that can flip each contrast. A real pilot then knows what to measure. | Planned |
@@ -533,4 +559,4 @@ Steps 1 and 2 are built and tested with fictional fixtures and fake clients. Rea
 | 6. Refactor | The harness, model-precision, software-engineering and visualization work of [ENGINEERING.md](ENGINEERING.md), after the chain runs end to end in steps 2 and 5. | Each refactor leaves the trace checks and the report unchanged on the same frozen inputs, or states what it changes. |
 | 7. Verifier v3 | Built (2026-12-09): `note_verifier.py` (`document_fact_verification_v3`) with closed-world evidence registry, rule checks, commit drift, checklist omission/contradiction, item-level invention/boundary-leak checks, lightweight provenance, pluggable independent judge cache and 5-error synthetic injection harness ([NOTE_VERIFIER.md](NOTE_VERIFIER.md)). | All five injected note error types are detected on fictional traces; pilot on the 15-encounter local trial and stratified human audit follow. |
 | 8. Formal runs | Paired within-case contrasts built (`ed_metrics.medication_name_paired_contrasts`, wired into `emergency_v2.paired_contrasts`). Choose the run size from the trial, with the assigned-diagnosis subset. | The report gives stratified bootstrap intervals for every factor contrast. |
-| 9. Phase 2 | Hospital accounts and stored pharmacist reviews, if adopted. Then the efficiency work: the same-model, swapped-model and null-tool controls and the shift model ([Workload and human–AI attribution](#workload-and-humanai-attribution)). The post-hoc timeline reconstruction is already built (`handoff/timeline.py`); its two calibration-pending parameters are fitted on the trial's A1–B1–C1 runs. | As stated in that section. |
+| 9. Phase 2 | Hospital accounts and stored pharmacist reviews, if adopted. Then the efficiency work: the same-model, swapped-model and null-tool controls and the shift model ([Workload and human–AI attribution](#workload-and-humanai-attribution)). The post-hoc timeline reconstruction is already built (`handoff/timeline.py`); `--calibrate` fits its calibration-pending parameters and the entry time on the A1–B1–C1 runs. | As stated in that section. |
