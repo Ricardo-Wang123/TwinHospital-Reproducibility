@@ -37,6 +37,8 @@ A service counts as running only while its pid file names a process whose comman
 
 Observation snapshots read the scope column types once per database object. They filter integer and character columns directly. On an idle, populated instance, run `.venv/bin/python tools/snapshot_equivalence.py` from `simulator/` with the project's environment. It compares both queries for each encounter and each patient alone, including patients without an encounter. It prints counts and differing table names. Exit status 0 means all scopes matched, 1 means snapshots differed, and 2 means the comparison could not finish.
 
+Native writes still run one at a time per instance. Gateway journal entries from other workers can appear between a native request's intent and outcome. The audit pairs native entries by request ID and gateway entries by run and action ID. Each journal append holds a file lock and completes its `fsync` before returning.
+
 ## Ports and state
 
 | Service | Port |

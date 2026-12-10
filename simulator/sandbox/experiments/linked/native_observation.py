@@ -228,6 +228,7 @@ class CaptureSession:
         name='observation-global-write.lock' if project=='twinhospital-exp' else f'observation-global-write.{project}.lock'
         self.lock_path=getattr(self.db,'deployment_dir',DEPLOY)/'runtime'/name
         self.clock_id='observation-monotonic-'+secrets.token_hex(8);self.origin=time.monotonic();self._thread_lock=threading.RLock()
+        self._journal_lock=threading.Lock()
     @contextmanager
     def lock(self):
         with self._thread_lock:
@@ -235,7 +236,7 @@ class CaptureSession:
             try:acquire_exclusive(fd);yield
             finally:os.close(fd)
     def log(self,event,**fields):
-        with self._thread_lock:
+        with self._journal_lock:
             row={'event':event,'at':utc(),'clock_id':self.clock_id,'elapsed_seconds':time.monotonic()-self.origin,**fields}
             data=(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n').encode()
             fd=os.open(self.journal,os.O_CREAT|os.O_APPEND|os.O_WRONLY,0o600)
