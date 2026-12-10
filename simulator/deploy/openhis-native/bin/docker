@@ -1,0 +1,3 @@
+#!/bin/sh
+# Docker stand-in for hosts without Docker: put this folder first on PATH. See ../README.md.
+exec /usr/bin/python3 -I -S "${0%/*}/../docker_shim.py" "$@"

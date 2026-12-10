@@ -1,0 +1,59 @@
+# Native OpenHIS without Docker
+
+This folder runs the OpenHIS experiment deployment on a Linux host without Docker, such as a GPU server that is itself a container. `bin/docker` is a stand-in for the few Docker calls that `deploy/openhis-experiment/manage.py` and `native_observation.py` make. It starts the same three services natively, PostgreSQL 16, the OpenHIS backend jar on Java 17 and an nginx gateway built from `proxy.conf`, all on 127.0.0.1. Any other Docker command fails with exit status 2.
+
+The simulator code is unchanged, so run fingerprints (`run_batch.code_fingerprint()`) equal those of a Docker deployment. [Docker deployment](../openhis-experiment/compose.yaml) · [OpenHIS runtime](../../../openhis/README.md)
+
+## Install
+
+Run `install.sh` as root on Ubuntu 24.04. It installs PostgreSQL 16, OpenJDK 17 and nginx without starting a system service or a default cluster. It also generates the `en_US.UTF-8` locale of the seed database, creates the PostgreSQL account (`thpg`) and creates the state folder. Packages live on the host's own disk, so run it again after the host or container is rebuilt.
+
+## Use
+
+Put `bin/` first on `PATH` and set the usual variables. Every `handoff.run` step and `manage.py` command then works as with Docker.
+
+```sh
+export PATH="$PWD/deploy/openhis-native/bin:$PATH"            # from simulator/
+export TH_OPENHIS_ASSETS=/path/to/openhis-reader
+export TH_OPENHIS_PROJECT=twinhospital-exp-smoke-example TH_OPENHIS_PORT=28150
+python3 deploy/openhis-experiment/manage.py up
+```
+
+| Docker deployment | Native stand-in |
+| --- | --- |
+| `postgres:16.2` image and its data volume | Distribution PostgreSQL 16, one cluster per project in `pgdata/`, run by `thpg` |
+| `upgrade` service | `openhis-seed/run-upgrades.sh` on every `up` |
+| `eclipse-temurin:17-jre` backend | Distribution OpenJDK 17 with the backend command and environment read from `compose.yaml` |
+| `nginx:1.27-alpine` gateway | Distribution nginx with `proxy.conf`, listening on the project's port |
+| Isolated Docker networks | Loopback ports only |
+| Compose labels | `project.json`, which records the `compose.yaml` path of the first `up` |
+
+A project's first `up` binds it to the checkout that ran it, as Compose labels do. `manage.py` refuses that project from any other checkout.
+
+## Ports and state
+
+| Service | Port |
+| --- | --- |
+| Gateway | `TH_OPENHIS_PORT` = 28000 + n |
+| PostgreSQL | 41000 + n |
+| Backend | 42000 + n |
+
+Projects other than `twinhospital-exp` need a name `twinhospital-exp-smoke-*` and a gateway port in 28082–28199 (`native_his.isolated_port`). Each project keeps its state in `TH_NATIVE_STATE/<project>/` (default `/srv/twinhospital-native/projects`): `project.json`, `pgdata/`, `pglog/`, `backend/`, `nginx/`, `logs/` and the pid files. Folders are mode 0711, and `pgdata/` and `pglog/` belong to `thpg`, because PostgreSQL refuses to run as root.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TH_NATIVE_STATE` | `/srv/twinhospital-native/projects` | Project state |
+| `TH_NATIVE_PGBIN` | `/usr/lib/postgresql/16/bin` | PostgreSQL programs |
+| `TH_NATIVE_PG_USER` | `thpg` | Account that runs PostgreSQL |
+
+`manage.py stop` (`docker compose stop`) stops the gateway, the backend and PostgreSQL, and keeps the state.
+
+## Batches
+
+| Tool | Use |
+| --- | --- |
+| `simulator/tools/native_batch.sh BATCH PORT BUNDLE [options]` | Configures an ED comparison batch, provisions its own instance, applies extra diagnosis SQL and checks its row count, then runs check, run, status, audit and report. |
+| `simulator/tools/native_concurrency_test.sh TAG N OFFSET PORT [options]` | Runs N such batches at once on small bundles packed from the manifest and samples the load. |
+| `simulator/tools/native_load_sampler.py` | Writes runner, OpenHIS and vLLM load to JSONL: CPU, memory, queue, tokens, prefix cache and GPU. It records numbers only. |
+
+One batch runs in one runner process, which uses at most about one CPU core. One instance holds one batch's observation session. For more throughput, run several batches at once, each on its own instance and port.
