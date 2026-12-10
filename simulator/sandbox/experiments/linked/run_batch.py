@@ -110,9 +110,11 @@ def record_batch_event(path, event, **fields):
         os.fsync(stream.fileno())
 
 
-def code_fingerprint():
-    linked = Path(__file__).resolve().parent
-    simulator = linked.parents[2]
+def code_fingerprint(release_root: Path | None = None) -> dict[str, str]:
+    simulator = Path(__file__).resolve().parents[3] if release_root is None else release_root.resolve() / 'simulator'
+    linked = simulator / 'sandbox/experiments/linked'
+    if not (linked / 'run_batch.py').is_file():
+        raise ValueError('Expected a release containing the linked runner.')
     hashes = {}
     for package in ('agents', 'handoff', 'results', 'sandbox', 'tools'):
         for source in sorted((simulator / package).rglob('*.py')):

@@ -207,6 +207,18 @@ The retry limit covers the whole chain. Each plan row records `prior_technical_a
 
 The dispatcher holds one encounter directory lock while it opens the journal, runs the encounter, handles a failure and records the attempt. A forked helper can keep its descriptor open while the owning process releases the lock.
 
+**Previewing the selection**
+
+Run `python -B -m handoff.run --config RUN plan-recovery --preview`. Add `--amendment NAME` to apply its registered selection rule. On an analysis checkout, `--preview-release ROOT` uses the frozen execution release for the planner’s code-hash checks. A finished tip reports zero selected assignments.
+
+| JSON field | Meaning |
+| --- | --- |
+| `source_statuses` · `recovery_reasons` | Counts among selected assignments. |
+| `selected_assignments` | Number of selected pairs. |
+| `selected_pairs_sha256` | SHA-256 of the UTF-8 compact JSON array of `[case_id,profile]` pairs sorted by case ID and profile. The encoding preserves Unicode and has no trailing newline. |
+
+`--preview-output FILE` also publishes the sorted assignment rows to a new mode-0600 file outside the checkout. It implies `--preview`. The terminal receives only the counts and digest.
+
 **Running the recovery batch**
 - It copies the source batch's frozen intake reports, so all workflows of a case keep one shared report.
 - The runner refuses a recovery batch whose specification differs from the source in anything other than the batch name and the dispatch window. That includes the code hashes, so do not change the code between a batch and its recovery, except through a registered code amendment. [Module](sandbox/experiments/linked/batch_recovery.py)

@@ -267,7 +267,47 @@ SHARED_PATH_FIELDS = ('manifest', 'provider_config', 'key_file', 'openhis_assets
 FRESH_FIELDS = {'batches': 'batches', 'model_evidence': 'model_calls', 'launcher_state': 'handoff_runs'}
 
 
-def plan_recovery(config, batch_name, output, amendment=None):
+def _write_preview_list(path: Path, rows: list[dict]) -> None:
+    target = path.resolve()
+    if target.is_relative_to(CHECKOUT) or path.absolute().is_relative_to(CHECKOUT):
+        raise ValueError('Keep the private preview output outside the checkout.')
+    # Publish a complete private file. An existing name (including a symlink) is never replaced.
+    fd, temporary = tempfile.mkstemp(dir=target.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            json.dump(rows, stream, ensure_ascii=False, indent=2)
+            stream.write('\n')
+        os.link(temporary, path)
+    finally:
+        os.unlink(temporary)
+
+
+def _preview_recovery(batch: Path, amendment: str | None, output: Path | None, release: Path | None) -> None:
+    from sandbox.experiments.linked.batch_recovery import preview_assignments
+    from sandbox.experiments.linked.outcomes import STATUS_RULES
+
+    try:
+        rows = sorted(preview_assignments(batch, amendment, release), key=lambda r: (r['case_id'], r['profile']))
+        pairs = [(r['case_id'], r['profile']) for r in rows]
+        payload = json.dumps(pairs, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        counts = Counter(r['source_status'] if r['source_status'] in STATUS_RULES else 'unknown' for r in rows)
+        summary = {'source_statuses': counts, 'recovery_reasons': Counter(r['recovery_reason'] for r in rows),
+                   'selected_assignments': len(rows), 'selected_pairs_sha256': sha256(payload).hexdigest()}
+    except Exception:
+        # A trace filename or a missing dictionary key can contain a case identifier.
+        raise ValueError('Recovery preview refused. Check the source batch, amendment and release.') from None
+    if output is not None:
+        try:
+            _write_preview_list(output, rows)
+        except OSError:
+            raise ValueError('Cannot publish the private preview list. Use a new file in an existing directory.') from None
+    print(json.dumps(summary, sort_keys=True))
+
+
+def plan_recovery(config: RunConfig, batch_name: str | None = None, output: Path | None = None,
+                  amendment: str | None = None, *, preview: bool = False, preview_output: Path | None = None,
+                  preview_release: Path | None = None) -> None:
     """Write a run configuration whose batch reruns the closed batch's unfinished assignments.
 
     With ``amendment``, the batch runs under that registered code change and also reruns the
@@ -279,6 +319,12 @@ def plan_recovery(config, batch_name, output, amendment=None):
     if (config.mode != 'comparison' or config.scenario_design not in ED_DESIGNS
             or not config.fields.get('medication_names_only')):
         raise ValueError('Recovery batches apply to ED medication-name comparisons.')
+    if preview or preview_output is not None:
+        return _preview_recovery(config.batch, amendment, preview_output, preview_release)
+    if preview_release is not None:
+        raise ValueError('--preview-release requires a preview.')
+    if batch_name is None or output is None:
+        raise ValueError('Give --batch and --output to prepare a recovery configuration.')
     if not re.fullmatch('[A-Za-z0-9_-]{1,90}', batch_name) or batch_name == config.name:
         raise ValueError('Give the recovery batch a new safe name.')
     plan = build_plan(config.batch, amendment=amendment)
@@ -329,9 +375,14 @@ def main():
                        'no unresolved request left a native effect. Dispatches nothing.')
     recovery_parser = actions.add_parser('plan-recovery', help='Prepare a new ED run configuration whose batch '
                                          'reruns the closed batch’s assignments that have no final result.')
-    recovery_parser.add_argument('--batch', required=True, help='Name of the new recovery batch.')
-    recovery_parser.add_argument('--output', required=True, type=Path,
+    recovery_parser.add_argument('--batch', help='Name of the new recovery batch.')
+    recovery_parser.add_argument('--output', type=Path,
                                  help='New directory for the recovery run configuration.')
+    recovery_parser.add_argument('--preview', action='store_true', help='Print selected counts and pair digest.')
+    recovery_parser.add_argument('--preview-output', type=Path, metavar='FILE',
+                                 help='Also publish the selected assignment rows privately. Implies --preview.')
+    recovery_parser.add_argument('--preview-release', type=Path, metavar='ROOT',
+                                 help='Check amendment hashes against this frozen release during preview.')
     from sandbox.experiments.linked.batch_recovery import AMENDMENTS
     recovery_parser.add_argument('--amendment', choices=sorted(AMENDMENTS),
                                  help='Run the recovery batch under this registered code change, and also rerun '
@@ -354,6 +405,13 @@ def main():
                                help='Run configuration of another part of the same ED medication-name comparison, '
                                     'each with its own cases; repeat for each part. Needs --output.')
     args = parser.parse_args()
+    if args.action == 'plan-recovery' and (args.preview or args.preview_output is not None):
+        try:
+            cfg = RunConfig(args.config)
+        except Exception:
+            raise ValueError('Cannot read the source run configuration for preview.') from None
+        return plan_recovery(cfg, amendment=args.amendment, preview=True,
+                             preview_output=args.preview_output, preview_release=args.preview_release)
     cfg = RunConfig(args.config)
     if 'openhis_assets' in cfg.fields:
         os.environ['TH_OPENHIS_ASSETS'] = str(cfg.path('openhis_assets'))
@@ -362,7 +420,7 @@ def main():
     if args.action == 'set-key':
         return save_key(cfg.path('key_file'))
     if args.action == 'plan-recovery':
-        return plan_recovery(cfg, args.batch, args.output, amendment=args.amendment)
+        return plan_recovery(cfg, args.batch, args.output, amendment=args.amendment, preview_release=args.preview_release)
     if args.action == 'reconcile':
         from .native_reconcile import reconcile
         return reconcile(cfg)

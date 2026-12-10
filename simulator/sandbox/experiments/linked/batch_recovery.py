@@ -389,7 +389,7 @@ def planned_pairs(spec):
     return pairs
 
 
-def _amendment_scope(batch: Path, spec: dict, name: str) -> tuple[
+def _amendment_scope(batch: Path, spec: dict, name: str, release: Path | None) -> tuple[
         dict, list[Path], dict[Assignment, AssignmentAttempts], dict[Assignment, int]]:
     """The declared amendment, the lineage, each assignment's attempts along it with whether the
     change could have altered them, and the assignments it could have altered."""
@@ -398,7 +398,8 @@ def _amendment_scope(batch: Path, spec: dict, name: str) -> tuple[
         raise ValueError(f'Unknown code amendment: {name}')
     from .run_batch import code_fingerprint
 
-    source, current = spec.get('code_hashes') or {}, code_fingerprint()
+    source = spec.get('code_hashes') or {}
+    current = code_fingerprint() if release is None else code_fingerprint(release)
     changed = {key for key in set(source) | set(current) if source.get(key) != current.get(key)}
     if not changed:
         raise ValueError('The code still matches the source batch; there is no amendment to declare.')
@@ -425,7 +426,7 @@ def _amendment_scope(batch: Path, spec: dict, name: str) -> tuple[
     return declared, batches, history, affected
 
 
-def continued_amendment(spec):
+def continued_amendment(spec: dict, release: Path | None = None) -> dict | None:
     """The code amendment that a recovery of this batch continues under, or None.
 
     A batch that ran under a declared amendment passes the declaration on to its own recovery, which runs the
@@ -437,7 +438,7 @@ def continued_amendment(spec):
         return None
     from .run_batch import code_fingerprint
 
-    current = code_fingerprint()
+    current = code_fingerprint() if release is None else code_fingerprint(release)
     if any(current.get(key) != declared['code_hashes'].get(key) for key in declared['files']):
         raise ValueError(f'The batch ran under code amendment {declared["id"]}; recover it with the code of '
                          'that amendment.')
@@ -451,6 +452,15 @@ def build_plan(batch: Path, amendment: str | None = None) -> dict:
     covers the whole comparison: each assignment's latest record anywhere in the lineage, and every
     assignment whose attempts the change could have altered is rerun.
     """
+    return _plan(batch, amendment, allow_empty=False, release=None)
+
+
+def preview_assignments(batch: Path, amendment: str | None = None, release: Path | None = None) -> list[dict]:
+    """Apply the same planner, including code checks, to a possibly finished tip."""
+    return _plan(batch, amendment, allow_empty=True, release=release)['assignments']
+
+
+def _plan(batch: Path, amendment: str | None, *, allow_empty: bool, release: Path | None) -> dict:
     batch = Path(batch).resolve()
     spec_path, summary_path = batch / 'specification.json', batch / 'batch_summary.json'
     if not summary_path.is_file():
@@ -466,11 +476,11 @@ def build_plan(batch: Path, amendment: str | None = None) -> dict:
     retries = ((spec.get('execution_policy') or {}).get('technical_attempt_recovery') or {}).get(
         'maximum_fresh_retries_per_assignment', 0)
     if amendment is None:
-        declared, affected, pairs = continued_amendment(spec), {}, planned_pairs(spec)
+        declared, affected, pairs = continued_amendment(spec, release), {}, planned_pairs(spec)
         before = technical_attempts_before(spec)
         history = histories([(batch, summary)])
     else:
-        declared, batches, history, affected = _amendment_scope(batch, spec, amendment)
+        declared, batches, history, affected = _amendment_scope(batch, spec, amendment, release)
         pairs = planned_pairs(_read(batches[0] / 'specification.json'))
     recorded = {}
 
@@ -514,7 +524,7 @@ def build_plan(batch: Path, amendment: str | None = None) -> dict:
     if overrun:
         raise ValueError(f'{overrun} assignments outside the amendment completed only after more technical '
                          f'retries than the limit of {retries}. Decide how to count them before planning.')
-    if not rows:
+    if not rows and not allow_empty:
         raise ValueError('Every planned assignment already has a final result; nothing to recover.')
     intake = batch / 'intake_reports'
     reports = ({path.name: file_sha256(path) for path in sorted(intake.glob('*.json'))}
