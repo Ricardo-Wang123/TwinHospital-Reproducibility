@@ -17,7 +17,7 @@ the amendment's files may then differ from the source code, and the plan also re
 every assignment whose recorded attempts the change could have altered. The rule
 looks at how an attempt ran, never at its clinical result.
 """
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -27,6 +27,7 @@ import re
 import shutil
 from typing import Any
 
+from .attempt_view import Assignment, AssignmentAttempts, IndexedAttempt, histories
 from .outcomes import classify
 
 PLAN_VERSION = 'twinhospital.interrupted-assignment-recovery/1'
@@ -255,15 +256,6 @@ def _technical_failure(attempt: dict[str, Any]) -> bool:
     return classify(attempt).technical_failure
 
 
-def _attempts(summary):
-    """Each recorded attempt of each assignment in a batch summary, earliest first."""
-    for case in summary['cases']:
-        earlier = case.get('prior_attempts') or {}
-        for label, record in case['attempts'].items():
-            for attempt in [*earlier.get(label, []), record]:
-                yield (case['case_id'], label), attempt
-
-
 def lineage(batch):
     """The batch directories of a recovery lineage, from its first batch to this one."""
     chain = [Path(batch).resolve()]
@@ -276,13 +268,14 @@ def lineage(batch):
         chain.append(Path(plan['source_batch']).resolve())
 
 
-def lineage_attempts(batches):
-    """Every recorded attempt of each assignment along the batches, earliest first, with its batch."""
-    history = defaultdict(list)
-    for batch in batches:
-        for key, attempt in _attempts(_read(Path(batch) / 'batch_summary.json')):
-            history[key].append((Path(batch), attempt))
-    return history
+def _histories(batches: list[Path]) -> dict[Assignment, AssignmentAttempts]:
+    return histories((batch, _read(batch / 'batch_summary.json')) for batch in batches)
+
+
+def lineage_attempts(batches: list[Path]) -> dict[Assignment, list[tuple[Path, dict]]]:
+    """Every recorded attempt of each assignment, earliest first, with its batch."""
+    return {key: [(item.batch, item.record) for item in (*attempts.prior, attempts.latest)]
+            for key, attempts in _histories(batches).items()}
 
 
 def technical_attempts_before(spec):
@@ -396,7 +389,8 @@ def planned_pairs(spec):
     return pairs
 
 
-def _amendment_scope(batch, spec, name):
+def _amendment_scope(batch: Path, spec: dict, name: str) -> tuple[
+        dict, list[Path], dict[Assignment, AssignmentAttempts], dict[Assignment, int]]:
     """The declared amendment, the lineage, each assignment's attempts along it with whether the
     change could have altered them, and the assignments it could have altered."""
     rule = AMENDMENTS.get(name)
@@ -416,10 +410,14 @@ def _amendment_scope(batch, spec, name):
                if workflows is None
                or ((profile.get('conditions') or {}).get('preconsult') or {}).get('workflow') in workflows}
     batches = lineage(batch)
-    history = {key: [(where, attempt, altered is not None and key[1] in readers and altered(where, attempt))
-                     for where, attempt in entries]
-               for key, entries in lineage_attempts(batches).items()}
-    affected = {key for key, entries in history.items() if any(hit for _, _, hit in entries)}
+    history = _histories(batches)
+    affected = {}
+    if altered is not None:
+        for key, attempts in history.items():
+            if key[1] in readers:
+                for index, item in enumerate((*attempts.prior, attempts.latest)):
+                    if altered(item.batch, item.record):
+                        affected.setdefault(key, index)
     declared = {'id': name, 'change': rule['change'], 'rerun': rule['rerun'], 'files': list(rule['files']),
                 'source_code_hashes': {key: source.get(key) for key in rule['files']},
                 'code_hashes': {key: current.get(key) for key in rule['files']},
@@ -446,7 +444,7 @@ def continued_amendment(spec):
     return declared
 
 
-def build_plan(batch, amendment=None):
+def build_plan(batch: Path, amendment: str | None = None) -> dict:
     """Plan a recovery batch from a closed batch: rerun only assignments without a final result.
 
     With ``amendment``, the recovery batch runs under that registered code change. The plan then
@@ -468,44 +466,43 @@ def build_plan(batch, amendment=None):
     retries = ((spec.get('execution_policy') or {}).get('technical_attempt_recovery') or {}).get(
         'maximum_fresh_retries_per_assignment', 0)
     if amendment is None:
-        declared, affected, pairs = continued_amendment(spec), set(), planned_pairs(spec)
+        declared, affected, pairs = continued_amendment(spec), {}, planned_pairs(spec)
         before = technical_attempts_before(spec)
-        history = defaultdict(list)
-        for key, attempt in _attempts(summary):
-            history[key].append((batch, attempt, False))
+        history = histories([(batch, summary)])
     else:
         declared, batches, history, affected = _amendment_scope(batch, spec, amendment)
         pairs = planned_pairs(_read(batches[0] / 'specification.json'))
     recorded = {}
 
-    def failures_before(key, entries, index):
+    def failures_before(key: Assignment, entries: tuple[IndexedAttempt, ...], index: int) -> int:
         """Technical failures of an assignment before its attempt ``entries[index]``. For the batches
         before that attempt's batch, the count its own plan recorded, which an earlier amendment may
         have reduced; counted along the lineage when the plan recorded none."""
-        where = entries[index][0]
+        where = entries[index].batch
         if where not in recorded:
             recorded[where] = _recorded_priors(where)
         prior = (recorded[where] or {}).get(key)
         if prior is None:
-            return sum(_technical_failure(attempt) for _, attempt, _ in entries[:index])
-        return prior + sum(_technical_failure(attempt) for there, attempt, _ in entries[:index] if there == where)
+            return sum(_technical_failure(item.record) for item in entries[:index])
+        return prior + sum(_technical_failure(item.record) for item in entries[:index] if item.batch == where)
 
     rows, kept, overrun = [], Counter(), 0
     for case_id, label in pairs:
         key = (case_id, label)
-        entries = history.get(key)
-        if not entries:
+        attempts = history.get(key)
+        if attempts is None:
             raise ValueError('The batch summary lacks a planned assignment.')
-        latest, record = entries[-1][0], entries[-1][1]
+        latest, record = attempts.latest.batch, attempts.latest.record
+        entries = (*attempts.prior, attempts.latest)
         if key in affected:
             # The new code reruns it from its first altered attempt; earlier failures still count.
             reason = 'amendment_rerun'
-            prior = failures_before(key, entries, next(index for index, (_, _, hit) in enumerate(entries) if hit))
+            prior = failures_before(key, entries, affected[key])
         else:
             earlier = (before.get(key, 0) if amendment is None else failures_before(
-                key, entries, next(index for index, (where, _, _) in enumerate(entries) if where == latest)))
+                key, entries, next(index for index, item in enumerate(entries) if item.batch == latest)))
             reason = recovery_reason(record, retries, earlier)
-            prior = earlier + sum(_technical_failure(attempt) for where, attempt, _ in entries if where == latest)
+            prior = earlier + sum(_technical_failure(item.record) for item in entries if item.batch == latest)
             if reason is None and amendment is not None and record.get('status') == 'completed' and prior > retries:
                 overrun += 1
         if reason is None:

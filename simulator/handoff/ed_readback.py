@@ -2,7 +2,9 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+from collections.abc import Iterable, Iterator
 
+from sandbox.experiments.linked.attempt_view import batch_assignments
 from sandbox.experiments.linked.outcomes import classify, StatusClass
 from sandbox.experiments.linked.contracts import digest, runtime_case
 from sandbox.experiments.linked.ed_destination import OPERATION as DISPOSITION_OPERATION
@@ -14,7 +16,8 @@ def read(path):
     return Path(path).read_text(encoding='utf-8')
 
 
-def recorded_runs(batch, case_rows, *, include_prior=True):
+def recorded_runs(batch: Path, case_rows: Iterable[dict], *, include_prior: bool = True
+                  ) -> Iterator[tuple[dict, dict, Path, dict]]:
     paths = {r['case_id']: Path(r['path']) for r in case_rows}
     summary = json.loads(read(batch / 'batch_summary.json'))
     specification = json.loads(read(batch / 'specification.json'))
@@ -22,13 +25,9 @@ def recorded_runs(batch, case_rows, *, include_prior=True):
     if design not in DESIGNS:
         raise ValueError('Expected a frozen ED specification')
     seen = set()
-    for result in summary['cases']:
-        cid = result['case_id']
-        history = result.get('prior_attempts', {}) if include_prior else {}
-        records = ((profile, record)
-                   for profile, last in result.get('attempts', {}).items()
-                   for record in [*history.get(profile, []), last])
-        for profile, record in records:
+    for attempts in batch_assignments(batch, summary, include_prior=include_prior, allow_missing_index=True):
+        for item in (*attempts.prior, attempts.latest):
+            cid, profile, record = item.case_id, item.profile, item.record
             if not record.get('result_path'):
                 continue
             number = record.get('attempt_number', 1)

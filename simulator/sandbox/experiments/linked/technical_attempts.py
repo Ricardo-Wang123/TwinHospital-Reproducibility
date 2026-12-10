@@ -1,6 +1,10 @@
 """Retain incomplete technical attempts separately from verified ED outputs."""
 
+from pathlib import Path
+
+from .attempt_view import batch_assignments
 from .contracts import WorkflowFailure
+from .outcomes import classify, StatusClass
 
 
 POLICY = {
@@ -38,21 +42,17 @@ def fresh_retry_reason(run):
     return None
 
 
-def archive(cases, capture):
+def archive(cases: list[dict], capture: dict | None, *, batch: Path = Path('.')) -> dict:
     """Index private evidence without assigning a paper metric or a clinical verdict."""
     rows = []
-    for case in cases:
-        history = case.get('prior_attempts', {})
-        for profile, last in case['attempts'].items():
-            for attempt in [*history.get(profile, []), last]:
-                if (attempt['status'] == 'completed' and not attempt.get('invalidated')
-                        and not (attempt.get('dispatch_number', 1) > 1
-                                 or attempt.get('execution_signals'))):
-                    continue
-                rows.append({'case_id': case['case_id'], 'profile': profile,
-                             'selected_for_report': (attempt is last and attempt['status'] == 'completed'
-                                                     and not attempt.get('invalidated')),
-                             'attempt': attempt})
+    for attempts in batch_assignments(batch, {'cases': cases}):
+        for item in (*attempts.prior, attempts.latest):
+            record = item.record
+            completed = classify(record).status_class == StatusClass.COMPLETED and not record.get('invalidated')
+            if completed and not (record.get('dispatch_number', 1) > 1 or record.get('execution_signals')):
+                continue
+            rows.append({'case_id': item.case_id, 'profile': item.profile,
+                         'selected_for_report': item is attempts.latest and completed, 'attempt': record})
     return {'policy': POLICY, 'native_observation': capture,
             'native_observation_journal': 'native_observation/observation_intents.jsonl',
             'dispatcher_journal': 'batch_sessions.jsonl', 'attempts': rows}

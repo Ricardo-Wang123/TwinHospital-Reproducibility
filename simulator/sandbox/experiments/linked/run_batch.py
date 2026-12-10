@@ -695,7 +695,7 @@ def close_interrupted_batch(args, specification, acceptance, cases, ledger):
                    'clinical_evaluation': specification['clinical_evaluation']}
         if args.medication_names_only:
             name = 'technical_attempts.private.json'
-            _atomic(batch_root/name, technical_attempts.archive(results, native))
+            _atomic(batch_root/name, technical_attempts.archive(results, native, batch=batch_root))
             summary['private_technical_attempts'] = name
         _atomic(batch_root/'batch_summary.json', summary)
         record_batch_event(session_log, 'batch_session_finished', session_id=session_id,
@@ -1015,7 +1015,7 @@ def main():
                    'clinical_evaluation': specification['clinical_evaluation']}
         if args.medication_names_only:
             name = 'technical_attempts.private.json'
-            _atomic(batch_root/name, technical_attempts.archive(results, summary['native_observation']))
+            _atomic(batch_root/name, technical_attempts.archive(results, summary['native_observation'], batch=batch_root))
             summary['private_technical_attempts'] = name
         _atomic(batch_root/'batch_summary.json', summary)
         record_batch_event(session_log, 'batch_session_finished', session_id=session_id,

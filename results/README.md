@@ -47,6 +47,8 @@ For `emergency-v3` runs, `handoff.run report` accepts `--reference` (source diag
 - Under `encounter_anomalies_per_assignment_v1` only a model service interruption, an OpenHIS write or readback anomaly and the rate breaker (`encounter_anomaly_rate`) halt. A model call that returned an unusable response counts as a model output format anomaly (`model_output_length_limit`, `model_output_channel_invalid`), and its attempt stays a final failure.
 - `app_iii_workflow_anomalies` counts the encounter anomalies that the dispatcher recorded without halting, by category and reason code. Each attempt counts once, and an anomaly that tripped the breaker counts too. A batch under the first-anomaly policy reports `not_recorded_by_policy`.
 
+The final-attempt view follows the batch indexes in lineage order. A later indexed attempt replaces the earlier one even when the later attempt has no trace. Timeline coverage counts that assignment under `without_trace`.
+
 **Interrupted comparisons.** A name-based report on a recovery batch covers the whole source comparison.
 - Each planned assignment appears once. Its row comes from the last batch that ran it, and a recovered row records `recovered_in_batch` and its `source_status`.
 - The denominator stays the source batch's planned assignments.
