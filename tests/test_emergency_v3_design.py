@@ -1,11 +1,17 @@
 """The frozen emergency-v3 workflow on fictional ED cases and role clients."""
 from copy import deepcopy
+import hashlib
 from itertools import product
+import json
+import os
+from pathlib import Path
+import re
 
 import pytest
 
 from handoff import ed_metrics, timeline
-from sandbox.experiments.linked import emergency, note_verifier, scenario_design as design, soap_visit
+from sandbox.experiments.linked import emergency, note_verifier, scenario_design as design, soap_visit, vllm
+from sandbox.experiments.linked.actors import role_type
 from sandbox.experiments.linked.ed_protocol import POST_SIGNATURE_REVIEW, PROTOCOL
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
@@ -62,10 +68,67 @@ def workflow_params():
         yield pytest.param(label, conditions, id=label, marks=marks)
 
 
-@pytest.mark.parametrize('label,conditions', workflow_params())
+GOLDEN = Path(__file__).parent / 'fixtures' / 'emergency_v3_golden.json'
+# What differs between two runs of the same code: clocks, durations and the hashes of inputs that carry them.
+VOLATILE_KEYS = frozenset({'api_wall_seconds', 'clock_id', 'consultation_to_candidate', 'elapsed_end_seconds',
+                           'elapsed_seconds', 'elapsed_start_seconds', 'observation_hash',
+                           'original_clinical_input_hash', 'wall_seconds', 'workflow_clock_id'})
+TIMESTAMP = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:\+00:00|Z)?')
+
+
+def stable(value):
+    if isinstance(value, dict):
+        return {key: stable(item) for key, item in value.items() if key not in VOLATILE_KEYS}
+    if isinstance(value, list):
+        return [stable(item) for item in value]
+    return '<time>' if isinstance(value, str) and TIMESTAMP.fullmatch(value) else value
+
+
+def stable_sha256(value):
+    text = json.dumps(stable(value), sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def golden_parts(run):
+    """Digests of what the model and OpenHIS receive in one encounter, and of the rest of its record."""
+    observations = [call['observation'] for call in run['calls']]
+    schemas = []
+    for observation in observations:
+        content = json.dumps(observation, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+        schema = vllm.response_format([{'role': 'user', 'content': content}])
+        schemas.append(vllm.vllm_schema(schema) if isinstance(schema, dict) else schema)
+    return {'observations': stable_sha256(observations), 'schemas': stable_sha256(schemas),
+            'calls': stable_sha256(run['calls']), 'events': stable_sha256(run['events']),
+            'record': stable_sha256({key: value for key, value in run.items() if key not in ('calls', 'events')})}
+
+
+def check_golden(name, parts):
+    """Compare with the recorded digests. TH_WRITE_GOLDEN=1 records them instead, after an intended change."""
+    data = json.loads(GOLDEN.read_text(encoding='utf-8')) if GOLDEN.exists() else {'digests': {}}
+    if os.environ.get('TH_WRITE_GOLDEN') == '1':
+        data['note'] = ('SHA-256 digests of the emergency-v3 encounters on the fictional ED case and of the role '
+                        'prompts, after removing clocks, durations and timestamps (tests/test_emergency_v3_design.py).')
+        data['digests'][name] = parts
+        GOLDEN.parent.mkdir(exist_ok=True)
+        GOLDEN.write_text(json.dumps(data, indent=1, sort_keys=True) + '\n', encoding='utf-8')
+        return
+    changed = sorted(key for key, digest in parts.items() if data['digests'].get(name, {}).get(key) != digest)
+    assert not changed, (f'{name}: {changed} changed. If the change is intended, rerun with TH_WRITE_GOLDEN=1 '
+                         'and say why in the commit.')
+
+
+@pytest.mark.parametrize('label,conditions', list(workflow_params()))
 def test_all_v3_encounters_match_their_frozen_workflow(tmp_path, label, conditions):
     run, _, _ = run_profile(tmp_path, label, conditions)
     assert_soap_visit(run, label, conditions, verify=True)
+    # A refactor keeps every model input, response schema, OpenHIS operation and record field.
+    check_golden(label, golden_parts(run))
+
+
+def test_v3_role_prompts_match_their_recorded_digest():
+    prompts = {role: role_type(role).system_prompt(design.EMERGENCY_V3)
+               for role in ('patient', 'doctor', 'pharmacist', 'preconsult_ai', 'rx_ai', 'scribe')}
+    check_golden('role_prompts', {'prompts': stable_sha256(prompts)})
 
 
 def test_v3_budget_evidence_and_offline_readers(tmp_path):
