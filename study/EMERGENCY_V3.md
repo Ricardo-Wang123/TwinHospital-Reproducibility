@@ -30,7 +30,7 @@ For these registered batches, `formal_experiment` and `linked_acceptance.counts_
 
 ## Analysis plan
 
-**Status (2026-12-10): partly confirmed.** The author decided every item except the additions after the interim looks ([Decisions](#decisions)).
+**Status (2026-12-10): confirmed.** The author decided every item ([Decisions](#decisions)).
 
 - **History:** the first version was hashed before any outcome of the study was computed: `study/ANALYSIS_PLAN.md` at commit `a82cd1d`, SHA-256 `45f8c55fee8c5f6623aa6c6d7e1c8abbd27dbf040cfb5bc469b5950e84ea73c0`, 14:38:25 UTC. Two [interim looks](#interim-looks) followed. [Changes after the interim looks](#changes-after-the-interim-looks) lists every later change and its reason.
 - **Confirmation:** once the plan is final, the confirming commit and the SHA-256 of this file are recorded in the study's private records on the server. Only then does the registered `report` run.
@@ -110,16 +110,22 @@ One outcome per factor, so six primary contrasts.
 
 ### Sensitivity analyses
 
-1. **B:**
+1. **A:**
+   - group agreement that counts the reference group anywhere among the recorded problems;
+   - group agreement with the reference labels that a clinician blind to arm corrects ([change 2](#changes-after-the-interim-looks));
+   - how the misses distribute over cases.
+2. **B:**
    - the support rate after removing statements that copy a visible evidence sentence verbatim, ignoring case and spacing;
    - verifier v3.1, the registered release's verifier;
    - the support rate over resolved statements only, reported beside the unresolved share by arm;
    - the support among unresolved statements, estimated from a random sample that a clinician blind to arm reviews.
-2. **C:** the name level: exact catalogue names, `primary_recall` and `primary_precision`.
-3. **All primaries:**
+3. **C:** the name level: exact catalogue names, `primary_recall` and `primary_precision`.
+4. **All primaries:**
    - disease groups weighted equally;
    - the study as registered, and complete cases only, as above.
-4. **Physician time:** central parameters instead of the fitted ones.
+5. **Physician time:** central parameters instead of the fitted ones.
+
+**Exploratory, C:** by C arm, the share of runs that sign a basal or prandial insulin analogue for a hyperglycemia primary problem.
 
 ### What the results do not establish
 
@@ -127,6 +133,7 @@ One outcome per factor, so six primary contrasts.
 - **Real physician time:** time comes from human-speed parameters.
 - **Other models:** one base model plays every role.
 - **Medication appropriateness:** the clinician medication form is one clinician's answer per case, so agreement with it measures concordance, not appropriateness.
+- **Medication scope:** the order prompt asks for medications for this ED visit without separating ED treatment from an inpatient regimen. Part of a C disagreement can come from that scope rather than from the choice of drug.
 
 ### Interim looks
 
@@ -148,14 +155,14 @@ The session that wrote verifier v3.2 saw the results of both looks. v3.2 has not
      - A result row named by one or two letters is not read as a test name.
    - The reviewed key-fact list now keeps each fact's polarity and subject, which the checklist rules read.
    - Decided: v3.2 is primary, and v3.1, the registered release's verifier, is a sensitivity analysis. A clinician blind to arm reviews a random sample of the statements whose label differs between the versions.
-2. **A, reference and scoring checks.** The interim misses clustered in a few cases, where the primary diagnosis was a defensible alternative or the source label disagreed with the chart. Proposed as sensitivity analyses; the primary stays as registered.
+2. **A, reference and scoring checks.** The interim misses clustered in a few cases, where the primary diagnosis was a defensible alternative or the source label disagreed with the chart. Adopted as sensitivity analyses; the primary stays as registered.
    - Group agreement counts the reference group anywhere among the recorded problems.
    - Report how the misses distribute over cases.
    - A clinician blind to arm checks the reference label of each case where most workflows disagree with it.
 3. **B, denominator.** The second look found that the share of statements the verifier leaves unresolved differs by arm. With every S and O statement in the denominator, B then partly measures how checkable a note is.
    - Decided: keep the registered denominator, every S and O statement, because a change now would be informed by the interim looks.
    - Two sensitivity analyses are added: the rate over resolved statements, beside the unresolved share by arm; and the support among unresolved statements, estimated from a random sample that a clinician blind to arm reviews.
-4. **C, exploratory finding and limitation.** Proposed:
+4. **C, exploratory finding and limitation.** Adopted:
    - Report by C arm the share of runs that sign a basal or prandial insulin analogue for a hyperglycemia primary problem.
    - Report as a limitation that the order prompt asks for medications for this ED visit without separating ED treatment from an inpatient regimen. The prompt does not change in this study.
 5. **Factor letters.** A labeling change: the plan letters the factors in visit order ([Factor letters](#factor-letters)). The analyses are the same.
@@ -170,4 +177,4 @@ The session that wrote verifier v3.2 saw the results of both looks. v3.2 has not
 | Verifier version for B | v3.2 is primary; v3.1, the registered release's verifier, is a sensitivity analysis. | Author, 2026-12-10 about 15:33 UTC, before any arm-level v3.2 result; relayed by the operating session |
 | Denominator of B | Every S and O statement, as registered, with the two sensitivity analyses of change 3 | Author, 2026-12-10 about 15:33 UTC; relayed by the operating session |
 | Factor letters | Visit order in study-facing text: A consultation, B documentation, C prescribing. Code and records keep their letters. | Author, 2026-12-10 about 15:33 UTC; relayed by the operating session |
-| Additions after the interim looks | Pending: changes 2 and 4 | |
+| Additions after the interim looks | Changes 2 and 4 adopted | Author, 2026-12-10 about 15:49 UTC |
