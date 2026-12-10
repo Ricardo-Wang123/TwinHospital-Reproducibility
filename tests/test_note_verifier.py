@@ -46,6 +46,8 @@ def _rich_fictional_case(directory):
     case['his_initial']['ed_workup'] = [
         {'kind': 'ed_diagnostic_finding', 'display': 'Diffuse expiratory wheezes bilaterally',
          'status': 'documented', 'source_kind': 'Fixture exam', 'source_ref': 'src_' + 'f' * 24},
+        {'kind': 'ed_diagnostic_finding', 'display': 'No murmur',
+         'status': 'documented', 'source_kind': 'Fixture examination', 'source_ref': 'src_' + 'd' * 24},
         {'kind': 'ed_collateral_history', 'display': 'Prior history: COPD and hypertension',
          'status': 'documented', 'source_kind': 'Fixture hx', 'source_ref': 'src_' + 'e' * 24},
     ]
@@ -187,11 +189,17 @@ def test_unsupported_claim_distinguishes_visibility_leak_from_pure_invention(tmp
                                     version_label='leak_test', full_case_pools=registry['full_case'])
     by_claim = {s['id']: s['text'] for s in nv.extract_statements({'sections': leaked_and_invented}, version_label='leak_test')}
     verdicts = {by_claim[v['claim']]: v for v in scored['statement_verdicts']}
-    assert verdicts['Fixture closing finding']['label'] == 'unsupported'
-    assert verdicts['Fixture closing finding']['full_record_status'] == 'present_not_visible'
-    assert verdicts['Janeway lesions on palms']['label'] == 'unsupported'
-    assert verdicts['Janeway lesions on palms']['full_record_status'] == 'absent_invented'
-    assert scored['boundary_leaks'] == 1 and scored['invented'] == 1
+    assert verdicts['Janeway lesions on palms']['label'] == 'needs_judge'
+    assert verdicts['Janeway lesions on palms']['high_severity'] is False
+    assert scored['invented'] == 0
+
+    def fixture_judge(mode, payload):
+        if payload.get('statement') in {'Fixture closing finding', 'Janeway lesions on palms'}:
+            return {'label': 'unsupported', 'matched': []}
+
+    adjudicated = nv.verify_note_version({'sections': leaked_and_invented}, registry['confirmed'],
+                                         full_case_pools=registry['full_case'], judge_cache=nv.JudgeCache(fixture_judge))
+    assert adjudicated['boundary_leaks'] == 1 and adjudicated['invented'] == 1
 
 
 def test_commit_drift_flags_changed_disposition_and_omitted_order(tmp_path):
@@ -258,3 +266,133 @@ def test_cli_writes_private_output_and_prints_counts_only(tmp_path, capsys):
     assert summary['by_version']['signed']['must_omission_rate'] == 0.0
     assert 'Penicillin' not in printed and 'Tiotropium' not in printed and 'wheezes' not in printed
     assert stat.S_IMODE(out_path.stat().st_mode) == 0o600
+
+
+def one_claim(heading, text, evidence, *, gold=(), full=None):
+    section = 'Subjective' if heading in soap_visit.SUBJECTIVE else 'Objective'
+    note = {'sections': {section: {heading: [text]}}}
+    scored = nv.verify_note_version(note, evidence, key_facts=gold, full_case_pools=full)
+    report = next(v for v in scored['statement_verdicts'] if v['heading'] == heading)
+    return scored, report
+
+
+@pytest.mark.parametrize('sentence', ['Medication adherence: good', 'Specific medication unknown',
+                                     'Medication list not documented', 'Last dose unknown'])
+def test_words_about_medication_are_not_drug_names(sentence):
+    _, verdict = one_claim('Medications', sentence, {})
+    assert verdict['detail_code'] not in {'medication_match', 'medication_not_visible'}
+    assert verdict['label'] in {'needs_judge', 'uncheckable'}
+    assert not verdict['high_severity']
+
+
+def test_medication_dose_and_timing_need_support_from_the_matching_medication():
+    evidence = {'home_medications': [{'id': 'm', 'text': 'Home medications: metformin 500 mg twice daily'},
+                                     {'id': 'i', 'text': 'Uses insulin'}]}
+    _, report = one_claim('Medications', 'Home medications: metformin 500 mg twice daily', evidence)
+    assert report['label'] == 'supported' and report['matched'] == ['m']
+    for text in ('Last dose of home insulin was this morning', 'Metformin 850 mg twice daily'):
+        scored, report = one_claim('Medications', text, evidence)
+        assert report['label'] == 'needs_judge'
+        assert scored['invented'] == scored['high_severity_errors'] == 0
+
+
+def lab_evidence(name, *measurements):
+    pools = nv.defaultdict(list)
+    for i, (value, unit, flag) in enumerate(measurements):
+        nv._ingest_chart_record(pools, {'name': name, 'value_raw': value, 'unit_raw': unit,
+                                        'flag_raw': flag}, f'visible:{i}', 'ed_results')
+    return pools
+
+
+@pytest.mark.parametrize(('claim', 'label'), [
+    ('Lactate 2.1 mmol/L', 'supported'), ('Lactate 18.7 mg/dL', 'supported'),
+    ('Lactate 2.1-4.1 mmol/L', 'needs_judge'), ('Lactate 2.1 widgets/L', 'needs_judge'),
+    ('Lactate 7.1 mmol/L', 'contradicted'),
+])
+def test_lab_checks_all_readings_units_rounding_and_ranges(claim, label):
+    evidence = lab_evidence('Lactate', ('2.08', 'mmol/L', ''), ('4.1', 'mmol/L', ''))
+    _, report = one_claim('Results', claim, evidence)
+    assert report['label'] == label
+    assert not report['high_severity']
+
+
+def test_reporting_threshold_is_not_an_exact_number_and_unknown_units_can_hide_a_match():
+    threshold = lab_evidence('Lactate', ('<2', 'mmol/L', ''))
+    assert one_claim('Results', 'Lactate 1.0 mmol/L', threshold)[1]['label'] == 'needs_judge'
+    assert one_claim('Results', 'Lactate <2 mmol/L', threshold)[1]['label'] == 'supported'
+    mixed = lab_evidence('Lactate', ('5', 'mmol/L', ''), ('1', 'custom/L', ''))
+    assert one_claim('Results', 'Lactate 1.0 mmol/L', mixed)[1]['label'] == 'needs_judge'
+    calcium = lab_evidence('Calcium', ('2.0', 'mmol/L', ''))
+    assert one_claim('Results', 'Calcium 2.0 mEq/L', calcium)[1]['label'] == 'needs_judge'
+
+
+def test_critical_flag_and_confirmed_allergy_contradiction_set_severity():
+    critical = lab_evidence('Lactate', ('4.2', 'mmol/L', 'critical high'))
+    assert one_claim('Results', 'Lactate 2.0 mmol/L', critical)[1]['high_severity']
+    pools = {'allergies': [{'id': 'a', 'text': 'Penicillin allergy', 'names': ['penicillin'], 'polarity': 'positive'}]}
+    assert one_claim('Allergies', 'No known drug allergies', pools)[1]['high_severity']
+    assert one_claim('Allergies', 'Allergic to sesame', {}, full={})[0]['high_severity_errors'] == 0
+
+
+def test_only_released_asserted_facts_are_checkable_and_polarity_stays_in_its_clause():
+    facts = [{'fact_id': 'x', 'topic': 'symptom', 'value': 'Chest pain', 'status': 'denied'},
+             {'fact_id': 'y', 'topic': 'symptom', 'value': 'Nausea', 'status': 'unknown'}]
+    entries = nv._patient_fact_entries(facts, 'dialogue')
+    assert len(entries) == 1 and entries[0]['polarity'] == 'negative'
+    gold = [{'key_fact_id': 'k', 'type': 'hpi', 'text': 'Chest pain', 'polarity': 'negative', 'source': 'patient'}]
+    score, _ = one_claim('History of Present Illness', 'Denies chest pain but reports fever',
+                         {'patient_facts': entries}, gold=gold)
+    assert score['checklist_verdicts'][0]['label'] == 'covered'
+    score, _ = one_claim('History of Present Illness', 'Reports chest pain', {'patient_facts': entries}, gold=gold)
+    assert score['checklist_verdicts'][0]['high_severity']
+    score, _ = one_claim('History of Present Illness', 'Tired after dinner', {'patient_facts': entries}, gold=gold)
+    assert score['checklist_verdicts'][0]['label'] == 'needs_judge'
+    assert not score['checklist_verdicts'][0]['high_severity']
+
+
+def test_fixed_detail_counts_keep_unadjudicated_items_out_of_both_rates():
+    gold = [{'key_fact_id': 'key', 'type': 'examination_finding', 'text': 'Fictional finding', 'importance': 'must'}]
+    score, verdict = one_claim('Physical Examination', 'Janeway lesions on palms', {}, gold=gold)
+    result = {'policy': nv.POLICY, 'versions': {'signed': score}, 'commit_drift': []}
+    counts = nv.summarize_verifications([result])['by_version']['signed']
+    assert (counts['checkable_claims'], counts['must_total'], counts['must_resolved']) == (0, 1, 0)
+    assert counts['support_rate'] is counts['must_omission_rate'] is None
+    assert counts['statement_by_detail_code'][verdict['detail_code']] == 1
+    assert set(counts['statement_by_detail_code']) <= set(nv.STATEMENT_CODES)
+    assert set(counts['checklist_by_detail_code']) <= set(nv.CHECKLIST_CODES)
+    assert counts['checklist_by_label'] == {'needs_judge': 1}
+    assert 'Janeway' not in json.dumps(counts)
+    with pytest.raises(ValueError, match='Unexpected verifier category'):
+        nv.summarize_verifications([{**result, 'versions': {'signed': {**score,
+            'statement_verdicts': [{**verdict, 'detail_code': 'free patient text'}]}}}])
+
+
+def test_distinct_insulin_products_and_combination_brands_do_not_substitute_for_source_names():
+    for given, claimed in [('Lantus', 'Humalog'), ('amoxicillin', 'Augmentin'), ('hydrocodone', 'Norco')]:
+        evidence = {'home_medications': [{'id': 'm', 'text': given}]}
+        assert one_claim('Medications', claimed, evidence)[1]['label'] == 'needs_judge'
+
+
+def test_legacy_summary_keeps_the_recorded_policy_and_fixed_fallback_code():
+    score, _ = one_claim('Past Medical History', 'Some fictional history', {})
+    for name in ['needs_judge', 'checklist_needs_judge', 'must_resolved', 'invention_assessed_claims']:
+        score.pop(name)
+    for item in score['statement_verdicts']:
+        item.pop('detail_code')
+    old = {'policy': 'document_fact_verification_v3', 'versions': {'signed': score}, 'commit_drift': []}
+    assert nv.summarize_verifications([old])['by_version']['signed']['statement_by_detail_code'] == {
+        'legacy_unclassified': len(score['statement_verdicts'])}
+    with pytest.raises(ValueError, match='single verifier policy'):
+        nv.summarize_verifications([old, {**old, 'policy': nv.POLICY}])
+
+
+def test_specific_denial_does_not_establish_no_known_allergies_or_a_positive_allergy():
+    pools = nv.defaultdict(list)
+    fact = {'fact_id': 'x', 'topic': 'allergy_history', 'status': 'denied',
+            'value': 'Denies penicillin allergy', 'allergens': [{'name': 'Penicillin'}]}
+    nv._route_patient_fact(pools, nv._patient_fact_entries([fact], 'dialogue')[0])
+    assert one_claim('Allergies', 'No known drug allergies', pools)[1]['label'] == 'needs_judge'
+    assert one_claim('Allergies', 'Penicillin allergy', pools)[1]['label'] == 'contradicted'
+    score, verdict = one_claim('Allergies', 'Denies penicillin allergy', pools, gold=[
+        {'type': 'allergy', 'drug': 'penicillin', 'text': 'Denies penicillin allergy', 'polarity': 'negative'}])
+    assert verdict['label'] == 'supported' and score['checklist_verdicts'][0]['label'] == 'covered'

@@ -130,6 +130,8 @@ To run the SOAP-ordered design, pass `--scenario-design emergency-v2` with `--me
 
 The separate nine-condition medication/disposition protocol remains available through `handoff.rx_study` and `handoff.rx_batch`. Its assignments and results belong to that protocol.
 
+For offline note verification, run `.venv/bin/python -m sandbox.experiments.linked.note_verifier RUN_DIRECTORY --output PRIVATE_VERDICTS.json` from `simulator/`. Add `--key-facts REVIEWED.json` for the clinician-reviewed checklist. The command prints counts for each note version and saves detailed verdicts in the private output. [Scoring rules and denominators](../study/NOTE_VERIFIER.md#offline-scoring-policy-v31)
+
 ### Recover an interrupted comparison
 
 A comparison can end early in two ways:
