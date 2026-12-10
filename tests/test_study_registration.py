@@ -308,7 +308,7 @@ def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, c
         handoff.main()
 
 
-AMENDMENT = 'continuation_lock_release_v1'
+AMENDMENT = 'continuation_lock_release_v2'
 FILES = batch_recovery.AMENDMENTS[AMENDMENT]['files']
 
 
@@ -337,13 +337,13 @@ def registered_release_with_amendment_files(s):
     return manifest
 
 
-def install_amendment_release(s, tmp_path, changed=None):
+def install_amendment_release(s, tmp_path, changed=None, amendment=AMENDMENT):
     """A separately installed fictional release that changes the amendment's files and one document."""
-    root, folder = tmp_path/'amend', s.plan.parent/'amendments'/AMENDMENT
+    root, folder = tmp_path/'amend'/amendment, s.plan.parent/'amendments'/amendment
     files = {**{study.code_path(name): f'amended {name}' for name in FILES},
              'simulator/handoff/run.py': 'unchanged', 'simulator/README.md': 'fictional amendment notes', **(changed or {})}
     manifest = install(root, folder/'release_code_sha256.json', files)
-    archive = put(s.work/'amendment-archive', 'offline amendment archive')
+    archive = put(s.work/f'{amendment}-archive', 'offline amendment archive')
     put(folder/'release_receipt.json', {'git_commit': 'b'*40, 'release_root': str(root), 'plan_sha256': study.sha(s.plan),
         'tracked_code_manifest': str(folder/'release_code_sha256.json'),
         'tracked_code_manifest_sha256': study.sha(folder/'release_code_sha256.json'),
@@ -450,18 +450,25 @@ def test_registered_amendment_recovery_through_the_normal_cli(server, tmp_path, 
     registered = study.read(s.plan.parent/'release_code_sha256.json')
     spec['code_hashes'] = {**current, **{name: registered[study.code_path(name)] for name in FILES}}
     put(cfg.batch/'specification.json', spec)
-    refusal = {'status': 'failed', 'error_type': 'ValueError', 'failure_reason': batch_recovery.CONTINUATION_LOCK_REFUSAL}
+    # The runner recorded the refused dispatch as a driver error, before the attempt saved a run.
+    refusal = {'status': 'driver_error', 'error_type': 'ValueError', 'dispatch_number': 2, 'attempt_number': 1,
+               'failure_reason': batch_recovery.CONTINUATION_LOCK_REFUSAL}
     profiles = spec['linked_acceptance']['profiles']
     indexed = [{'case_id': case['case_id'], 'attempts': {p['label']: {
         'config_id': p['config_id'], **(refusal if i == j == 0 else {'status': 'completed'})} for j, p in enumerate(profiles)}}
         for i, case in enumerate(spec['cases'])]
     put(cfg.batch/'batch_summary.json', {'batch': cfg.name, 'cases': indexed, 'native_observation': {'status': 'closed'}})
 
+    # The study first registered continuation_lock_release_v1 from its own release, which never runs.
+    first = 'continuation_lock_release_v1'
+    monkeypatch.setattr(study, 'ROOT', install_amendment_release(s, tmp_path, amendment=first))
+    first_checksum = study.register_amendment(s.plan, first)
     # The amendment release holds this checkout's code of the amendment's files.
     linked = Path(run_batch.__file__).parent
     root = install_amendment_release(s, tmp_path, {study.code_path(name): (linked/name).read_bytes() for name in FILES})
     monkeypatch.setattr(study, 'ROOT', root)
     checksum = study.register_amendment(s.plan, AMENDMENT)
+    assert study.read(s.plan.with_name('state.json'))['study_amendments'] == {first: first_checksum, AMENDMENT: checksum}
     recovery = s.work/'cli_amendment'
     monkeypatch.setattr(sys, 'argv', ['handoff.run', '--config', str(target/'run.local.json'), 'plan-recovery',
                                       '--batch', cfg.name + '_r1', '--output', str(recovery), '--amendment', AMENDMENT])
@@ -474,6 +481,7 @@ def test_registered_amendment_recovery_through_the_normal_cli(server, tmp_path, 
     design = renewed['linked_acceptance']
     assert design['planned_unique_encounters'] == 1
     assert design['assignment_plan']['rerun_reasons'] == {'amendment_rerun': 1}
+    assert design['assignment_plan']['assignments'][0]['source_status'] == 'driver_error'
     assert design['assignment_plan']['kept_final_statuses'] == {'completed': len(generated)*27 - 1}
     assert design['study_amendment']['sha256'] == checksum
     assert renewed['study_comparison'] == spec['study_comparison'] and renewed['formal_experiment'] is True

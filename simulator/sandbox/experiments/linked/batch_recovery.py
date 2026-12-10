@@ -100,6 +100,15 @@ def _continuation_lock_refused(batch, attempt):
     return CONTINUATION_LOCK_REFUSAL in str(reason or '')
 
 
+def _continuation_lock_ended(batch, attempt):
+    """True when an attempt ended on the continuation lock refusal: a failed run whose failure reason is the
+    refusal, or a dispatch that raised it before the attempt saved a run. run_batch records such a dispatch as a
+    driver error that keeps the exception message as its failure reason and has no saved result."""
+    if attempt.get('status') == 'driver_error':
+        return CONTINUATION_LOCK_REFUSAL in str(attempt.get('failure_reason') or '')
+    return _continuation_lock_refused(batch, attempt)
+
+
 # Registered changes to code that ran earlier batches of a lineage. ``files`` are the code-hash
 # names that may differ. An attempt for which ``attempt_affected`` is true, in a profile whose
 # preconsultation workflow is listed (every profile when None), could have run differently under the
@@ -171,6 +180,25 @@ AMENDMENTS = {
                   'attempt. Every other recorded result stays final.'),
         'preconsult_workflows': None,
         'attempt_affected': _continuation_lock_refused,
+    },
+    # Registered for ed100_v3_srv03 but never run: its rule missed the refusals that the runner recorded as driver
+    # errors. continuation_lock_release_v2 replaces it with the same code change.
+    'continuation_lock_release_v2': {
+        'files': ('batch_recovery.py', 'continuation.py', 'native_partition.py', 'study_registration.py'),
+        'change': ('An encounter continuation releases its file locks explicitly when a critical section ends. '
+                   'Earlier code only closed the descriptor, and a helper process forked in that window kept the '
+                   'lock, so the next step of the same encounter could fail with "' + CONTINUATION_LOCK_REFUSAL
+                   + '". A registered server study may run the recovery batch from a separately installed '
+                   'amendment release that the study registered (native_partition register-amendment), on its '
+                   'registered OpenHIS deployment. This amendment replaces continuation_lock_release_v1, whose rule '
+                   'selected only failed attempts and missed the refusals recorded as driver errors.'),
+        'rerun': ('Every assignment with an attempt that ended with that refusal reruns as a new isolated encounter: '
+                  'a failed attempt whose failure reason, in its record or its saved run, is the refusal, or a '
+                  'dispatch that the runner recorded as a driver error with that failure reason before the attempt '
+                  'saved a run. The refusal comes from the runner\'s file locking, never from the clinical work of '
+                  'the attempt. Every other recorded result stays final.'),
+        'preconsult_workflows': None,
+        'attempt_affected': _continuation_lock_ended,
     },
 }
 
