@@ -5,6 +5,7 @@ import json
 import pytest
 
 from handoff.ed_metrics import compare_initial_ed_diagnosis
+from handoff.mimic_formulary import VERSION, add_name_entries, fixture, products, recorded_labels
 from handoff.medication_reference import PRIMARY_SCOPE, product_ingredients
 from handoff.medication_name_results import (compare_names, compare_primary_ingredients,
                                              name_discrepancy_summary, write_medication_name_report)
@@ -547,3 +548,70 @@ def test_native_order_issues_names_without_serializing_dosage(tmp_path):
     assert saved['named_items'] == order['items']
     assert saved['billing_quantity'] == {'value': 1, 'unit': 'catalogue_unit', 'source': 'system_default'}
     assert port.execute('order.attest', {'order_id': 'order-1'}, context)['readback'][0]['statusEnum'] == 'ACTIVE'
+
+
+def test_and_requires_each_group_and_or_accepts_one_drug():
+    from handoff.prescription_reference import PrescriptionReference
+
+    catalogue = {'alpha', 'beta', 'gamma', 'delta', 'long and compound (sr)'}
+    for expression in ('alpha and beta or gamma', 'ALPHA、(BETA or GAMMA)',
+                       'beta OR gamma AND alpha', 'alpha\nbeta or gamma'):
+        rule = PrescriptionReference.from_expression(expression, catalogue)
+        assert rule.compare(['Alpha', 'Beta'])['category'] == 'exact'
+        assert rule.compare(['gamma', 'ALPHA'])['category'] == 'exact'
+        assert rule.compare(['alpha'])['recall'] == 0.5
+        assert rule.compare(['beta'])['missing'] == ['alpha']
+        assert rule.compare(['beta', 'delta'])['category'] == 'omission_and_addition'
+        both = rule.compare(['alpha', 'beta', 'gamma'])
+        assert both['category'] == 'addition_only' and both['precision'] == pytest.approx(2 / 3)
+        assert compare_names(['alpha', 'gamma'], {'medication_expression': expression}, catalogue)['exact_match']
+    compound = PrescriptionReference.from_expression('long and compound (SR) and beta or gamma or delta', catalogue)
+    assert compound.compare(['LONG AND COMPOUND (SR)', 'delta'])['category'] == 'exact'
+    fixed = PrescriptionReference.fixed(['Alpha', 'ALPHA'])
+    assert fixed.compare(['alpha', 'ALPHA'])['precision'] == 1
+    for text in ('alpha or outside', 'alpha and', 'or alpha', 'alpha and (beta or gamma'):
+        with pytest.raises(ValueError):
+            PrescriptionReference.from_expression(text, catalogue)
+
+
+def test_coded_source_name_is_discoverable_and_has_no_fabricated_presentation(tmp_path):
+    import csv
+    source = tmp_path / 'detail.csv'
+    with source.open('w', newline='') as stream:
+        w = csv.writer(stream)
+        w.writerow(['product_code', 'product_description', 'product_description_other'])
+        w.writerow(['fictional-code', 'ExampleProduct', 'Example Brand'])
+        w.writerow(['', 'uncoded free text', ''])
+    names, codes = {'ExampleProduct', 'EXAMPLEPRODUCT'}, {'fictional-code'}
+    clinical, native = products([], names, codes)
+    recorded = recorded_labels(source)
+    add_name_entries(clinical, native, names, recorded)
+    shared = FormularyDirectory({'version': VERSION, 'official_names': sorted(names),
+        'official_formulary_codes': sorted(codes), 'recorded_name_sources': recorded,
+        'native_mapping_sha256': digest(native), 'products': clinical})
+    shared.require_mimic_products()
+    assert shared.orderable_names == names | {'Example Brand'}
+    assert all(shared.search_names(n)['names'][0] == n for n in shared.orderable_names)
+    assert all('strength' not in p and 'route' not in p for p in clinical)
+    assert 'Example Brand' in fixture(clinical, native)
+    assert shared.search('Example')['orderable_total'] == 0
+
+
+def test_mimic_catalogue_build_and_search_exclude_local_products():
+    names, codes = ["Fixture tablet"], ["SOURCE1"]
+    entries, mapping = products([
+        (names[0], codes[0], "5 mg tablet", "PO", "TAB", "mg"),
+        ("Local product", "LOCAL1", "10 mg tablet", "PO", "TAB", "mg"),
+    ], names, codes)
+    source, = entries
+    data = {"version": VERSION, "official_names": names, "official_formulary_codes": codes,
+            "products": entries, "native_mapping_sha256": digest(mapping)}
+    directory = FormularyDirectory(data)
+    directory.require_mimic_products()
+    assert set(mapping) == {source["drug_code"]}
+    assert directory.search("Fixture tablet")["products"] == [source]
+    assert directory.search("Local product")["products"] == []
+    mixed = FormularyDirectory({**data, "products": [source, {
+        "name": "Local product", "drug_code": "SIM-LOCAL", "strength": "5 mg tablet", "route": "PO"}]})
+    with pytest.raises(ValueError, match="source medication directory"):
+        mixed.require_mimic_products()

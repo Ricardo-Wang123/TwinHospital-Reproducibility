@@ -386,3 +386,89 @@ def test_code_fingerprint_hashes_every_engine_module_it_imports():
 
     for name in ('sandbox/experiments/visibility.py', 'tools/batch_chains.py', 'handoff/physician_sheet.py'):
         assert simulator / name in seen
+
+
+@pytest.fixture
+def ed_report_inputs(tmp_path):
+    from test_medication_names import catalogue
+    from sandbox.experiments.linked.formulary_search import FormularyDirectory
+
+    cases = [
+        {"case_id": "fictional-a", "patient_key": "a", "group": "copd"},
+        {"case_id": "fictional-b", "patient_key": "b", "group": "uti"},
+    ]
+    tool_models = {"tool_a": "fictional"}
+    profiles, _ = linked_profiles(tool_models, factorial=True, scenario_design=scenario_design.EMERGENCY_V3)
+    design = freeze_design(cases, tool_models, reader=True, factorial=True, max_attempts=1,
+                           scenario_design=scenario_design.EMERGENCY_V3)
+    assisted = next(label for label in profiles if label != BASELINE_LABEL)
+    assignments = [
+        {"case_id": case["case_id"], "profile": label, "group": case["group"],
+         "config_id": linked_config_id(profiles[label]), "source_trace_sha256": "a" * 64}
+        for case, label in zip(cases, (BASELINE_LABEL, assisted), strict=True)
+    ]
+    plan = {"version": assignment_repeat.PLAN_VERSION, "assignments": assignments,
+            "planned_assignments": len(assignments), "source_case_count": len(cases)}
+    repeat = assignment_repeat.freeze(design, plan, cases, profiles,
+                                      plan_sha256=sha256(json.dumps(plan).encode()).hexdigest())
+    spec = {"medication_names_only": True, "scenario_design": scenario_design.EMERGENCY_V3,
+            "cases": [{key: case[key] for key in ("case_id", "group")} for case in cases],
+            "models": {"tool_models": tool_models}, "linked_acceptance": repeat}
+    batch = tmp_path / "batch"
+    batch.mkdir()
+    (batch / "batch_summary.json").write_text('{"cases":[]}', encoding="utf-8")
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "formulary_directory.json").write_text(json.dumps(catalogue()), encoding="utf-8")
+    descriptor = FormularyDirectory(catalogue()).descriptor
+    manifest = []
+    for case in cases:
+        path = tmp_path / "cases" / (case["case_id"] + ".json")
+        path.write_text(json.dumps({**case, "formulary_directory": descriptor}), encoding="utf-8")
+        manifest.append({**case, "path": str(path)})
+    return batch, spec, manifest, design
+
+
+def ed_report(tmp_path, batch, spec, manifest):
+    from handoff.medication_name_results import write_medication_name_report
+
+    (batch / "specification.json").write_text(json.dumps(spec), encoding="utf-8")
+    output = tmp_path / "report"
+    summary = write_medication_name_report(batch, manifest, None, output)
+    assignments = output / "medication_names_workflow" / "assignments.private.json"
+    return summary, json.loads(assignments.read_bytes())
+
+
+def test_ed_repeat_counts_only_frozen_assignments_including_unobserved(tmp_path, ed_report_inputs):
+    batch, spec, manifest, _ = ed_report_inputs
+    summary, details = ed_report(tmp_path, batch, spec, manifest)
+    plan = spec["linked_acceptance"]["assignment_plan"]
+    assert summary["planned"] == 2
+    assert summary["medication_name_list_and_note_completed"] == 0
+    assert {(row["case_id"], row["config_id"]) for row in details} == {
+        (row["case_id"], row["config_id"]) for row in plan["assignments"]
+    }
+    assert {row["status"] for row in details} == {"not_run"}
+    assert summary["assignment_statuses"] == {"not_run": 2}
+
+
+def test_ed_full_crossing_still_counts_all_profiles_per_case(tmp_path, ed_report_inputs):
+    batch, spec, manifest, design = ed_report_inputs
+    spec["linked_acceptance"] = design
+    summary, details = ed_report(tmp_path, batch, spec, manifest)
+    assert summary["planned"] == len(details) == 2 * 27
+
+
+def test_ed_repeat_rejects_switched_profile_id(tmp_path, ed_report_inputs):
+    batch, spec, manifest, _ = ed_report_inputs
+    spec["linked_acceptance"]["assignment_plan"]["assignments"][0]["config_id"] = "unrelated"
+    with pytest.raises(ValueError, match="Assignment identity"):
+        ed_report(tmp_path, batch, spec, manifest)
+    assert not (tmp_path / "report").exists()
+
+
+def test_ed_repeat_rejects_archived_profile_with_changed_conditions(tmp_path, ed_report_inputs):
+    batch, spec, manifest, _ = ed_report_inputs
+    profile = next(row for row in spec["linked_acceptance"]["profiles"] if row["label"] == BASELINE_LABEL)
+    profile["conditions"]["prescription"]["workflow"] = "ai_first_prescribing"
+    with pytest.raises(ValueError, match="archived clinical conditions"):
+        ed_report(tmp_path, batch, spec, manifest)

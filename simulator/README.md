@@ -356,6 +356,8 @@ Adding `--quick` to `handoff.inputs configure` selects three complete workflows 
 
 ### Fictional example
 
+The test fixtures exercise spreadsheet answers, alternative medication names, source-only catalogue entries and the patient reply schema. Report fixtures retain unobserved assignments and check the archived workflow against the frozen assignment plan.
+
 The installation check packs one fictional ED case without model calls or credentialed data. It has the same layout as a prepared ED case: a patient story that the chart repeats, three report waves and one prescribing checkpoint at ED departure. Its formulary uses generic names (`FICT-` codes), and its diagnosis list uses public ICD-10-CM titles. Its reference is a plausible answer for the invented case, not a clinician judgement.
 
 ```sh

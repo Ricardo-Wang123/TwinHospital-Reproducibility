@@ -38,7 +38,7 @@ def test_cross_system_diagnosis_counts_toward_group_agreement_only():
     assert summary['exact_code_matches'] == 1 and summary['exact_code_agreement'] == 1.0
 
 
-def run_two_drug_batch(tmp_path, base_catalogue):
+def run_two_drug_batch(tmp_path, base_catalogue, *, verify=False):
     """Run three diagonal emergency-v3 workflows of one fictional case on this catalogue and freeze them as a batch.
 
     Returns the batch folder, the case rows for the report and the directory.
@@ -47,6 +47,7 @@ def run_two_drug_batch(tmp_path, base_catalogue):
     import json
 
     from sandbox.experiments.linked.contracts import digest, runtime_case
+    from sandbox.experiments.linked.document_fact_verification import POLICY as DOCUMENT_POLICY
     from sandbox.experiments.linked.formulary_search import FormularyDirectory
     from sandbox.experiments.linked.linked_acceptance import linked_profiles
     from test_medication_names import MODELS
@@ -171,6 +172,7 @@ def run_two_drug_batch(tmp_path, base_catalogue):
         from sandbox.experiments.linked.clinical import LinkedEncounterRunner
         runner = LinkedEncounterRunner(
             TwoDrugActors(**opts), TwoDrugHIS(), medication_directory=directory, close_prescription_loop=True,
+            verify_document_facts=verify,
             medication_names_only=True, scenario_design=EMERGENCY_V3,
             shared_intake_directory=tmp_path / 'intake', output_dir=batch / 'example' / label / 'runs',
             limits={'max_note_revisions': 2})
@@ -186,6 +188,7 @@ def run_two_drug_batch(tmp_path, base_catalogue):
     (batch / 'specification.json').write_text(json.dumps({
         'scenario_design': EMERGENCY_V3, 'prescribing_diagnosis': 'own_assessment',
         'medication_names_only': True, 'models': MODELS,
+        **({'document_fact_verification_policy': DOCUMENT_POLICY} if verify else {}),
         'cases': [{'case_id': 'example', 'group': 'copd', 'runtime_input_hash': digest(runtime_case(case))}],
         'linked_acceptance': {'profiles': profile_rows, 'planned_unique_encounters': 3},
     }), encoding='utf-8')
@@ -205,7 +208,7 @@ def test_emergency_v3_report_scores_dual_references_primary_lines_and_decision_m
         'products': [{'drug_code': f'MIM-{i}', 'name': name, 'source_formulary_code': 'fixture'}
                      for i, name in enumerate(['DrugPrimary', 'DrugSecondary', 'DrugAlt'])],
     }
-    batch, case_rows, directory = run_two_drug_batch(tmp_path, base_catalogue)
+    batch, case_rows, directory = run_two_drug_batch(tmp_path, base_catalogue, verify=True)
 
     # Source reference supplies diagnosis (ICD-10 COPD) and disposition (admit), plus a deliberately different MIMIC drug
     # that must NOT be used when --medication-reference is supplied.
@@ -234,6 +237,12 @@ def test_emergency_v3_report_scores_dual_references_primary_lines_and_decision_m
     assert report['initial_ed_diagnosis']['group_matches'] == 2
     assert report['final_disposition']['matches'] == 2
     assert 'primary_ingredients' not in report  # clinician form replaces source MIMIC medication scoring
+
+    audits = report['document_fact_verification']
+    assert audits['planned'] == 3 and audits['status_counts'] == {'verified': 3}
+    assert audits['intake']['distinct_reports'] == 1
+    assert {name: group['encounters'] for name, group in audits['soap_by_documentation'].items()} == {
+        name: 1 for name in scenario_design.WORKFLOWS['documentation']}
 
     v3 = report['emergency_v3']
     assert v3['scenario_design'] == EMERGENCY_V3 and v3['prescribing_diagnosis'] == 'own_assessment'
@@ -340,3 +349,29 @@ def test_registered_ed_estimator_keeps_the_frozen_plan():
 
     encoded = json.dumps(heldout_effort_plan(), sort_keys=True).encode()
     assert hashlib.sha256(encoded).hexdigest() == "166ee778afffa94928e87d43ea3d6700e1a3cb4a8353892b18e208d9e0687d90"
+
+
+def test_explicit_no_drug_and_insufficient_evidence_survive_sheet_import(tmp_path):
+    from openpyxl import Workbook
+    from handoff.physician_sheet import read_answers
+    from handoff.prescription_reference import PrescriptionReference
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = '最终用药'
+    worksheet.append(['病例编号', '最终用药（填写）'])
+    worksheet.append(['fictional-a', '无需用药'])
+    worksheet.append(['fictional-b', '资料不足'])
+    worksheet.append(['fictional-c', 'Example Brand、Example, Product'])
+    file = tmp_path / 'review.xlsx'
+    workbook.save(file)
+    labels = read_answers(file)
+    assert labels['fictional-a'] == {'medication_names': []}
+    assert labels['fictional-b'] == {'status': 'insufficient_evidence'}
+    assert labels['fictional-c']['medication_names'] == ['Example Brand', 'Example, Product']
+    comparison = PrescriptionReference.fixed(labels['fictional-a']['medication_names']).compare(['Example Brand'])
+    assert comparison['category'] == 'addition_only'
+    assert comparison['recall'] is None
+    worksheet.append(['fictional-d', None])
+    workbook.save(file)
+    with pytest.raises(ValueError, match='No finalized'):
+        read_answers(file)

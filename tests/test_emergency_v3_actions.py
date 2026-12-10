@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 import requests
-from jsonschema import ValidationError, validate
+from jsonschema import Draft202012Validator, ValidationError, validate
 
 from sandbox.experiments.linked import clinical, medication_names, vllm, response_contracts, soap_visit
 from sandbox.experiments.linked.scenario_design import EMERGENCY_V3
@@ -207,3 +207,34 @@ def test_v3_visit_requires_the_same_physician_to_resolve_cross_problem_signature
         assert soap_visit.verified_closure(run) == run['artifacts']['ed_closure']
     else:
         assert run['status'] == 'failed' and not signed and not writes
+
+
+@pytest.mark.parametrize('ids', [[], ['first', 'second']])
+def test_patient_responds_with_only_released_facts_or_unknown(ids):
+    observation = {'action': 'answer', 'scenario_design': EMERGENCY_V3, 'patient_memory': {'patient_facts': [{'fact_id': i} for i in ids]}}
+    messages = [{'role': 'user', 'content': json.dumps(observation)}]
+    schema = Draft202012Validator(vllm.response_format(messages))
+
+    def answer(selected, unknown):
+        return {'action': 'answer', 'expressed_fact_ids': selected, 'unanswered': unknown}
+
+    assert schema.is_valid(answer([], True))
+    assert not schema.is_valid(answer(['absent'], False))
+    if ids:
+        assert schema.is_valid(answer(ids, False)) and schema.is_valid(answer([ids[1]], True))
+        assert not schema.is_valid(answer([ids[0], ids[0]], False))
+    else:
+        assert not schema.is_valid(answer([], False))
+
+
+def test_medication_history_and_catalogue_have_distinct_v3_actions():
+    observation = {'action': 'sign_medication_names', 'scenario_design': EMERGENCY_V3,
+                   'available_medication_names': ['ExampleMed'], 'allowed_problem_ids': ['p1'],
+                   'medication_rationale_sources': {'fact': 'Fixture evidence'},
+                   'available_chart_sections': ['historical_orders']}
+    schema = Draft202012Validator(vllm.response_format(messages(observation)))
+    lookup = {'action': 'read_history', 'section': 'formulary', 'term': 'ExampleMed', 'offset': 0, 'limit': 5}
+    assert not schema.is_valid(lookup)
+    assert schema.is_valid({**lookup, 'section': 'historical_orders'})
+    assert not schema.is_valid({**lookup, 'section': 'ed_closing_reports'})
+    assert schema.is_valid({'action': 'search_formulary', 'queries': ['examplemed'], 'offset': 0})
