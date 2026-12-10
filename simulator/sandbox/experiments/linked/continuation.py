@@ -62,7 +62,9 @@ class EncounterContinuation:
         temporary = self.path.with_suffix('.tmp')
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, 'w') as stream:
-            json.dump(self.data, stream, ensure_ascii=False, allow_nan=False)
+            # The whole state is rewritten after every event and request. json.dumps writes the same text as
+            # json.dump through the C encoder; json.dump always uses the pure-Python one.
+            stream.write(json.dumps(self.data, ensure_ascii=False, allow_nan=False))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, self.path)
