@@ -900,6 +900,22 @@ def test_routes_pin_one_existing_provider_and_policy_for_each_part(cohort, monke
         bc.part_routes([('p1', files[0][0], files[1][1])], 1)
 
 
+def test_explicit_part_route_rejects_a_credential_bound_to_another_endpoint(tmp_path):
+    from test_provider_profile import profile
+
+    config = profile()
+    config['endpoint'] = 'http://127.0.0.1:24007/v1'
+    provider, policy = tmp_path / 'provider.json', tmp_path / 'policy.json'
+    write(provider, config)
+    write(policy, {'endpoint': config['endpoint']})
+    with pytest.raises(ValueError, match='credential'):
+        bc.part_routes([('p1', provider, policy)], 1)
+
+    config['credential_scope']['endpoint'] = config['endpoint']
+    write(provider, config)
+    assert bc.part_routes([('p1', provider, policy)], 1)['p1']['endpoint'] == config['endpoint']
+
+
 def test_prepare_serializes_port_reservations_between_tags(cohort):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event

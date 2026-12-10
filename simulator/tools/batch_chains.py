@@ -117,6 +117,7 @@ def absolute_paths(environment):
 
 
 def part_routes(entries, parts):
+    from sandbox.experiments.linked import provider_profile
     from sandbox.experiments.linked.contracts import digest
 
     routes = {}
@@ -125,7 +126,10 @@ def part_routes(entries, parts):
         if name in routes:
             raise ValueError('A part has more than one provider route.')
         profile_bytes, policy_bytes = provider.read_bytes(), policy.read_bytes()
-        endpoint = json.loads(profile_bytes).get('endpoint')
+        profile = json.loads(profile_bytes)
+        if profile.get('api_protocol') == provider_profile.PROTOCOL or provider_profile.is_explicit(profile):
+            provider_profile.validate(profile)
+        endpoint = profile.get('endpoint')
         policy_record = json.loads(policy_bytes)
         if not isinstance(endpoint, str) or not endpoint or policy_record.get('endpoint') != endpoint:
             raise ValueError('The part policy does not name its provider endpoint.')
