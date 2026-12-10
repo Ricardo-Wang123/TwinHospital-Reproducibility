@@ -120,7 +120,11 @@ def review_measurements(observation):
 
 
 def normalize_intake_receipt(response, observation):
-    """Resolve the doctor's explicit selection against this delivered report."""
+    """Resolve the doctor's explicit selection against this delivered report.
+
+    A quote given with the selection must be the selected fact's value or a verbatim excerpt of it.
+    The receipt then cites the whole value.
+    """
     if 'evidence_fact_id' not in response:
         return response
     selected = response['evidence_fact_id']
@@ -128,9 +132,26 @@ def normalize_intake_receipt(response, observation):
               if isinstance(selected, str) and selected and fact.get('fact_id') == selected]
     if len(values) != 1 or not isinstance(values[0], str) or not values[0].strip():
         return {**response, 'evidence_quote': ''}
-    if 'evidence_quote' in response and response['evidence_quote'] != values[0]:
+    if 'evidence_quote' in response and not fact_excerpt(response['evidence_quote'], values[0]):
         return {**response, 'evidence_quote': ''}
     return {**response, 'evidence_quote': values[0]}
+
+
+def fact_excerpt(quote, value):
+    """True when quote is value, or a verbatim excerpt of it with case and spacing ignored.
+
+    An excerpt may not begin or end inside a Latin word or a number.
+    """
+    if quote == value:
+        return True
+    if not isinstance(quote, str):
+        return False
+    quoted, whole = (' '.join(text.split()).casefold() for text in (quote, value))
+    if not any(char.isalnum() for char in quoted):
+        return False
+    start = r'(?<![a-z0-9])' if re.match('[a-z0-9]', quoted) else ''
+    end = r'(?![a-z0-9])' if re.search('[a-z0-9]$', quoted) else ''
+    return re.search(start + re.escape(quoted) + end, whole) is not None
 
 
 def normalize_chart_receipt(response, observation):

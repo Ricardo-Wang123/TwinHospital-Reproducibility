@@ -124,6 +124,142 @@ def test_a_technical_failure_cut_short_by_the_batch_end_is_rerun():
     assert batch_recovery.recovery_reason(record, 0) is None
 
 
+def test_earlier_batches_use_up_the_technical_retry_limit():
+    record = {'status': 'failed', 'technical_failure_code': 'model_output_contract_invalid', 'attempt_number': 1}
+    assert batch_recovery.recovery_reason(record, 1, prior_technical_attempts=1) is None
+    queued = {**record, 'fresh_retry_queued': True, 'queued_retry_not_started': {}}
+    assert batch_recovery.recovery_reason(queued, 1) == 'retry_not_finished'
+    assert batch_recovery.recovery_reason(queued, 1, prior_technical_attempts=1) is None
+    assert batch_recovery.recovery_reason({'status': 'not_run_workflow_halt'}, 1, prior_technical_attempts=5) == (
+        'not_started')
+
+
+READING = [{'label': 'P1', 'config_id': 'c1', 'conditions': {'preconsult': {'workflow': 'direct_consultation'}}},
+           {'label': 'P2', 'config_id': 'c2', 'conditions': {'preconsult': {'workflow': 'report_before_consultation'}}},
+           {'label': 'P3', 'config_id': 'c3', 'conditions': {'preconsult': {'workflow': 'report_during_consultation'}}}]
+TECHNICAL = {'status': 'failed', 'error_type': 'TechnicalWorkflowFailure', 'attempt_number': 1,
+             'technical_failure_code': 'model_output_contract_invalid'}
+
+
+def closed_batch(root, name, records, *, plan=None, profiles=PROFILES, code=None, prior=None):
+    """A closed batch, a recovery batch when ``plan`` is given, with one record per planned assignment."""
+    spec = {'batch': name, 'mode': 'linked-acceptance', 'medication_names_only': True,
+            'scenario_design': EMERGENCY, 'cases': CASES, 'code_hashes': code or {'run_batch.py': 'a' * 64},
+            'execution_policy': {'technical_attempt_recovery': {'maximum_fresh_retries_per_assignment': 1}},
+            'linked_acceptance': {'profiles': profiles, 'planned_unique_encounters': len(records),
+                                  **({'assignment_plan': plan} if plan else {})}}
+    cases = {}
+    for (case_id, label), record in records.items():
+        case = cases.setdefault(case_id, {'case_id': case_id, 'attempts': {}})
+        case['attempts'][label] = record
+        if (case_id, label) in (prior or {}):
+            case.setdefault('prior_attempts', {})[label] = prior[case_id, label]
+    batch = root / name
+    write(batch / 'specification.json', spec)
+    write(batch / 'batch_summary.json', {'cases': list(cases.values())})
+    return batch
+
+
+def test_the_retry_limit_counts_technical_failures_along_the_lineage(tmp_path):
+    done = {'status': 'completed', 'attempt_number': 1}
+    halted = {'status': 'not_run_workflow_halt', 'config_id': 'c1'}
+    source = closed_batch(tmp_path, 'source', {
+        ('fixture-a', 'P1'): {**TECHNICAL, 'config_id': 'c1'}, ('fixture-a', 'P2'): {**done, 'config_id': 'c2'},
+        ('fixture-b', 'P1'): halted, ('fixture-b', 'P2'): {**done, 'config_id': 'c2'}})
+    plan = batch_recovery.build_plan(source)
+    assert {(row['case_id'], row['profile']): (row['recovery_reason'], row['prior_technical_attempts'])
+            for row in plan['assignments']} == {('fixture-a', 'P1'): ('retry_not_finished', 1),
+                                               ('fixture-b', 'P1'): ('not_started', 0)}
+    # The rerun was the one retry: its technical failure is final. The unstarted assignment is rerun again.
+    again = {('fixture-a', 'P1'): {**TECHNICAL, 'config_id': 'c1'}, ('fixture-b', 'P1'): halted}
+    follow = batch_recovery.build_plan(closed_batch(tmp_path, 'source-r1', again, plan=plan))
+    assert [(row['case_id'], row['profile'], row['recovery_reason']) for row in follow['assignments']] == [
+        ('fixture-b', 'P1', 'not_started')]
+    assert follow['kept_final_statuses'] == {'failed': 1}
+    # A plan written before the count was recorded gets it from the lineage.
+    legacy = {**plan, 'assignments': [{key: value for key, value in row.items() if key != 'prior_technical_attempts'}
+                                      for row in plan['assignments']]}
+    old = closed_batch(tmp_path, 'legacy-r1', again, plan=legacy)
+    assert batch_recovery.technical_attempts_before(json.loads((old / 'specification.json').read_text())) == {
+        ('fixture-a', 'P1'): 1, ('fixture-b', 'P1'): 0}
+    assert [row['profile'] for row in batch_recovery.build_plan(old)['assignments']] == ['P1']
+    assert [batch.name for batch in batch_recovery.lineage(old)] == ['source', 'legacy-r1']
+
+
+def test_an_amendment_reruns_the_assignments_the_change_could_have_altered(tmp_path, monkeypatch):
+    from sandbox.experiments.linked import run_batch
+
+    old = {'batch_recovery.py': '1' * 64, 'emergency.py': '2' * 64, 'run_batch.py': '3' * 64}
+    new = {**old, 'batch_recovery.py': '4' * 64, 'emergency.py': '5' * 64}
+    amendment = 'report_reading_fact_excerpt_v1'
+
+    def saved(name, *phases):
+        path = tmp_path / 'runs' / name / 'run.json'
+        write(path, {'events': [{'event': 'role_response_schema_invalid', 'phase': phase} for phase in phases]})
+        return str(path)
+
+    rejected = saved('rejected', 'report_reading_before_consultation')
+    clean = saved('clean', 'consultation')
+    other = {**TECHNICAL, 'technical_failure_code': 'prescription_validation_failed', 'result_path': clean}
+    records = {
+        ('fixture-a', 'P1'): {'status': 'completed', 'config_id': 'c1'},
+        ('fixture-a', 'P2'): {'status': 'completed', 'config_id': 'c2', 'result_path': rejected},
+        ('fixture-a', 'P3'): {'status': 'completed', 'config_id': 'c3', 'result_path': clean},
+        ('fixture-b', 'P1'): {'status': 'not_run_workflow_halt', 'config_id': 'c1'},
+        ('fixture-b', 'P2'): {**TECHNICAL, 'config_id': 'c2', 'attempt_number': 2, 'result_path': rejected},
+        ('fixture-b', 'P3'): {'status': 'completed', 'config_id': 'c3', 'attempt_number': 2, 'result_path': clean}}
+    prior = {('fixture-b', 'P2'): [{**other, 'config_id': 'c2'}], ('fixture-b', 'P3'): [{**other, 'config_id': 'c3'}]}
+    source = closed_batch(tmp_path, 'source', records, profiles=READING, code=old, prior=prior)
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: new)
+    plan = batch_recovery.build_plan(source, amendment=amendment)
+    assert {(row['case_id'], row['profile']): (row['recovery_reason'], row['prior_technical_attempts'])
+            for row in plan['assignments']} == {('fixture-a', 'P2'): ('amendment_rerun', 0),
+                                               ('fixture-b', 'P1'): ('not_started', 0),
+                                               ('fixture-b', 'P2'): ('amendment_rerun', 1)}
+    assert plan['kept_final_statuses'] == {'completed': 3}
+    declared = plan['code_amendment']
+    assert declared['source_code_hashes'] == {'batch_recovery.py': '1' * 64, 'emergency.py': '2' * 64}
+    assert declared['code_hashes'] == {'batch_recovery.py': '4' * 64, 'emergency.py': '5' * 64}
+
+    # Planned from a later batch, the amendment still covers every assignment of the comparison.
+    first = batch_recovery.build_plan(source)
+    later_batch = closed_batch(tmp_path, 'source-r1', {('fixture-b', 'P1'): {'status': 'completed', 'config_id': 'c1'}},
+                               plan=first, profiles=READING, code=old)
+    later = batch_recovery.build_plan(later_batch, amendment=amendment)
+    assert {(row['case_id'], row['profile']): (row['recovery_reason'], row['source_status'])
+            for row in later['assignments']} == {('fixture-a', 'P2'): ('amendment_rerun', 'completed'),
+                                                ('fixture-b', 'P2'): ('amendment_rerun', 'failed')}
+    assert later['kept_final_statuses'] == {'completed': 4} and later['source_planned_assignments'] == 6
+    assert later['code_amendment']['lineage_batches'] == 2
+
+    source_spec = json.loads((source / 'specification.json').read_text())
+    current = {**source_spec, 'batch': 'source-r1', 'code_hashes': new,
+               'linked_acceptance': {**source_spec['linked_acceptance'], 'assignment_plan': plan}}
+    batch_recovery.require_same_setup(source_spec, current)
+    assert batch_recovery.recovery_summary(None, plan, 'source-r1')['recoveries'][0]['code_amendment']['id'] == (
+        amendment)
+    with pytest.raises(ValueError, match='code_hashes'):
+        batch_recovery.require_same_setup(source_spec, {**current, 'code_hashes': {**new, 'run_batch.py': '6' * 64}})
+    undeclared = {key: value for key, value in plan.items() if key != 'code_amendment'}
+    with pytest.raises(ValueError, match='code_hashes'):
+        batch_recovery.require_same_setup(source_spec, {**current, 'linked_acceptance': {
+            **current['linked_acceptance'], 'assignment_plan': undeclared}})
+
+    # A completion after more technical retries than the limit needs a person's decision.
+    prior[('fixture-b', 'P3')] = [{**other, 'config_id': 'c3'}] * 2
+    overrun = closed_batch(tmp_path, 'overrun', records, profiles=READING, code=old, prior=prior)
+    with pytest.raises(ValueError, match='1 assignments outside the amendment'):
+        batch_recovery.build_plan(overrun, amendment=amendment)
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: {**new, 'run_batch.py': '6' * 64})
+    with pytest.raises(ValueError, match='beyond the amendment: run_batch.py'):
+        batch_recovery.build_plan(source, amendment=amendment)
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: old)
+    with pytest.raises(ValueError, match='no amendment to declare'):
+        batch_recovery.build_plan(source, amendment=amendment)
+    with pytest.raises(ValueError, match='Unknown code amendment'):
+        batch_recovery.build_plan(source, amendment='unregistered')
+
+
 def test_closing_records_results_the_runner_saved_but_had_not_indexed(tmp_path):
     batch = exited_batch(tmp_path)
     saved_run(batch, 'fixture-a', 'P2', 'c2')
@@ -329,7 +465,7 @@ def test_recovery_configuration_reuses_inputs_and_starts_a_fresh_window(tmp_path
     assert not inside.exists()
 
 
-def test_report_merges_a_recovery_batch_into_its_source(tmp_path):
+def test_report_merges_a_recovery_batch_into_its_source(tmp_path, monkeypatch):
     from hashlib import sha256
 
     from handoff.medication_name_results import write_medication_name_report
@@ -337,6 +473,7 @@ def test_report_merges_a_recovery_batch_into_its_source(tmp_path):
     from sandbox.experiments.linked.clinical import LinkedEncounterRunner
     from sandbox.experiments.linked.contracts import digest, runtime_case
     from sandbox.experiments.linked.formulary_search import FormularyDirectory
+    from sandbox.experiments.linked import run_batch
     from sandbox.experiments.linked.run_batch import record_batch_event
     from test_medication_names import MODELS as NAME_MODELS, RecordedActors, RecordedHIS, catalogue, name_case
 
@@ -373,8 +510,9 @@ def test_report_merges_a_recovery_batch_into_its_source(tmp_path):
         write(batch / 'batch_summary.json', {'session_started_at': batch.name,
                                              'cases': [{'case_id': 'example', 'attempts': attempts}]})
 
+    code = {'batch_recovery.py': '1' * 64, 'emergency.py': '2' * 64}
     source_spec = {'batch': 'pilot', 'mode': 'linked-acceptance', 'medication_names_only': True,
-                   'scenario_design': EMERGENCY, 'models': NAME_MODELS,
+                   'scenario_design': EMERGENCY, 'models': NAME_MODELS, 'code_hashes': code,
                    'execution_policy': {'app_iii_halt_logging': 'first_classified_terminal_anomaly_per_session'},
                    'cases': [{'case_id': 'example', 'group': case['group'],
                               'runtime_input_hash': digest(runtime_case(case))}],
@@ -401,3 +539,27 @@ def test_report_merges_a_recovery_batch_into_its_source(tmp_path):
     write(recovery / 'specification.json', {**recovery_spec, 'models': {**NAME_MODELS, 'role_model': 'other'}})
     with pytest.raises(ValueError, match='Differs in: models'):
         write_medication_name_report(recovery, rows, None, tmp_path / 'other')
+
+    # An amendment planned from the recovery batch reruns an assignment that finished in the first batch.
+    write(recovery / 'specification.json', recovery_spec)
+    monkeypatch.setitem(batch_recovery.AMENDMENTS, 'fixture_amendment', {
+        **batch_recovery.AMENDMENTS['report_reading_fact_excerpt_v1'],
+        'preconsult_workflows': tuple(row['conditions']['preconsult']['workflow'] for row in profile_rows),
+        'attempt_affected': lambda where, attempt: where.name == 'pilot' and attempt['status'] == 'completed'})
+    amended_code = {**code, 'emergency.py': '5' * 64}
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: amended_code)
+    amended = batch_recovery.build_plan(recovery, amendment='fixture_amendment')
+    assert [(row['profile'], row['recovery_reason'], row['source_status']) for row in amended['assignments']] == [
+        (finished, 'amendment_rerun', 'completed')]
+    amended_spec = {**source_spec, 'batch': 'pilot-r2', 'code_hashes': amended_code,
+                    'linked_acceptance': assignment_repeat.freeze(
+                        source_spec['linked_acceptance'], amended, [case], profiles,
+                        plan_sha256=sha256(json.dumps(amended).encode()).hexdigest())}
+    second = tmp_path / 'pilot-r2'
+    close_batch(second, amended_spec, {finished: run(second, finished)})
+    report = write_medication_name_report(second, rows, None, tmp_path / 'amended')
+    assert report['planned'] == 2 and report['assignment_statuses'] == {'completed': 2}
+    assert report['interruption_recovery']['batches'] == ['pilot', 'pilot-r1', 'pilot-r2']
+    assert report['interruption_recovery']['recoveries'][1]['code_amendment']['id'] == 'fixture_amendment'
+    merged = json.loads((tmp_path / 'amended' / 'medication_names_workflow' / 'assignments.private.json').read_text())
+    assert sorted(row.get('recovered_in_batch') for row in merged) == ['pilot-r1', 'pilot-r2']

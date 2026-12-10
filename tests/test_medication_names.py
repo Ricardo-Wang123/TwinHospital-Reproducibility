@@ -659,6 +659,27 @@ def test_handoff_receipt_requires_an_actual_delivered_fact():
     assert source(evidence_quote='A translation') is None
 
 
+def test_handoff_receipt_accepts_a_verbatim_excerpt_of_the_selected_fact():
+    from sandbox.experiments.linked.emergency import normalize_intake_receipt, review_quote_source
+    fever = 'Temperature 38.5 C for 3 days'
+    obs = {'action': 'prepare_consultation', 'handoff': {'text': '', 'facts': [
+        {'fact_id': 'fever', 'value': fever}, {'fact_id': 'cough', 'value': 'Productive cough'},
+        {'fact_id': 'detail', 'value': '这是原文里的检查结果'}]}}
+
+    def receipt(quote, fact='fever'):
+        reply = normalize_intake_receipt(
+            {'action': 'report_read', 'evidence_fact_id': fact, 'evidence_quote': quote}, obs)
+        return reply['evidence_quote']
+
+    for quote in (fever, '38.5 C', 'for 3 days', '  temperature   38.5 c '):
+        assert receipt(quote) == fever
+    assert receipt('检查结果', 'detail') == '这是原文里的检查结果'
+    assert review_quote_source(receipt('38.5 C'), obs, []) == 0
+    # A quote from another fact, a cut through a word or a number, or no value at all is not an excerpt.
+    for quote in ('Productive cough', 'mperature', '8.5', 'fever', '.', '', None):
+        assert receipt(quote) == ''
+
+
 @pytest.mark.slow
 @pytest.mark.legacy
 @pytest.mark.parametrize('verify', [True, False], ids=['with_document_audit', 'without_document_audit'])

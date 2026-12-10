@@ -9,9 +9,15 @@ A recovery batch reruns, as new isolated encounters, only the assignments of the
 batch that never produced a final result. The report then merges the batches.
 An assignment that finished is never rerun, even one that failed, because choosing
 reruns by outcome would bias the comparison. Interruptions come from the
-infrastructure, not from the assignment's own result.
+infrastructure, not from the assignment's own result. The technical retry limit
+covers the whole lineage, not each batch.
+
+A recovery batch may run under a registered code amendment (``AMENDMENTS``). Only
+the amendment's files may then differ from the source code, and the plan also reruns
+every assignment whose recorded attempts the change could have altered. The rule
+looks at how an attempt ran, never at its clinical result.
 """
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -21,7 +27,7 @@ import shutil
 
 PLAN_VERSION = 'twinhospital.interrupted-assignment-recovery/1'
 CLOSE_POLICY = 'close_after_runner_exit_v1'
-REASONS = ('not_started', 'interrupted', 'retry_not_finished')
+REASONS = ('not_started', 'interrupted', 'retry_not_finished', 'amendment_rerun')
 MAX_ATTEMPT_DIRECTORIES = 10
 
 # Recorded statuses without a final result. Each comes from a batch stop or the
@@ -44,6 +50,33 @@ def _read(path):
     return json.loads(Path(path).read_bytes())
 
 
+def _report_reading_rejected(batch, attempt):
+    """True when the attempt's saved run shows a physician report-reading reply that was rejected."""
+    path = attempt.get('result_path')
+    if not path:
+        return False
+    run = _read(Path(path) if Path(path).is_absolute() else Path(batch) / path)
+    return any(event.get('event') == 'role_response_schema_invalid'
+               and str(event.get('phase', '')).startswith('report_reading_') for event in run.get('events', []))
+
+
+# Registered changes to code that ran earlier batches of a lineage. ``files`` are the code-hash
+# names that may differ. An attempt for which ``attempt_affected`` is true, in a profile whose
+# preconsultation workflow is listed, could have run differently under the new code.
+AMENDMENTS = {
+    'report_reading_fact_excerpt_v1': {
+        'files': ('batch_recovery.py', 'emergency.py'),
+        'change': ('A report-reading receipt that selects a delivered fact and quotes a verbatim excerpt of '
+                   'that fact is accepted; earlier code accepted only the whole fact value. Technical retries '
+                   'count across a recovery lineage.'),
+        'rerun': ('Every assignment of a report-reading workflow with a physician report-reading reply '
+                  "rejected in any attempt of the lineage, whatever that attempt's result."),
+        'preconsult_workflows': ('report_before_consultation', 'report_during_consultation'),
+        'attempt_affected': _report_reading_rejected,
+    },
+}
+
+
 def file_sha256(path):
     digest = sha256()
     with open(path, 'rb') as stream:
@@ -52,11 +85,13 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def recovery_reason(record, max_fresh_retries=0):
+def recovery_reason(record, max_fresh_retries=0, prior_technical_attempts=0):
     """Why an assignment is rerun, or None when its recorded result is final.
 
-    ``max_fresh_retries`` is the source batch's technical retry limit. A technical failure
-    within it would have been retried had the batch not ended first, so it has no final result.
+    ``max_fresh_retries`` is the source batch's technical retry limit, and
+    ``prior_technical_attempts`` counts the assignment's technical failures in earlier batches
+    of the lineage. A technical failure within the limit would have been retried had the batch
+    not ended first, so it has no final result.
     """
     status = record.get('status')
     if status in NOT_STARTED:
@@ -66,13 +101,61 @@ def recovery_reason(record, max_fresh_retries=0):
         return None if record.get('same_encounter_retry_limit_reached') else 'interrupted'
     if status in INTERRUPTED or (status == 'failed' and record.get('error_type') in SERVICE_STOPS):
         return 'interrupted'
+    within_limit = prior_technical_attempts + record.get('attempt_number', 1) <= max_fresh_retries
     if record.get('fresh_retry_queued'):
-        return ('retry_not_finished' if 'queued_retry_not_started' in record
-                or 'queued_retry_interrupted' in record else None)
-    if (record.get('technical_failure_code') and status != 'completed'
-            and record.get('attempt_number', 1) <= max_fresh_retries):
+        # The runner queued the retry by this batch's count; earlier batches can exhaust the limit.
+        unfinished = 'queued_retry_not_started' in record or 'queued_retry_interrupted' in record
+        return 'retry_not_finished' if unfinished and (not prior_technical_attempts or within_limit) else None
+    if record.get('technical_failure_code') and status != 'completed' and within_limit:
         return 'retry_not_finished'
     return None
+
+
+def _technical_failure(attempt):
+    return attempt.get('status') == 'failed' and bool(attempt.get('technical_failure_code'))
+
+
+def _attempts(summary):
+    """Each recorded attempt of each assignment in a batch summary, earliest first."""
+    for case in summary['cases']:
+        earlier = case.get('prior_attempts') or {}
+        for label, record in case['attempts'].items():
+            for attempt in [*earlier.get(label, []), record]:
+                yield (case['case_id'], label), attempt
+
+
+def lineage(batch):
+    """The batch directories of a recovery lineage, from its first batch to this one."""
+    chain = [Path(batch).resolve()]
+    while True:
+        plan = (_read(chain[-1] / 'specification.json').get('linked_acceptance') or {}).get('assignment_plan') or {}
+        if plan.get('version') != PLAN_VERSION:
+            return chain[::-1]
+        if len(chain) > 1000:
+            raise ValueError('The recovery lineage does not end.')
+        chain.append(Path(plan['source_batch']).resolve())
+
+
+def lineage_attempts(batches):
+    """Every recorded attempt of each assignment along the batches, earliest first, with its batch."""
+    history = defaultdict(list)
+    for batch in batches:
+        for key, attempt in _attempts(_read(Path(batch) / 'batch_summary.json')):
+            history[key].append((Path(batch), attempt))
+    return history
+
+
+def technical_attempts_before(spec):
+    """Technical failures of each planned assignment in the batches before this one."""
+    plan = (spec.get('linked_acceptance') or {}).get('assignment_plan') or {}
+    if plan.get('version') != PLAN_VERSION:
+        return {}
+    keys = [(row['case_id'], row['profile']) for row in plan['assignments']]
+    if all('prior_technical_attempts' in row for row in plan['assignments']):
+        return {key: row['prior_technical_attempts'] for key, row in zip(keys, plan['assignments'])}
+    # A plan written before the count was recorded: count along the lineage.
+    history = lineage_attempts(lineage(plan['source_batch']))
+    return {key: sum(_technical_failure(attempt) for _, attempt in history.get(key, ())) for key in keys}
 
 
 def _saved_result(directory):
@@ -164,8 +247,43 @@ def planned_pairs(spec):
     return pairs
 
 
-def build_plan(batch):
-    """Plan a recovery batch from a closed batch: rerun only assignments without a final result."""
+def _amendment_scope(batch, spec, name):
+    """The declared amendment, the lineage, each assignment's attempts along it with whether the
+    change could have altered them, and the assignments it could have altered."""
+    rule = AMENDMENTS.get(name)
+    if rule is None:
+        raise ValueError(f'Unknown code amendment: {name}')
+    from .run_batch import code_fingerprint
+
+    source, current = spec.get('code_hashes') or {}, code_fingerprint()
+    changed = {key for key in set(source) | set(current) if source.get(key) != current.get(key)}
+    if not changed:
+        raise ValueError('The code still matches the source batch; there is no amendment to declare.')
+    if not changed <= set(rule['files']):
+        raise ValueError('The code differs from the source batch beyond the amendment: '
+                         + ', '.join(sorted(changed - set(rule['files']))))
+    readers = {profile['label'] for profile in spec['linked_acceptance']['profiles']
+               if ((profile.get('conditions') or {}).get('preconsult') or {}).get('workflow')
+               in rule['preconsult_workflows']}
+    batches = lineage(batch)
+    history = {key: [(where, attempt, key[1] in readers and rule['attempt_affected'](where, attempt))
+                     for where, attempt in entries]
+               for key, entries in lineage_attempts(batches).items()}
+    affected = {key for key, entries in history.items() if any(hit for _, _, hit in entries)}
+    declared = {'id': name, 'change': rule['change'], 'rerun': rule['rerun'], 'files': list(rule['files']),
+                'source_code_hashes': {key: source.get(key) for key in rule['files']},
+                'code_hashes': {key: current.get(key) for key in rule['files']},
+                'lineage_batches': len(batches)}
+    return declared, batches, history, affected
+
+
+def build_plan(batch, amendment=None):
+    """Plan a recovery batch from a closed batch: rerun only assignments without a final result.
+
+    With ``amendment``, the recovery batch runs under that registered code change. The plan then
+    covers the whole comparison: each assignment's latest record anywhere in the lineage, and every
+    assignment whose attempts the change could have altered is rerun.
+    """
     batch = Path(batch).resolve()
     spec_path, summary_path = batch / 'specification.json', batch / 'batch_summary.json'
     if not summary_path.is_file():
@@ -178,22 +296,45 @@ def build_plan(batch):
         raise ValueError('The batch left OpenHIS writes unresolved. Reconcile them before recovery.')
     profiles = {profile['label']: profile for profile in spec['linked_acceptance']['profiles']}
     groups = {case['case_id']: case['group'] for case in spec['cases']}
-    attempts = {case['case_id']: case.get('attempts', {}) for case in summary['cases']}
-    pairs = planned_pairs(spec)
     retries = ((spec.get('execution_policy') or {}).get('technical_attempt_recovery') or {}).get(
         'maximum_fresh_retries_per_assignment', 0)
-    rows, kept = [], Counter()
+    if amendment is None:
+        declared, affected, pairs = None, set(), planned_pairs(spec)
+        before = technical_attempts_before(spec)
+        history = defaultdict(list)
+        for key, attempt in _attempts(summary):
+            history[key].append((batch, attempt, False))
+    else:
+        declared, batches, history, affected = _amendment_scope(batch, spec, amendment)
+        pairs = planned_pairs(_read(batches[0] / 'specification.json'))
+    rows, kept, overrun = [], Counter(), 0
     for case_id, label in pairs:
-        record = attempts.get(case_id, {}).get(label)
-        if record is None:
+        key = (case_id, label)
+        entries = history.get(key)
+        if not entries:
             raise ValueError('The batch summary lacks a planned assignment.')
-        reason = recovery_reason(record, retries)
+        latest, record = entries[-1][0], entries[-1][1]
+        if key in affected:
+            # The new code reruns it from its first altered attempt; earlier failures still count.
+            reason = 'amendment_rerun'
+            first = next(index for index, (_, _, hit) in enumerate(entries) if hit)
+            prior = sum(_technical_failure(attempt) for _, attempt, _ in entries[:first])
+        else:
+            earlier = (before.get(key, 0) if amendment is None else
+                       sum(_technical_failure(attempt) for where, attempt, _ in entries if where != latest))
+            reason = recovery_reason(record, retries, earlier)
+            prior = earlier + sum(_technical_failure(attempt) for where, attempt, _ in entries if where == latest)
+            if reason is None and amendment is not None and record.get('status') == 'completed' and prior > retries:
+                overrun += 1
         if reason is None:
             kept[record['status']] += 1
             continue
         rows.append({'case_id': case_id, 'profile': label, 'group': groups[case_id],
                      'config_id': profiles[label]['config_id'], 'source_status': record['status'],
-                     'recovery_reason': reason})
+                     'recovery_reason': reason, 'prior_technical_attempts': prior})
+    if overrun:
+        raise ValueError(f'{overrun} assignments outside the amendment completed only after more technical '
+                         f'retries than the limit of {retries}. Decide how to count them before planning.')
     if not rows:
         raise ValueError('Every planned assignment already has a final result; nothing to recover.')
     intake = batch / 'intake_reports'
@@ -207,7 +348,8 @@ def build_plan(batch):
             'source_planned_assignments': len(pairs), 'kept_final_statuses': dict(kept),
             'rerun_reasons': dict(Counter(row['recovery_reason'] for row in rows)),
             'selected_case_count': len({row['case_id'] for row in rows}),
-            'planned_assignments': len(rows), 'shared_intake_reports': reports, 'assignments': rows}
+            'planned_assignments': len(rows), 'shared_intake_reports': reports,
+            **({'code_amendment': declared} if declared else {}), 'assignments': rows}
 
 
 def is_recovery(spec):
@@ -223,10 +365,28 @@ def source_specification(plan):
     return _read(source / 'specification.json')
 
 
+def declared_amendment(source, current):
+    """True when the code differs from the source only as the current plan's registered amendment declares."""
+    declared = ((current.get('linked_acceptance') or {}).get('assignment_plan') or {}).get('code_amendment')
+    rule = AMENDMENTS.get((declared or {}).get('id'))
+    if rule is None or declared.get('files') != list(rule['files']):
+        return False
+    old, new = source.get('code_hashes') or {}, current.get('code_hashes') or {}
+    changed = {key for key in set(old) | set(new) if old.get(key) != new.get(key)}
+    return changed <= set(rule['files']) and all(
+        old.get(key) == declared['source_code_hashes'].get(key) and new.get(key) == declared['code_hashes'].get(key)
+        for key in rule['files'])
+
+
 def require_same_setup(source, current):
-    """Refuse to pool batches that differ in anything but name, timing window and ledger."""
+    """Refuse to pool batches that differ in anything but name, timing window and ledger.
+
+    The code may differ only as a registered amendment in the current batch's plan declares.
+    """
     differing = sorted(key for key in (set(source) | set(current)) - VARIABLE_FIELDS
                        if source.get(key) != current.get(key))
+    if 'code_hashes' in differing and declared_amendment(source, current):
+        differing.remove('code_hashes')
     if source['linked_acceptance']['profiles'] != current['linked_acceptance']['profiles']:
         differing.append('linked_acceptance.profiles')
     observed = [{key: value for key, value in (spec.get('native_observation') or {}).items()
@@ -291,11 +451,14 @@ def merge_halt_counts(earlier, current):
 
 
 def recovery_summary(earlier, plan, batch_name):
-    """Lineage of a merged report: the batches and what each recovery batch reran."""
-    lineage = earlier or {'version': PLAN_VERSION, 'batches': [plan['source_batch_name']], 'recoveries': []}
-    return {**lineage, 'batches': [*lineage['batches'], batch_name],
-            'recoveries': [*lineage['recoveries'], {
+    """Lineage of a merged report: the batches, what each recovery batch reran and any code amendment."""
+    chain = earlier or {'version': PLAN_VERSION, 'batches': [plan['source_batch_name']], 'recoveries': []}
+    amendment = plan.get('code_amendment')
+    return {**chain, 'batches': [*chain['batches'], batch_name],
+            'recoveries': [*chain['recoveries'], {
                 'batch': batch_name, 'source_batch': plan['source_batch_name'],
                 'rerun_assignments': plan['planned_assignments'], 'rerun_reasons': plan['rerun_reasons'],
                 'source_statuses': dict(Counter(row['source_status'] for row in plan['assignments'])),
-                'seeded_intake_reports': len(plan.get('shared_intake_reports') or {})}]}
+                'seeded_intake_reports': len(plan.get('shared_intake_reports') or {}),
+                **({'code_amendment': {key: amendment[key] for key in ('id', 'change', 'rerun', 'files')}}
+                   if amendment else {})}]}

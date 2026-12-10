@@ -173,13 +173,27 @@ The recovery batch reruns, as new encounters, only assignments without a final r
 
 An assignment with a final result is never rerun, including a failed one. Choosing reruns by outcome would bias the comparison.
 
+The retry limit covers the whole chain. Each plan row records `prior_technical_attempts`, the assignment's technical failures in earlier batches. A rerun after a technical failure is that assignment's one fresh retry, so a second technical failure is final. Plans written before this count existed get it from the chain's batch summaries.
+
 **Running the recovery batch**
 - It copies the source batch's frozen intake reports, so all workflows of a case keep one shared report.
-- The runner refuses a recovery batch whose specification differs from the source in anything other than the batch name and the dispatch window. That includes the code hashes, so do not change the code between a batch and its recovery. [Module](sandbox/experiments/linked/batch_recovery.py)
+- The runner refuses a recovery batch whose specification differs from the source in anything other than the batch name and the dispatch window. That includes the code hashes, so do not change the code between a batch and its recovery, except through a registered code amendment. [Module](sandbox/experiments/linked/batch_recovery.py)
+
+**Code amendments**
+- `plan-recovery --amendment NAME` plans a recovery batch that runs under a code change registered in `batch_recovery.AMENDMENTS`.
+- `plan-recovery` refuses the amendment if the current code differs from the source batch in any file the amendment does not list, or does not differ at all.
+- The plan records the amendment and the old and new hashes of its files. The runner and `report` accept that code difference and no other.
+- The plan covers every assignment of the chain's first batch and reads each one's latest record anywhere in the chain. Besides the usual reruns, it reruns every assignment whose attempts in the chain the change could have altered, whatever their result. Every other result stays final.
+- Technical failures before the first altered attempt still count against the retry limit.
+- `plan-recovery` stops if an assignment outside the amendment completed only after more technical retries than the limit. A person decides how to count those assignments.
+
+| Amendment | Change | Reruns |
+| --- | --- | --- |
+| `report_reading_fact_excerpt_v1` | A report-reading receipt that selects an intake fact and quotes a verbatim excerpt of it is accepted. The excerpt ignores case and spacing, and may not start or end inside a Latin word or a number. Earlier code accepted only the whole fact value. The retry limit counts across the chain. | Every A2 or A3 assignment with a rejected physician report-reading reply in any attempt of the chain |
 
 **Reports and audits**
 - `report` on the recovery configuration merges the chain. Each assignment's row comes from the last batch that ran it.
-- The summary's `interruption_recovery` lists the batches and what each recovery batch reran.
+- The summary's `interruption_recovery` lists the batches, what each recovery batch reran and any code amendment it ran under.
 - A recovery batch can itself be closed and recovered.
 - Audit each batch with its own configuration. `audit --observe-native` checks only that batch's encounters.
 

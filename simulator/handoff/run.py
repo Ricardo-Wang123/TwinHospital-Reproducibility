@@ -348,8 +348,12 @@ SHARED_PATH_FIELDS = ('manifest', 'provider_config', 'key_file', 'openhis_assets
 FRESH_FIELDS = {'batches': 'batches', 'model_evidence': 'model_calls', 'launcher_state': 'handoff_runs'}
 
 
-def plan_recovery(config, batch_name, output):
-    """Write a run configuration whose batch reruns the closed batch's unfinished assignments."""
+def plan_recovery(config, batch_name, output, amendment=None):
+    """Write a run configuration whose batch reruns the closed batch's unfinished assignments.
+
+    With ``amendment``, the batch runs under that registered code change and also reruns the
+    assignments the change could have altered.
+    """
     from sandbox.experiments.linked.batch_recovery import build_plan
     from sandbox.experiments.linked.campaign import validate_window
 
@@ -358,7 +362,7 @@ def plan_recovery(config, batch_name, output):
         raise ValueError('Recovery batches apply to ED medication-name comparisons.')
     if not re.fullmatch('[A-Za-z0-9_-]{1,90}', batch_name) or batch_name == config.name:
         raise ValueError('Give the recovery batch a new safe name.')
-    plan = build_plan(config.batch)
+    plan = build_plan(config.batch, amendment=amendment)
     fields = {key: value for key, value in config.fields.items()
               if key not in {'launcher_state', 'audit_output', 'assignment_plan'}}
     for key in SHARED_PATH_FIELDS:
@@ -386,7 +390,8 @@ def plan_recovery(config, batch_name, output):
     print(json.dumps({'recovery_config': str(target / 'run.local.json'), 'source_batch': config.name,
                       'batch': batch_name, 'rerun_assignments': plan['planned_assignments'],
                       'rerun_reasons': plan['rerun_reasons'], 'kept_final_statuses': plan['kept_final_statuses'],
-                      'seeded_intake_reports': len(plan['shared_intake_reports'])}, ensure_ascii=False))
+                      'seeded_intake_reports': len(plan['shared_intake_reports']),
+                      'code_amendment': (plan.get('code_amendment') or {}).get('id')}, ensure_ascii=False))
 
 
 def main():
@@ -406,6 +411,10 @@ def main():
     recovery_parser.add_argument('--batch', required=True, help='Name of the new recovery batch.')
     recovery_parser.add_argument('--output', required=True, type=Path,
                                  help='New directory for the recovery run configuration.')
+    from sandbox.experiments.linked.batch_recovery import AMENDMENTS
+    recovery_parser.add_argument('--amendment', choices=sorted(AMENDMENTS),
+                                 help='Run the recovery batch under this registered code change, and also rerun '
+                                      'the assignments the change could have altered.')
     launch = actions.add_parser('run', help='Preflight by default; use --execute to launch.')
     launch.add_argument('--execute', action='store_true')
     audit_parser = actions.add_parser('audit', help='Check the closed batch; output stays local. An ED batch gets its '
@@ -427,7 +436,7 @@ def main():
     if args.action == 'set-key':
         return save_key(cfg.path('key_file'))
     if args.action == 'plan-recovery':
-        return plan_recovery(cfg, args.batch, args.output)
+        return plan_recovery(cfg, args.batch, args.output, amendment=args.amendment)
     if cfg.scenario_design in ED_DESIGNS and args.action in {'audit', 'report'}:
         from .emergency_results import write_report
         if args.action == 'audit' and args.observe_native:
