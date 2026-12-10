@@ -354,6 +354,10 @@ to rescore an older report. [Ingredient agreement and denominators](../results/R
 
 Adding `--quick` to `handoff.inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. Set `--workers` at configuration time to select parallelism. With more than five workers, a remote endpoint must space request starts at least one second apart. A loopback endpoint, such as a locally served vLLM endpoint, is not paced. [Workflow definitions](../study/README.md)
 
+### Development tests
+
+From the repository root, run `PYTHONPATH=simulator python -m pytest -q -m "not slow and not camel" tests` for the fast loop. The `camel` marker covers tests that open real CAMEL agent sessions. Run `PYTHONPATH=simulator python -m pytest -q tests` to include them and the full workflow sweep.
+
 ### Fictional example
 
 The test fixtures exercise spreadsheet answers, alternative medication names, source-only catalogue entries and the patient reply schema. Report fixtures retain unobserved assignments and check the archived workflow against the frozen assignment plan.

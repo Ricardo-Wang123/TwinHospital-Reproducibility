@@ -3,9 +3,10 @@ from copy import deepcopy
 import importlib.util
 import tempfile
 import unittest
-from unittest.mock import patch
 import json
 from pathlib import Path
+
+import pytest
 
 from sandbox.experiments.linked.camel_provider import BudgetedCamelFactory, MEMORY_POLICY
 from sandbox.experiments.linked.provider import ModelCallError, ProviderUnavailable, GENERATION_POLICY_V3
@@ -30,6 +31,7 @@ class FakeTransport:
             'usage': {'prompt_tokens': 20, 'completion_tokens': 10, 'total_tokens': 30}}, 'request-' + str(index)
 
 
+@pytest.mark.camel
 @unittest.skipUnless(importlib.util.find_spec('camel'), 'CAMEL is installed in the project virtualenv')
 class CamelProviderTests(unittest.TestCase):
     def test_provider_outage_keeps_exact_failed_request_link_without_stale_usage(self):
@@ -46,9 +48,7 @@ class CamelProviderTests(unittest.TestCase):
             self.assertEqual(session.last_request_id,'failed-http-request')
             self.assertIsNone(session.last_usage)
 
-    @patch.dict('os.environ', {'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1'})
-    @patch('time.sleep', return_value=None)
-    def test_current_visible_state_is_sent_once_and_failed_call_has_no_stale_usage(self, _sleep):
+    def test_current_visible_state_is_sent_once_and_failed_call_has_no_stale_usage(self):
         with tempfile.TemporaryDirectory() as root:
             transport = FakeTransport()
             factory = BudgetedCamelFactory({'role_model': 'deepseek-v4.1-flash-1017',

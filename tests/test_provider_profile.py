@@ -5,6 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import pytest
+
 from sandbox.experiments.linked.provider import BudgetedTransport, BudgetLedger, ModelCallError, DataPolicyError
 from sandbox.experiments.linked.provider_profile import VERSION, PROTOCOL, validate
 from sandbox.experiments.linked.json_boundary import POLICY as JSON_POLICY
@@ -51,6 +53,7 @@ class ProfileTests(unittest.TestCase):
         cfg=cfg or profile(); ledger=BudgetLedger(self.root/'fees.sqlite',None); http=HTTP()
         transport=BudgetedTransport(cfg,ledger,self.root/'calls',key='fictional-test-key',http_session=http)
         return cfg,ledger,http,transport
+    @pytest.mark.camel
     def test_actual_camel_routes_fixed_roles_and_two_new_models(self):
         cfg,ledger,http,t=self.setup_transport()
         f=BudgetedCamelFactory(cfg,ledger,self.root/'calls',case_id='independent-fiction',
@@ -75,6 +78,7 @@ class ProfileTests(unittest.TestCase):
         t.complete([],model='test-tool-a-v1',case_id='fiction',role='scribe',data_kind='synthetic_independent')
         body=http.calls[0][1]['json'];self.assertTrue(body['enable_thinking']);self.assertNotIn('temperature',body)
 
+    @pytest.mark.camel
     def test_single_tool_uses_the_same_model_in_every_assisted_workflow(self):
         cfg=profile();unused=cfg['tool_models'].pop('tool_b')
         del cfg['generation_policy']['models'][unused]
