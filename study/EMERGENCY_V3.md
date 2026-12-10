@@ -90,7 +90,7 @@ One outcome per factor, so six primary contrasts.
 | --- | --- | --- |
 | A | Exact diagnosis code agreement; patient reply turns; physician actions | Registered report |
 | B | Contradiction-flag rate; draft confirmed unchanged; revision count | Verifier v3.2; registered report |
-| B | Physician documentation time, with and without dictation. It comes from the timeline v1.2 reconstruction, calibrated on the study's own A1–B1–C1 encounters. | `handoff/timeline.py --calibrate` |
+| B | Physician documentation time, with and without dictation. It comes from the timeline v1.2 reconstruction, calibrated on the study's own A1–B1–C1 encounters. v1.2 predates four emergency-v3 input keys, reports them as unclassified and reads them as chart text: `output_limits` and `catalogue_page_feedback` hold no readable text, `scenario_design` holds the design name, the same in every arm, and `primary_binding_confirmation` holds the binding the physician confirms. | `handoff/timeline.py --calibrate` |
 | C | Primary-problem precision, exact match and additional names, at both scoring levels; all-signed agreement; pharmacy returns | Registered report |
 | C | The same measures conditioned on a correct diagnosis. The diagnosis is recorded before prescribing, so C cannot change it. | Registered report, `*_given_correct_diagnosis` |
 | All | Not-admitted rate; verified closure | Registered report |
