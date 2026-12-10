@@ -1,6 +1,7 @@
 """Recovery chains of a native ED comparison: plans, holds, pauses and releases on fictional batch folders."""
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -65,9 +66,10 @@ class Host:
         elif status == 0 and action == 'check':
             output = output or json.dumps({'batch': Path(argv[4]).parent.name, 'planned_encounters': self.left})
         elif status == 0 and action == 'pack':
-            cases = [Path(argv[index + 1]).stem for index, item in enumerate(argv) if item == '--case']
-            write(Path(argv[argv.index('--output') + 1]) / 'manifest.json',
-                  {'cases': [{'case_id': case} for case in cases], 'case_count': len(cases)})
+            files = [Path(argv[index + 1]) for index, item in enumerate(argv) if item == '--case']
+            rows = [{'case_id': file.stem, 'file_sha256': hashlib.sha256(file.read_bytes()).hexdigest()}
+                    for file in files]
+            write(Path(argv[argv.index('--output') + 1]) / 'manifest.json', {'cases': rows, 'case_count': len(rows)})
         Path(log).write_text(output, encoding='utf-8')
         return status
 
@@ -682,6 +684,10 @@ def cohort(tmp_path, monkeypatch):
     groups = ('type2_diabetes', 'heart_failure', 'copd', 'pneumonia', 'uti')
     rows = [{'case_id': f'fict-{i:02}', 'group': groups[i % 5], 'path': f'cases/fict-{i:02}.json'} for i in range(10)]
     manifest = tmp_path / 'cohort' / 'manifest.json'
+    for row in rows:
+        source = manifest.parent / row['path']
+        write(source, {'fictional': row['case_id']})
+        row['file_sha256'] = hashlib.sha256(source.read_bytes()).hexdigest()
     write(manifest, {'cases': rows})
     return work, manifest
 
@@ -741,14 +747,19 @@ def test_prepare_refuses_ports_outside_the_range_or_held_by_other_chains(cohort)
 
 def test_prepare_reuses_a_bundle_only_when_it_holds_the_same_cases(cohort):
     work, manifest = cohort
-    write(work / 'inputs-fict-p1' / 'manifest.json', {'cases': [{'case_id': f'fict-{i:02}'} for i in (8, 6, 4, 2, 0)]})
+    rows = bc.read_json(manifest)['cases']
+    write(work / 'inputs-fict-p1' / 'manifest.json', {'cases': [rows[i] for i in (8, 6, 4, 2, 0)]})
     write(work / 'inputs-fict-p2' / 'manifest.json', {'cases': [{'case_id': 'fict-01'}]})
     host = Host()
     chains = bc.Chains(TAG, seams=host.seams(), echo=False)
     with pytest.raises(ValueError, match='inputs-fict-p2 exists and holds other cases'):
         chains.prepare(manifest, 2, 28150)
     assert host.calls == [] and not (work / 'chains' / TAG / 'plan.json').exists()
-    write(work / 'inputs-fict-p2' / 'manifest.json', {'cases': [{'case_id': f'fict-{i:02}'} for i in (1, 3, 5, 7, 9)]})
+    packed = [rows[i] for i in (1, 3, 5, 7, 9)]
+    write(work / 'inputs-fict-p2' / 'manifest.json', {'cases': [{**packed[0], 'file_sha256': '0'*64}, *packed[1:]]})
+    with pytest.raises(ValueError, match='inputs-fict-p2 exists and holds other cases'):
+        chains.prepare(manifest, 2, 28150)
+    write(work / 'inputs-fict-p2' / 'manifest.json', {'cases': packed})
     chains.prepare(manifest, 2, 28150)
     assert host.calls == [] and 'p2: reusing inputs-fict-p2: 5 cases' in log(work)
 
@@ -776,3 +787,176 @@ def test_the_command_line_passes_options_after_a_double_dash_to_configure(cohort
     for argv in (['release', TAG], ['status', TAG, '--', '--quick'], ['watch', TAG, '--interval', '0']):
         with pytest.raises(SystemExit):
             bc.main(argv, seams=host.seams())
+
+
+def test_first_launch_survives_a_supervisor_exit_without_spawning_twice(tmp_path):
+    host, chains = setup(tmp_path, state='new')
+
+    class Exit(BaseException):
+        pass
+
+    def exit_after_spawn(*args, **kwargs):
+        host.launch(*args, **kwargs)
+        raise Exit()
+
+    chains.seams.launch = exit_after_spawn
+    with pytest.raises(Exit):
+        chains.start(watch=False)
+    assert part(chains)['state'] == 'running'
+    chains.seams.launch = host.launch
+    chains.start(watch=False)
+    chains.tick()
+    assert len(host.launched) == 1
+
+
+@pytest.mark.parametrize('at', ['plan', 'launch'])
+def test_watcher_crash_during_recovery_tracks_the_launched_batch_or_uses_a_fresh_index(tmp_path, at):
+    host, chains = setup(tmp_path)
+    ended(tmp_path, 'fict_p1')
+    host.plans = [4, 4]
+
+    class Exit(BaseException):
+        pass
+
+    def after_plan(argv, *rest):
+        result = host.call(argv, *rest)
+        if argv[5] == 'plan-recovery':
+            raise Exit()
+        return result
+
+    def after_launch(*args):
+        host.launch(*args)
+        raise Exit()
+
+    if at == 'plan':
+        chains.seams.call = after_plan
+    else:
+        chains.seams.launch = after_launch
+    with pytest.raises(Exit):
+        chains.tick()
+    chains.seams.call, chains.seams.launch = host.call, host.launch
+    chains.tick()
+    expected = 'fict_p1_r1' if at == 'launch' else 'fict_p1_r2'
+    assert (part(chains)['batch'], part(chains)['state']) == (expected, 'running')
+    assert len(host.launched) == 1 and host.launched[0][0][-1] == expected
+
+
+def test_restore_ignores_inherited_native_settings_and_rejects_another_parts_instance(tmp_path, monkeypatch):
+    host, chains = setup(tmp_path, parts=2)
+    plan = chains.load_plan()
+    first, second = plan['parts']
+    monkeypatch.setenv('TH_NATIVE_STATE', '/unrelated/fictional-project')
+    monkeypatch.setenv('TH_VLLM_URL', 'http://unrelated.invalid')
+    own = tmp_path / first['first_batch'] / 'openhis.env'
+    other = tmp_path / second['first_batch'] / 'openhis.env'
+    restored = chains.environment(plan, first, own)
+    assert 'TH_NATIVE_STATE' not in restored and 'TH_VLLM_URL' not in restored
+    assert restored['TH_OPENHIS_PORT'] == '28150'
+    own.write_text(other.read_text())
+    with pytest.raises(ValueError, match='planned instance'):
+        chains.handoff(plan, first, first['first_batch'], 'close')
+    assert host.calls == []
+
+
+def test_routes_pin_one_existing_provider_and_policy_for_each_part(cohort, monkeypatch, keep_umask):
+    work, manifest = cohort
+    host = Host()
+    for name in ('TH_PROVIDER', 'TH_DATA_POLICY'):
+        monkeypatch.delenv(name)
+    monkeypatch.setenv('TH_VLLM_URL', 'http://unrelated.invalid')
+    monkeypatch.setenv('TH_NATIVE_SYSTEM_PATH', '/usr/bin:/bin')
+    argv = ['prepare', TAG, '--manifest', str(manifest), '--parts', '2', '--first-port', '28150']
+    files = []
+    for i in range(2):
+        endpoint = f'http://127.0.0.1:{22101+i}/v1'
+        provider, policy = (work / f'{label}{i}.json' for label in ('provider', 'policy'))
+        write(provider, {'endpoint': endpoint})
+        write(policy, {'endpoint': endpoint})
+        files.append((provider, policy, endpoint))
+        argv.extend(['--part-route', f'p{i+1}', str(provider), str(policy)])
+    assert bc.main(argv, seams=host.seams()) == 0
+    chains = bc.Chains(TAG, seams=host.seams(), echo=False)
+    plan = chains.load_plan()
+    assert 'TH_VLLM_URL' not in plan['environment']
+    assert plan['environment']['TH_NATIVE_SYSTEM_PATH'] == '/usr/bin:/bin'
+    chains.start(watch=False)
+    assert len(host.launched) == 2
+    for i, spec in enumerate(plan['parts']):
+        provider, policy, endpoint = files[i]
+        env = host.launched[i][2]
+        assert (env['TH_PROVIDER'], env['TH_DATA_POLICY'], env['TH_VLLM_URL']) == (str(provider), str(policy), endpoint)
+        assert chains.endpoint(plan, spec) == endpoint
+        ended(work, spec['first_batch'], summary={'stopped_provider': True})
+    host.processes.clear()
+    host.up = False
+    chains.tick()
+    assert host.urls == [files[0][2], files[1][2]]
+    write(files[1][1], {'endpoint': files[1][2], 'revision': 2})
+    with pytest.raises(ValueError, match='changed before the first launch'):
+        chains.launch_first(plan, plan['parts'][1], part(chains, 'p2'))
+    with pytest.raises(ValueError, match='exactly one'):
+        bc.part_routes([('p1', *files[0][:2])], 2)
+    with pytest.raises(ValueError, match='does not name'):
+        bc.part_routes([('p1', files[0][0], files[1][1])], 1)
+
+
+def test_prepare_serializes_port_reservations_between_tags(cohort):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    work, manifest = cohort
+    first, second = Host(), Host()
+    started, release = Event(), Event()
+    a = bc.Chains('first', work, first.seams(), echo=False)
+    b = bc.Chains('second', work, second.seams(), echo=False)
+
+    def paused_pack(*args):
+        started.set()
+        assert release.wait(10)
+        return first.call(*args)
+
+    a.seams.call = paused_pack
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_run = pool.submit(a.prepare, manifest, 1, 28150)
+        try:
+            assert started.wait(10)
+            second_run = pool.submit(b.prepare, manifest, 1, 28150)
+        finally:
+            release.set()
+        assert first_run.result() == 0
+        with pytest.raises(ValueError, match='belongs to chains first'):
+            second_run.result()
+    assert second.calls == []
+
+
+def test_stop_during_sleep_starts_no_new_dispatch_tick(tmp_path):
+    host, chains = setup(tmp_path)
+    ticks = []
+    chains.tick = lambda: ticks.append(True)
+    chains.seams.sleep = lambda _: (chains.dir / 'stop').touch()
+    assert chains.watch(interval=1) == 0
+    assert ticks == [True]
+
+
+def test_status_distinguishes_final_assignments_from_failed_or_missing_outputs(tmp_path, capsys):
+    host, chains = setup(tmp_path)
+    ended(tmp_path, 'fict_p1', summary=CLOSED)
+    write(chains.run_log('fict_p1'), '[fict_p1] audit exit=0\n[fict_p1] report exit=1\nBATCH_DONE\n')
+    host.plans = [ValueError(NOTHING)]
+    chains.tick()
+    assert part(chains)['state'] == 'done'
+    chains.status()
+    output = capsys.readouterr().out
+    assert 'audit for ended batches: 1 passed, 0 failed, 0 without a recorded exit' in output
+    assert 'report for ended batches: 0 passed, 1 failed, 0 without a recorded exit' in output
+
+
+def test_duplicate_source_case_in_manifest_is_rejected_before_packing(cohort):
+    work, manifest = cohort
+    data = bc.read_json(manifest)
+    data['cases'][1]['case_id'] = data['cases'][0]['case_id']
+    write(manifest, data)
+    host = Host()
+    with pytest.raises(ValueError, match='more than once'):
+        bc.Chains(TAG, work, host.seams()).prepare(manifest, 2, 28150)
+    assert not host.calls

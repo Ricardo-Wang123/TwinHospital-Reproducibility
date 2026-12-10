@@ -21,6 +21,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import fcntl
 import json
 import os
@@ -48,8 +49,8 @@ REQUIRED_ENV = ('TH_WORK', 'TH_OPENHIS_ASSETS', 'TH_PROVIDER', 'TH_DATA_POLICY',
 # The docker stand-in's own settings are recorded too, so that every later watcher and run reaches the same instances.
 OPTIONAL_ENV = ('TH_DIAGNOSIS_SQL', 'TH_DIAGNOSIS_ROWS', 'TH_REFERENCE', 'TH_MEDICATION_REFERENCE',
                 'TH_NATIVE_BIN', 'TH_VLLM_URL', 'TH_NATIVE_STATE', 'TH_NATIVE_PGBIN', 'TH_NATIVE_PG_USER',
-                'TH_NATIVE_GATEWAY_USER')
-NOT_PATHS = frozenset({'TH_DIAGNOSIS_ROWS', 'TH_VLLM_URL', 'TH_NATIVE_PG_USER', 'TH_NATIVE_GATEWAY_USER'})
+                'TH_NATIVE_GATEWAY_USER', 'TH_NATIVE_SYSTEM_PATH')
+NOT_PATHS = frozenset({'TH_NATIVE_SYSTEM_PATH', 'TH_DIAGNOSIS_ROWS', 'TH_VLLM_URL', 'TH_NATIVE_PG_USER', 'TH_NATIVE_GATEWAY_USER'})
 SET_BY_WRAPPER = frozenset({'--batch', '--output', '--bundle', '--assets', '--provider', '--data-policy'})
 SPLITS = ('interleave', 'contiguous')
 STOP_REASONS = ('implementation_repair', 'user_stop', 'resource_interruption')  # run_batch.operator_stop_request
@@ -83,6 +84,11 @@ def write_json(path, value):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
@@ -108,6 +114,24 @@ def absolute_paths(environment):
         else:
             fixed[key] = os.path.abspath(value)
     return fixed
+
+
+def part_routes(entries, parts):
+    routes = {}
+    for name, provider_file, policy_file in entries:
+        provider, policy = Path(provider_file).resolve(), Path(policy_file).resolve()
+        if name in routes:
+            raise ValueError('A part has more than one provider route.')
+        profile_bytes, policy_bytes = provider.read_bytes(), policy.read_bytes()
+        endpoint = json.loads(profile_bytes).get('endpoint')
+        if not isinstance(endpoint, str) or not endpoint or json.loads(policy_bytes).get('endpoint') != endpoint:
+            raise ValueError('The part policy does not name its provider endpoint.')
+        routes[name] = {'provider': str(provider), 'data_policy': str(policy), 'endpoint': endpoint,
+                        'provider_sha256': hashlib.sha256(profile_bytes).hexdigest(),
+                        'data_policy_sha256': hashlib.sha256(policy_bytes).hexdigest()}
+    if routes and set(routes) != {f'p{number}' for number in range(1, parts + 1)}:
+        raise ValueError('Give exactly one provider route for every part.')
+    return routes
 
 
 def error_line(text):
@@ -155,13 +179,13 @@ def split_cases(rows, parts, how):
     return groups
 
 
-def bundle_case_ids(folder):
-    """The case IDs a packed bundle records in its manifest.json (handoff.inputs pack)."""
+def bundle_matches(folder, expected):
+    """Match the frozen sources, including revisions that keep the case ID."""
     try:
-        return [row['case_id'] for row in read_json(Path(folder) / 'manifest.json')['cases']]
+        rows = read_json(Path(folder) / 'manifest.json')['cases']
+        return len(rows) == len(expected) and {r['case_id']: r['file_sha256'] for r in rows} == expected
     except (OSError, ValueError, KeyError, TypeError):
-        raise ValueError(f'{Path(folder).name} exists without a readable bundle manifest; '
-                         'remove it or use a new tag.') from None
+        return False
 
 
 def restrict(folder):
@@ -311,12 +335,22 @@ class Chains:
             raise ValueError(f'No chains {self.tag} under {self.work}; run prepare first.')
         return read_json(path)
 
-    def environment(self, plan, openhis=None):
-        """This process's environment with the plan's variables, an openhis.env if given, and TZ."""
+    def environment(self, plan, spec=None, openhis=None):
+        """Use the chain's recorded provider and native instance settings across shell sessions."""
         env = dict(os.environ)
+        for key in (*REQUIRED_ENV, *OPTIONAL_ENV, 'TH_OPENHIS_PROJECT', 'TH_OPENHIS_PORT'):
+            env.pop(key, None)
         env.update(plan['environment'])
+        if spec and (route := spec.get('route')):
+            env.update(TH_PROVIDER=route['provider'], TH_DATA_POLICY=route['data_policy'],
+                       TH_VLLM_URL=route['endpoint'])
         if openhis is not None:
-            env.update(read_env(openhis))
+            local = read_env(openhis)
+            project = 'twinhospital-exp-smoke-' + spec['first_batch'].replace('_', '-')
+            if (local.get('TH_OPENHIS_PROJECT') != project or local.get('TH_OPENHIS_PORT') != str(spec['port'])
+                    or any(k in local and local[k] != env.get(k) for k in (*REQUIRED_ENV, *OPTIONAL_ENV))):
+                raise ValueError('openhis.env differs from the planned instance or its recorded settings.')
+            env.update(local)
         env['TZ'] = 'Asia/Shanghai'
         return env
 
@@ -341,6 +375,27 @@ class Chains:
             yield state
             state['updated_at'] = utc_now()
             write_json(self.dir / 'state.json', state)
+
+    def checkpoint(self, name, part):
+        """Publish this part's intent before creating a batch or spawning its detached wrapper. Caller holds state.lock."""
+        state = read_json(self.dir / 'state.json')
+        state['parts'][name] = part
+        state['updated_at'] = utc_now()
+        write_json(self.dir / 'state.json', state)
+
+    def launch_part(self, spec, part, batch, argv, env, started=None):
+        before = dict(part)
+        part.update(state='running', batch=batch, pid=None, hold=None, started=started,
+                    released=None, amendment=None)
+        self.checkpoint(spec['part'], part)
+        try:
+            handle = self.seams.launch(argv, self.run_log(batch), env)
+        except OSError:
+            part.update(before)
+            self.checkpoint(spec['part'], part)
+            raise
+        self.handles[batch] = handle
+        part['pid'] = handle.pid
 
     def batch_running(self, batch, wrappers=True):
         return any(runs_batch(argv, batch, wrappers) for argv in self.seams.processes())
@@ -370,8 +425,10 @@ class Chains:
             text = ''
         return error_line(text) or self.last_wrapper_line(batch)
 
-    def endpoint(self, plan):
+    def endpoint(self, plan, spec=None):
         """The model endpoint that must answer before a part continues after a provider stop."""
+        if spec and spec.get('route'):
+            return spec['route']['endpoint'].rstrip('/')
         env = plan['environment']
         url = (env.get('TH_VLLM_URL') or '').rstrip('/')
         if url:
@@ -383,7 +440,7 @@ class Chains:
         """handoff.run on BATCH's configuration with the part's OpenHIS environment: (exit status, output)."""
         log = self.work / 'logs' / f'{log or batch + "_" + args[0]}.log'
         try:
-            env = self.environment(plan, self.work / spec['first_batch'] / 'openhis.env')
+            env = self.environment(plan, spec, self.work / spec['first_batch'] / 'openhis.env')
         except OSError as error:
             return 1, f'{type(error).__name__}: no openhis.env in {spec["first_batch"]}'
         argv = [sys.executable, '-m', 'handoff.run', '--config', str(self.work / batch / 'run.local.json'), *args]
@@ -492,6 +549,9 @@ class Chains:
                 return self.hold(name, part, 'close_failed', error_line(output) or f'close exit={status}')
             self.log(name, f'{batch} closed after a runner exit')
         # 2. How the batch stopped.
+        wrapper = '\n'.join(self.run_lines(batch))
+        part.setdefault('output_codes', {})[batch] = {stage: int(code) for stage, code in re.findall(
+            rf'\[{re.escape(batch)}\] (audit|report) exit=(-?[0-9]+)\b', wrapper)}
         kind, reason, halt = stop_kind(read_json(summary_path))
         if newly_ended:
             self.log(name, f'{batch} ended ({kind}' + (f' {reason}' if reason else '') + (f', halt {halt}' if halt else '')
@@ -504,7 +564,7 @@ class Chains:
         if kind == 'budget' and not released:
             return self.hold(name, part, 'budget_stop')
         if kind == 'provider':
-            if not self.seams.endpoint_up(self.endpoint(plan)):
+            if not self.seams.endpoint_up(self.endpoint(plan, spec)):
                 if part['state'] != 'waiting_provider':
                     self.log(name, 'waiting for the model endpoint')
                 part['state'] = 'waiting_provider'
@@ -586,11 +646,13 @@ class Chains:
         args = ['plan-recovery', '--batch', following, '--output', str(target)]
         if amendment:
             args += ['--amendment', amendment]
+        # A crash during planning can leave an incomplete directory. Reserve its index before the command.
+        part['last_index'] = index
+        self.checkpoint(name, part)
         status, output = self.handoff(plan, spec, batch, *args, log=f'{following}_plan')
-        if target.exists():
-            # Once its folder exists, the index is used: after a failure below, release plans under the next one.
-            part['last_index'] = index
         if status:
+            if not target.exists():
+                part['last_index'] = index - 1
             return self.hold(name, part, 'plan_recovery_failed', error_line(output) or f'plan-recovery exit={status}')
         try:
             os.chmod(target, 0o700)
@@ -603,13 +665,10 @@ class Chains:
             return self.hold(name, part, 'check_failed', error_line(output) or f'check exit={status}')
         planned = last_count(output, 'planned_encounters')
         try:
-            handle = self.seams.launch([sys.executable, '-m', MODULE, 'run-batch', self.tag, following],
-                                       self.run_log(following), self.environment(plan))
+            self.launch_part(spec, part, following, [sys.executable, '-m', MODULE, 'run-batch', self.tag, following],
+                             self.environment(plan, spec), planned if planned is not None else left)
         except OSError as error:
             return self.hold(name, part, 'launch_failed', f'{type(error).__name__}: {str(error)[:200]}')
-        self.handles[following] = handle
-        part.update(state='running', batch=following, pid=handle.pid, hold=None,
-                    started=planned if planned is not None else left, amendment=None, released=None)
         self.log(name, f'started {following} ({part["started"]} assignments'
                        + (f', amendment {amendment}' if amendment else '') + ')')
 
@@ -633,10 +692,8 @@ class Chains:
         set_aside(self.run_log(batch))  # The new run's log must not hold the old BATCH_DONE.
         try:
             if folder.exists():
-                handle = self.seams.launch([sys.executable, '-m', MODULE, 'run-batch', self.tag, batch],
-                                           self.run_log(batch), self.environment(plan))
-                self.handles[batch] = handle
-                part.update(state='running', pid=handle.pid, hold=None, released=None)
+                self.launch_part(spec, part, batch, [sys.executable, '-m', MODULE, 'run-batch', self.tag, batch],
+                                 self.environment(plan, spec), part.get('started'))
             else:
                 self.launch_first(plan, spec, part)
         except OSError as error:
@@ -645,13 +702,15 @@ class Chains:
 
     def launch_first(self, plan, spec, part):
         """Run the part's first batch with native_batch.sh, which configures and provisions its instance first."""
-        env = self.environment(plan)
+        if route := spec.get('route'):
+            for key in ('provider', 'data_policy'):
+                if hashlib.sha256(Path(route[key]).read_bytes()).hexdigest() != route[key + '_sha256']:
+                    raise ValueError('The prepared provider or data policy changed before the first launch.')
+        env = self.environment(plan, spec)
         env['TH_REPO'] = str(REPOSITORY)
         argv = ['bash', 'tools/native_batch.sh', spec['first_batch'], str(spec['port']), spec['bundle'],
                 *plan['configure_options']]
-        handle = self.seams.launch(argv, self.run_log(spec['first_batch']), env)
-        self.handles[spec['first_batch']] = handle
-        part.update(state='running', batch=spec['first_batch'], pid=handle.pid, hold=None, released=None)
+        self.launch_part(spec, part, spec['first_batch'], argv, env)
 
     def wait(self, interval):
         """Sleep until the next tick, delivering pending pauses and leaving early on a stop request."""
@@ -677,7 +736,8 @@ class Chains:
                 return 1
             self.log('all', f'watcher started (pid {os.getpid()})')
             while True:
-                self.tick()
+                if not (self.dir / 'stop').exists():
+                    self.tick()
                 if (self.dir / 'stop').exists():
                     (self.dir / 'stop').unlink(missing_ok=True)
                     self.log('all', 'stop requested; watcher exits, running batches continue')
@@ -708,9 +768,22 @@ class Chains:
 
     # Commands
 
-    def prepare(self, manifest, parts, first_port, inherit=None, split='interleave', options=()):
+    def prepare(self, manifest, parts, first_port, inherit=None, split='interleave', options=(), routes=()):
+        # Prepare checks ports across tags. Keep the check and the published plan under one workspace lock.
+        chain_dir = self.work / 'chains'
+        chain_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with (chain_dir / 'prepare.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return self._prepare(manifest, parts, first_port, inherit, split, options, routes)
+
+    def _prepare(self, manifest, parts, first_port, inherit, split, options, routes):
+        routes = part_routes(routes, parts)
         environment = {key: os.environ[key] for key in (*REQUIRED_ENV, *OPTIONAL_ENV) if os.environ.get(key)}
-        missing = [key for key in REQUIRED_ENV if key not in environment]
+        required = [key for key in REQUIRED_ENV if not routes or key not in ('TH_PROVIDER', 'TH_DATA_POLICY')]
+        if routes:
+            for key in ('TH_PROVIDER', 'TH_DATA_POLICY', 'TH_VLLM_URL'):
+                environment.pop(key, None)
+        missing = [key for key in required if key not in environment]
         if missing:
             raise ValueError('Set ' + ', '.join(missing) + ' as for native_batch.sh.')
         if 'TH_DIAGNOSIS_SQL' in environment and 'TH_DIAGNOSIS_ROWS' not in environment:
@@ -718,7 +791,9 @@ class Chains:
         environment = absolute_paths(environment)
         if Path(environment['TH_WORK']).resolve() != self.work:
             raise ValueError('TH_WORK differs from the workspace of these chains.')
-        for key in ('TH_OPENHIS_ASSETS', 'TH_PROVIDER', 'TH_DATA_POLICY', 'TH_API_KEY_FILE'):
+        for key in required:
+            if key == 'TH_WORK':
+                continue
             if not Path(environment[key]).exists():
                 raise ValueError(f'{key} names no existing path.')
         if split not in SPLITS:
@@ -744,6 +819,8 @@ class Chains:
                 raise ValueError(f'{self.tag}_p{k} exists; use a new tag.')
         manifest = Path(manifest).resolve()
         rows = read_json(manifest)['cases']
+        if len({row['case_id'] for row in rows}) != len(rows):
+            raise ValueError('A case appears more than once in the input manifest.')
         if len(rows) < parts:
             raise ValueError(f'The manifest has {len(rows)} cases, fewer than {parts} parts.')
         if inherit is not None:
@@ -757,10 +834,17 @@ class Chains:
         for k, members in enumerate(split_cases(rows, parts, split), 1):
             name, bundle = f'p{k}', f'inputs-{self.tag}-p{k}'
             target, ids = self.work / bundle, [row['case_id'] for row in members]
+            expected = {}
+            for row in members:
+                with (manifest.parent / row['path']).open('rb') as source:
+                    digest = hashlib.file_digest(source, 'sha256').hexdigest()
+                if row.get('file_sha256') and digest != row['file_sha256']:
+                    raise ValueError('A case file differs from its source manifest.')
+                expected[row['case_id']] = digest
             groups = ', '.join(f'{group} {count}' for group, count in
                                sorted(Counter(str(row.get('group')) for row in members).items()))
             if target.exists():
-                if sorted(bundle_case_ids(target)) != sorted(ids):
+                if not bundle_matches(target, expected):
                     raise ValueError(f'{bundle} exists and holds other cases than part {name}; '
                                      'remove it or use a new tag.')
                 self.log(name, f'reusing {bundle}: {len(ids)} cases ({groups})')
@@ -775,11 +859,11 @@ class Chains:
                 if self.seams.call(argv, log, dict(os.environ, TZ='Asia/Shanghai')):
                     raise ValueError(f'Packing {bundle} failed; see {log}.')
                 restrict(target)
-                if sorted(bundle_case_ids(target)) != sorted(ids):
+                if not bundle_matches(target, expected):
                     raise ValueError(f'{bundle} does not hold the cases of part {name}.')
                 self.log(name, f'packed {bundle}: {len(ids)} cases ({groups})')
             plan_parts.append({'part': name, 'first_batch': f'{self.tag}_{name}', 'port': ports[k - 1],
-                               'bundle': bundle, 'cases': len(ids)})
+                               'bundle': bundle, 'cases': len(ids), **({'route': routes[name]} if routes else {})})
         plan = {'version': VERSION, 'tag': self.tag, 'created_at': utc_now(), 'manifest': str(manifest),
                 'split': split, 'inherit_native': str(inherit) if inherit else None,
                 'configure_options': list(options), 'environment': environment, 'parts': plan_parts}
@@ -800,6 +884,9 @@ class Chains:
                     continue
                 try:
                     self.launch_first(plan, spec, part)
+                except ValueError as error:
+                    self.hold(name, part, 'launch_refused', str(error))
+                    continue
                 except OSError as error:
                     self.log(name, f'{spec["first_batch"]} not started ({type(error).__name__}); the part stays new')
                     continue
@@ -844,6 +931,17 @@ class Chains:
         except ValueError:
             watcher = 'unknown'
         print(f'watcher: {watcher}')
+        # Older state files recorded the planner's counts but no audit or report exit.
+        outputs = []
+        for part in parts.values():
+            codes = part.get('output_codes', {})
+            names = {entry['batch'] for entry in part.get('history', [])} | codes.keys()
+            outputs.extend(codes.get(name, {}) for name in names)
+        for stage in ('audit', 'report'):
+            exits = [codes.get(stage) for codes in outputs]
+            print(f'{stage} for ended batches: {exits.count(0)} passed, '
+                  f'{sum(code is not None and code != 0 for code in exits)} failed, '
+                  f'{exits.count(None)} without a recorded exit')
         return 0
 
     def stop(self):
@@ -922,8 +1020,13 @@ class Chains:
         if not re.fullmatch(re.escape(self.tag) + r'_p\d+(?:_r\d+)?', batch) or not config.is_file():
             note('no run configuration')
             return 1
+        spec = next((part for part in plan['parts'] if batch == part['first_batch']
+                     or re.fullmatch(re.escape(part['first_batch']) + r'_r[0-9]+', batch)), None)
+        if spec is None:
+            note('batch does not belong to a prepared part')
+            return 1
         try:
-            env = self.environment(plan, folder / 'openhis.env')
+            env = self.environment(plan, spec, folder / 'openhis.env')
         except OSError:
             note('no openhis.env')
             return 1
@@ -1014,6 +1117,8 @@ def build_parser():
     prepare.add_argument('--manifest', type=Path, required=True)
     prepare.add_argument('--parts', type=int, required=True)
     prepare.add_argument('--first-port', type=int, required=True)
+    prepare.add_argument('--part-route', action='append', nargs=3, default=[], metavar=('PART', 'PROVIDER', 'POLICY'),
+                         help='Existing provider and data-policy files for this part. Repeat for all parts.')
     prepare.add_argument('--inherit-native', type=Path, help='Packed bundle whose native catalogues the parts inherit.')
     prepare.add_argument('--split', choices=SPLITS, default='interleave')
     command('start', "Run each new part's first batch with native_batch.sh, then start the watcher.").add_argument(
@@ -1050,7 +1155,8 @@ def main(argv=None, seams=None):
     try:
         chains = Chains(args.tag, seams=seams, echo=args.command not in {'watch', 'run-batch'})
         if args.command == 'prepare':
-            return chains.prepare(args.manifest, args.parts, args.first_port, args.inherit_native, args.split, options)
+            return chains.prepare(args.manifest, args.parts, args.first_port, args.inherit_native, args.split, options,
+                                  args.part_route)
         if args.command == 'start':
             return chains.start(watch=not args.no_watch)
         if args.command == 'watch':
