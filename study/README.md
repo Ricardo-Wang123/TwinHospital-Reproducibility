@@ -44,6 +44,10 @@ One assignment is one source case under one three-stage configuration. Stage com
 
 In `emergency-v1`, the physician records the disposition after the approved order is signed and before finalizing the note. In `emergency-v2`, the physician signs it with the medication names. Completion requires the same encounter's signed medication orders and locked ED note with the physician's disposition. After closure, the evaluator measures agreement with the reference medication names and with the observed ED destination. The name reference is the documented primary-condition names in `emergency-v1`. In `emergency-v2` it is the clinician medication form, passed with `--medication-reference` alongside `--reference` for the source diagnosis and disposition ([measures](../results/README.md#emergency-department-study)). All configurations share the same source results. Workload includes physician lookups and excludes specimen processing and report turnaround. Same-hospital admission ends at the ED handoff. [Reported outcomes](../results/README.md)
 
+## `emergency-v3`
+
+The [server protocol](EMERGENCY_V3.md) keeps the 27 conditions and adds action-specific response limits, physician confirmation for duplicate primary bindings and bounded formulary-page reuse.
+
 ## `emergency-v2`
 
 `emergency-v2` keeps the 27 conditions and changes the order of the decisions. The factors run in the order A → C → B. [SOAP-ordered workflow](SOAP_WORKFLOW.md)

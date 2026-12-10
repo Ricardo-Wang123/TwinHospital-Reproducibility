@@ -368,7 +368,7 @@ def note_comparisons(run, stages=None, *, closure=None):
     if closure is None and not (stages and stages.get('locked_ed_note_with_disposition')
                                 and stages.get('reviewed_signed_prescription')):
         return {}
-    if run.get('scenario_design') == scenario_design.EMERGENCY_V2:
+    if run.get('scenario_design') in scenario_design.SOAP_DESIGNS:
         # No writer authors the Plan: the draft leaves it pending, and the system writes it from the
         # approved order and disposition. Execution check 5 (locked_note_matches_record) verifies it.
         return {}

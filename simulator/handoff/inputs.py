@@ -15,6 +15,7 @@ from sandbox.experiments.linked.ed_treatment_review import SINGLE_PRESCRIPTION
 from sandbox.experiments.linked.history_examples import FILENAME as HISTORY_FILENAME, HistoricalExamples
 from sandbox.experiments.linked.provider import check_data_policy
 from sandbox.experiments.linked.run_batch import select_cases, shared_api_pacing
+from sandbox.experiments.linked.scenario_design import DESIGNS, EMERGENCY_DESIGNS, SOAP_DESIGNS, design_for
 
 from .run import ROOT, RunConfig, read, require_private_location
 
@@ -200,13 +201,12 @@ def configure(args):
         name = row['path']
         if not name.startswith('cases/') or receipt['files'].get(name) != row['file_sha256']:
             raise ValueError('A case is not covered by the input bundle.')
-    from sandbox.experiments.linked.scenario_design import EMERGENCY_DESIGNS, EMERGENCY_V2, design_for
     if scenario_design is None and manifest['cases']:
         scenario_design = design_for(manifest['cases'][0])
     if any(design_for(row, scenario_design) != scenario_design for row in manifest['cases']):
         raise ValueError('The selected design must match the setting of all bundled cases.')
-    if scenario_design == EMERGENCY_V2 and not getattr(args, 'medication_names_only', False):
-        raise ValueError('emergency-v2 signs exact medication names; add --medication-names-only.')
+    if scenario_design in SOAP_DESIGNS and not getattr(args, 'medication_names_only', False):
+        raise ValueError(f'{scenario_design} signs exact medication names; add --medication-names-only.')
     portable = manifest['cases']
     manifest['cases'] = [{**row, 'path': str((bundle / row['path']).resolve())} for row in portable]
     select_cases(manifest)
@@ -257,9 +257,9 @@ def configure(args):
             raise ValueError('--medication-names-only requires an ED comparison bundle.')
         fields['medication_names_only'] = True
     setting = getattr(args, 'prescribing_diagnosis', None)
-    if setting is not None and scenario_design != EMERGENCY_V2:
-        raise ValueError('--prescribing-diagnosis applies only to emergency-v2.')
-    if scenario_design == EMERGENCY_V2:
+    if setting is not None and scenario_design not in SOAP_DESIGNS:
+        raise ValueError('--prescribing-diagnosis applies only to emergency-v2 or emergency-v3.')
+    if scenario_design in SOAP_DESIGNS:
         fields['prescribing_diagnosis'] = setting or 'own_assessment'
     if getattr(args, 'verify_document_facts', False):
         if not fields.get('medication_names_only'):
@@ -335,16 +335,16 @@ def main():
     setup.add_argument('--bundle', required=True, type=Path)
     setup.add_argument('--batch', required=True)
     setup.add_argument('--mode', choices=('linked', 'comparison', 'factorial', 'heldout', 'repeat'), default='linked')
-    setup.add_argument('--scenario-design', choices=('outpatient-v2', 'emergency-v1', 'emergency-v2'),
+    setup.add_argument('--scenario-design', choices=DESIGNS,
                        help='Defaults to the setting of the frozen cases: outpatient-v2, or emergency-v1 for ED cases. '
-                            'emergency-v2 requires --medication-names-only.')
+                            'emergency-v2 and emergency-v3 require --medication-names-only.')
     setup.add_argument('--assignment-plan', type=Path,
                        help='Repeat the exact case/configuration pairs of a prior audited assignment plan.')
     setup.add_argument('--quick', action='store_true', help='Run three predefined whole-visit configurations.')
     setup.add_argument('--medication-names-only', action='store_true',
                        help='Sign exact catalogue names for the ED medication-list pilot.')
     setup.add_argument('--prescribing-diagnosis', choices=('own_assessment', 'assigned'),
-                       help='emergency-v2 only: prescribe for the physician\'s recorded diagnoses '
+                       help='emergency-v2 and emergency-v3: prescribe for the physician\'s recorded diagnoses '
                             '(own_assessment, the default) or for the assigned ED diagnosis (assigned).')
     setup.add_argument('--verify-document-facts', action='store_true',
                        help='Verify the intake handoff and the draft and locked SOAP notes against their sources. '

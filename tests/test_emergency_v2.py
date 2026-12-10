@@ -13,7 +13,7 @@ def test_ed_cases_run_the_requested_ed_design_and_default_to_v1():
     assert design_for(ed, scenario_design.VERSION) == EMERGENCY
     assert design_for(outpatient, EMERGENCY_V2) == scenario_design.VERSION
     assert is_emergency(EMERGENCY) and is_emergency(EMERGENCY_V2) and not is_emergency(scenario_design.VERSION)
-    assert set(scenario_design.DESIGNS) == {scenario_design.VERSION, EMERGENCY, EMERGENCY_V2}
+    assert set(scenario_design.DESIGNS) == {scenario_design.VERSION, EMERGENCY, EMERGENCY_V2, scenario_design.EMERGENCY_V3}
 
 
 @pytest.mark.parametrize('design', [EMERGENCY, EMERGENCY_V2])

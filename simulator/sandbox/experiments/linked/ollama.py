@@ -8,8 +8,9 @@ from urllib.parse import urlsplit
 import requests
 
 from . import emergency
+from .scenario_design import EMERGENCY_V3
 from .contracts import PRESCRIPTION_ITEM_REQUIRED_FIELDS, digest
-from .response_contracts import CONTRACTS, DOCUMENTATION_ACTIONS, documentation_sequences
+from .response_contracts import CONTRACTS, DOCUMENTATION_ACTIONS, documentation_sequences, v3_output_limits
 
 
 def closed_object(fields, required=None):
@@ -63,7 +64,7 @@ def documentation_content_format(action, references, correction):
     return closed_object({'text': text, 'source_sequences': references})
 
 
-def soa_content_format(references):
+def soa_content_format(references, bounds=None):
     """emergency-v2 note drafts: itemized S and O lists and Assessment prose rendered by the application."""
     from .soap_visit import OBJECTIVE, SUBJECTIVE
     item = {'type': 'string', 'minLength': 1, 'maxLength': 400}
@@ -71,6 +72,16 @@ def soa_content_format(references):
     sections = closed_object({'Subjective': closed_object(dict.fromkeys(SUBJECTIVE, items)),
                               'Objective': closed_object(dict.fromkeys(OBJECTIVE, items)),
                               'Assessment': {'type': 'string', 'minLength': 1, 'maxLength': 6000}})
+    if bounds:
+        properties = sections['properties']
+        for block in ('Subjective', 'Objective'):
+            for heading in properties[block]['properties']:
+                cap = bounds['items_in_results'] if block == 'Objective' and heading == 'Results' else bounds['items_per_heading']
+                properties[block]['properties'][heading] = {
+                    **items, 'maxItems': cap, 'items': {**item, 'maxLength': bounds['characters_per_item']}}
+        properties['Assessment']['maxLength'] = bounds['assessment_characters']
+        references = {**references, 'maxItems': min(references.get('maxItems', bounds['source_sequences']),
+                                                   bounds['source_sequences'])}
     return closed_object({'sections': sections, 'source_sequences': references})
 
 
@@ -351,9 +362,13 @@ def response_format(messages):
                  if ids else {'const': []})
         return closed_object({'action': {'enum': ['answer']}, 'expressed_fact_ids': facts,
                               'unanswered': {'type': 'boolean'} if ids else {'const': True}})
+    bounds = v3_output_limits(observation)
     if action == 'review_medication_names':
+        reason = {'type': 'string', 'minLength': 1}
+        if bounds:
+            reason['maxLength'] = bounds['reason_characters']
         return closed_object({'action': {'enum': [action]}, 'decision': {'enum': ['approve', 'return']},
-                              'reason': {'type': 'string', 'minLength': 1}})
+                              'reason': reason})
     if action in {'propose_medication_names', 'sign_medication_names'}:
         choices = [formulary_lookup_format()]
         if action == 'sign_medication_names' and not observation.get('require_medication_name_decision'):
@@ -361,7 +376,9 @@ def response_format(messages):
                 choices.append(history_query_format({**observation, 'ips_on_demand': True}))
             if 'ask' in observation.get('allowed_response_actions', ['ask']):
                 choices.append(closed_object({'action': {'enum': ['ask']}, 'question': {'type': 'string'}}))
-        preserved = correction.get('preserve_medication_names')
+        binding = observation.get('primary_binding_confirmation') if observation.get('scenario_design') == EMERGENCY_V3 else None
+        signature_choices = binding or correction
+        preserved = signature_choices.get('preserve_medication_names')
         # emergency-v2 binds each name to a recorded problem and signs the disposition with the names.
         problems = observation.get('allowed_problem_ids')
         if available := preserved or observation['available_medication_names']:
@@ -382,15 +399,22 @@ def response_format(messages):
                     row = {'name': row['name'], 'problem_id': {'enum': problems}, **row}
                     fields['disposition'] = closed_object({'code': {'enum': ['admit', 'discharge']}, 'reason': reason})
                     # A format correction keeps the valid problem bindings and the valid disposition.
-                    if kept := correction.get('preserve_disposition'):
+                    if kept := signature_choices.get('preserve_disposition'):
                         fields['disposition'] = closed_object({'code': {'enum': [kept['code']]},
                                                                'reason': {'enum': [kept['reason']]}})
-                    if bound := correction.get('preserve_problem_ids'):
+                    if binding and (original := binding.get('original_signature_rows')):
+                        # The physician chooses among their own previous rows. Name uniqueness and original
+                        # order are additionally checked in the runtime on every transport.
+                        items = {'anyOf': [closed_object({key: {'enum': [value]} for key, value in option.items()})
+                                           for choices_for_name in original.values() for option in choices_for_name]}
+                    elif bound := signature_choices.get('preserve_problem_ids'):
                         items = {'anyOf': [closed_object({
                             **row, 'name': {'enum': [name]},
                             'problem_id': {'enum': [bound[name]] if name in bound else problems}})
                             for name in available]}
                 fields['medications'] = {'type': 'array', 'minItems': 1, 'items': items or closed_object(row)}
+                if binding and preserved:
+                    fields['medications'].update(minItems=len(preserved), maxItems=len(preserved))
             else:
                 return {'oneOf': choices} if len(choices) > 1 else choices[0]
             if preserved:
@@ -497,7 +521,7 @@ def response_format(messages):
             references['maxItems'] = 0
         content = documentation_content_format(action, references, correction)
         if observation.get('soa_note_template') and action in {'document', 'finalize_note'}:
-            content = soa_content_format(references)
+            content = soa_content_format(references, bounds)
         if action == 'finalize_note':
             fields = {'decision': {'enum': CONTRACTS[action]['allowed_decisions']}, 'reason': {'type': 'string'},
                       'content': content, 'finalized': {'type': 'boolean'},
@@ -505,6 +529,8 @@ def response_format(messages):
             if observation.get('soa_note_template'):
                 # emergency-v2: a revision carries the corrected sections and states whether it is final.
                 reason = {'type': 'string', 'minLength': 1}
+                if bounds:
+                    reason['maxLength'] = bounds['reason_characters']
                 decided = {'decision': {'enum': ['accept', 'reject']}, 'reason': reason}
                 revised = {'decision': {'enum': ['revise']}, 'reason': reason, 'content': content,
                            'finalized': {'type': 'boolean'}}
@@ -512,6 +538,8 @@ def response_format(messages):
                 if updates := observation.get('allergy_updates_to_review'):
                     decided['reviewed_allergy_updates'] = revised['reviewed_allergy_updates'] = {
                         'type': 'array', 'items': {'enum': list(updates)}}
+                    if bounds:
+                        decided['reviewed_allergy_updates']['maxItems'] = len(updates)
                 return {'oneOf': [closed_object(decided, required[0]), closed_object(revised, required[1])]}
             if observation.get('required_plan_lines'):
                 revised = closed_object({**fields, 'decision': {'enum': ['revise']}},

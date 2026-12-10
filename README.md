@@ -1,5 +1,7 @@
 # TwinHospital
 
+The independent ED server comparison uses [emergency-v3](study/EMERGENCY_V3.md). The laptop emergency-v2 cohort provided the discovery pilot.
+
 TwinHospital is a hospital simulation framework that combines virtual hospital modeling and multi-agent simulation with the data flows of a running hospital information system (HIS). The emergency department (ED) study follows each selected visit in linked MIMIC-IV and MIMIC-IV-ED records through prescribing, signed documentation and the recorded ED disposition. CAMEL coordinates the clinical roles and an isolated OpenHIS instance stores their signed outputs.
 
 ## Structure

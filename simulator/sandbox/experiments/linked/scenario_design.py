@@ -1,8 +1,8 @@
 """Three clinical tasks crossed within one encounter."""
 from collections import Counter
 from math import isfinite
-from .emergency import (DESIGN as EMERGENCY, DESIGN_V2 as EMERGENCY_V2, DESIGNS as EMERGENCY_DESIGNS,
-                        named_prescribing_checks)
+from .emergency import (DESIGN as EMERGENCY, DESIGN_V2 as EMERGENCY_V2, DESIGN_V3 as EMERGENCY_V3,
+                        DESIGNS as EMERGENCY_DESIGNS, SOAP_DESIGNS, named_prescribing_checks)
 
 VERSION = 'outpatient-v2'
 DESIGNS = (VERSION, *EMERGENCY_DESIGNS)
@@ -357,6 +357,145 @@ def post_signature_prescribing_path(run, condition, calls):
     return set(submissions) == set(reviews)
 
 
+def _v3_output_limits_observed(run):
+    from .response_contracts import v3_output_errors, v3_output_limits
+
+    calls = run.get('calls') or []
+    if not calls:
+        return False
+    for call in calls:
+        obs = call['observation']
+        if obs.get('scenario_design') != EMERGENCY_V3 or obs.get('output_limits') != v3_output_limits(obs):
+            return False
+    accepted = completed_calls(run)
+    bounded = {c['observation']['action'] for c in accepted if v3_output_limits(c['observation'])}
+    return ({'document', 'finalize_note', 'review_medication_names'} <= bounded and
+            all(not v3_output_errors(c['observation'], c['response']) for c in accepted))
+
+
+def _v3_bindings_confirmed(run):
+    from .medication_names import decision_names, v3_binding_correction
+
+    calls = {c['sequence']: c for c in run['calls']}
+    accepted = {c['sequence']: c for c in completed_calls(run)}
+    events = run['events']
+    positions = {e['call_sequence']: e['sequence'] for e in events if e.get('event') == 'role_call'}
+    signed = {e['physician_call']: e for e in events if e.get('event') == 'medication_names_signed'}
+    if not signed:
+        return False
+    for seq, event in signed.items():
+        call = accepted[seq]
+        names = decision_names(call['response'])
+        if (call['role'] != 'doctor' or call['observation'].get('action') != 'sign_medication_names'
+                or call['response'].get('action') != 'sign_medication_names' or not names or len(set(names)) != len(names)
+                or event['medication_names'] != names or positions[seq] >= event['sequence']):
+            return False
+    requests, confirmations = {}, {}
+    for e in events:
+        if e.get('event') == 'medication_primary_binding_requested':
+            key = e['call_sequence']
+            if key in requests:
+                return False
+            requests[key] = e
+        if e.get('event') == 'medication_primary_binding_confirmed':
+            key = e['request_call']
+            if key in confirmations:
+                return False
+            confirmations[key] = e
+    expected_confirmation_calls = set()
+    for seq, call in accepted.items():
+        if call['role'] != 'doctor' or call['observation'].get('action') != 'sign_medication_names':
+            continue
+        patch = v3_binding_correction(call['observation'], call['response'])
+        if not patch:
+            continue
+        request, done = requests.pop(seq), confirmations.pop(seq)
+        new = done['confirmation_call']
+        second = accepted[new]
+        details = second['observation'].get('primary_binding_confirmation') or {}
+        if (seq in signed or new not in signed or new in expected_confirmation_calls
+                or not positions[seq] < request['sequence'] < positions[new] < done['sequence'] < signed[new]['sequence']
+                or request['conflicts'] != patch['candidate_problem_ids'] or len(call['response']['medications']) < 2
+                or (request['role'], request['phase']) != ('doctor', call['phase'])
+                or (done['role'], done['phase']) != ('doctor', call['phase'])
+                or second['role'] != 'doctor' or second['phase'] != call['phase'] + '_primary_binding_confirmation'
+                or 'schema_correction' in second['observation'] or second['observation']['allowed_response_actions'] != ['sign_medication_names']
+                or any(details.get(k) != patch[k] for k in ('candidate_problem_ids', 'original_signature_rows',
+                       'preserve_medication_names', 'preserve_disposition', 'preserve_problem_ids'))):
+            return False
+        confirmed = second['response']
+        if (decision_names(confirmed) != patch['preserve_medication_names']
+                or confirmed['disposition'] != patch['preserve_disposition']
+                or any(row not in patch['original_signature_rows'][row['name']] for row in confirmed['medications'])):
+            return False
+        expected_confirmation_calls.add(new)
+    actual = {seq for seq,c in calls.items() if 'primary_binding_confirmation' in c['observation']
+              or c['phase'].endswith('_primary_binding_confirmation')}
+    return not requests and not confirmations and actual == expected_confirmation_calls
+
+
+def _v3_formulary_pages_verified(run):
+    from .medication_names import V3_FORMULARY_REQUEST_LIMIT
+
+    def normalized(values):
+        return tuple(sorted({' '.join(v.casefold().split()) for v in values}))
+
+    decisions = [c for c in completed_calls(run)
+                 if c['observation'].get('action') in {'propose_medication_names', 'sign_medication_names'}]
+    if not any(c['response'].get('action') == 'sign_medication_names' for c in decisions):
+        return False
+    calls = {c['sequence']: c for c in decisions if c['response'].get('action') == 'search_formulary'}
+    positions = {e['call_sequence']: e['sequence'] for e in run['events'] if e.get('event') == 'role_call'}
+    cache, reused, requests = {}, set(), Counter()
+    for e in run['events']:
+        kind = e.get('event')
+        if kind not in {'medication_names_searched', 'medication_name_search_reused'}:
+            continue
+        seq = e['call_sequence']
+        call = calls.pop(seq)
+        response = call['response']
+        queries = normalized(response['queries'])
+        offset = response.get('offset', 0)
+        decision = (call['role'], call['phase'])
+        key = (*decision, queries, offset)
+        requests[decision] += 1
+        pages = e['pages']
+        if (positions[seq] >= e['sequence'] or (call['role'], call['phase']) != (e['role'], e['phase'])
+                or e['offset'] != offset or queries != normalized(e['queries']) or not queries
+                or len(pages) != len(queries) or normalized(page['query'] for page in pages) != queries or not isinstance(e['available_count'], int)
+                or e['available_count'] < 0):
+            return False
+        meta = {' '.join(page['query'].casefold().split()): (page['offset'], page['total'], page['page_size'],
+                                                    page['returned_count'], page['next_offset']) for page in pages}
+        if any(p['offset'] != offset or type(p['page_size']) is not int or p['page_size'] <= 0
+               or p['returned_count'] != max(0, min(p['page_size'], p['total'] - offset))
+               or p['next_offset'] != (offset + p['page_size'] if offset + p['page_size'] < p['total'] else None)
+               for p in pages):
+            return False
+        if kind == 'medication_names_searched':
+            if key in cache or sorted(map(len, e['returned'])) != sorted(p['returned_count'] for p in pages):
+                return False
+            cache[key] = (meta, e['available_count'])
+        else:
+            if key not in cache or key in reused or meta != cache[key][0] or e['available_count'] < cache[key][1]:
+                return False
+            reused.add(key)
+        remaining = V3_FORMULARY_REQUEST_LIMIT - requests[decision]
+        later = min((c for c in run['calls'] if c['sequence'] > seq and (c['role'], c['phase']) == decision),
+                    key=lambda c: c['sequence'])
+        feedback = later['observation']['catalogue_page_feedback']
+        if (remaining < 0 or not e['sequence'] < positions[later['sequence']] or feedback['pages'] != pages
+                or feedback['reused'] is not (kind == 'medication_name_search_reused')
+                or feedback['search_requests_remaining'] != remaining):
+            return False
+    return not calls
+
+
+V3_EXECUTION_CHECKS = {'v3_output_limits_observed': _v3_output_limits_observed,
+                       'v3_primary_bindings_confirmed': _v3_bindings_confirmed,
+                       'v3_formulary_pages_verified': _v3_formulary_pages_verified}
+
+
 def execution_checks(run, profile, models):
     from .actors import TOOL_ROLES
     from .medication_names import decision_names, verified_medication_names
@@ -458,8 +597,10 @@ def execution_checks(run, profile, models):
         signatures = actions('doctor', 'sign_medication_names')
         proposals = [c for c in plans + suggestions if c['response'].get('action') == 'propose_medication_names'
                      and c['sequence'] not in (superseded or ())]
+        binding_requests = {e['call_sequence'] for e in events if e.get('event') == 'medication_primary_binding_requested'
+                            and 'call_sequence' in e} if run.get('scenario_design') == EMERGENCY_V3 else set()
         signed = [c for c in signatures if c['response'].get('action') == 'sign_medication_names'
-                  and c['sequence'] not in (superseded or ())]
+                  and c['sequence'] not in (superseded or ()) and c['sequence'] not in binding_requests]
         roles = {'physician_prescribing': [], 'ai_first_prescribing': ['rx_ai'],
                  'physician_first_prescribing': ['doctor', 'rx_ai']}[rx['workflow']]
         route = sorted(proposals, key=lambda call: call['sequence'])
@@ -477,7 +618,7 @@ def execution_checks(run, profile, models):
         rx_ok = product_route and post_signature_prescribing_path(run, rx, calls)
     else:
         rx_ok = rx_ok and submitted_prescribing_path(run, rx['workflow'], calls)
-    soap_order = run.get('scenario_design') == EMERGENCY_V2
+    soap_order = run.get('scenario_design') in SOAP_DESIGNS
     writers = [c for c in actions('doctor', 'document') + actions('scribe', 'document')
                if c['phase'].startswith('documentation_draft_')]
     expected_role = 'doctor' if doc['workflow'] == 'manual_documentation' else 'scribe'
@@ -566,6 +707,12 @@ def execution_checks(run, profile, models):
     }
     if soap_order:
         checks.update(soap_visit.execution_checks(run))
+    if run.get('scenario_design') == EMERGENCY_V3:
+        for name, check in V3_EXECUTION_CHECKS.items():
+            try:
+                checks[name] = check(run)
+            except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+                checks[name] = False
     return checks
 
 

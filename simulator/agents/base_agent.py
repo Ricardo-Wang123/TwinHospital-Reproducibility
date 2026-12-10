@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sandbox.experiments.visibility import assert_visible
 from sandbox.experiments.linked.json_boundary import parse_json_response
-from sandbox.experiments.linked.emergency import DESIGN_V2 as EMERGENCY_V2
+from sandbox.experiments.linked.emergency import SOAP_DESIGNS
 from sandbox.experiments.linked.response_contracts import assert_response_visible, role_actions
 
 MEMORY_POLICY = 'explicit_visible_state_per_turn'

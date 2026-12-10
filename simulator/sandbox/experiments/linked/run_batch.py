@@ -125,7 +125,7 @@ def code_fingerprint():
              'scenario_design.py', 'continuation.py', 'workflow_events.py', 'ed_treatment_review.py',
              'ed_allergy_review.py', 'medication_names.py', 'soap_visit.py', 'technical_attempts.py',
              'medication_rationale.py', 'simulation_scope.py', 'ed_destination.py', 'prescribing_trial.py',
-             'mimic_fhir.py', 'mimic_fhir_chart.py')
+             'mimic_fhir.py', 'mimic_fhir_chart.py', 'native_partition.py')
     sources = {name: root / name for name in names}
     agents = root.parents[2] / 'agents'
     for name in ('__init__.py', 'base_agent.py', 'doctor_agent.py', 'patient_agent.py',
@@ -363,7 +363,7 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
             continuation = None
             if getattr(args, 'close_prescription_loop', False):
                 open_continuation = (JournaledEncounterContinuation.open_for_ed
-                                     if expected['scenario_design'] == scenarios.EMERGENCY_V2 else EncounterContinuation)
+                                     if expected['scenario_design'] in scenarios.SOAP_DESIGNS else EncounterContinuation)
                 continuation = open_continuation(attempt_root/'continuation.json', {
                     'run': expected, 'implementation': code_fingerprint(),
                     'history_library_sha256': getattr(args, 'history_library_sha256', None),
@@ -1010,7 +1010,7 @@ def main():
     parser.add_argument('--medication-names-only', action='store_true',
         help='Approve exact catalogue names and attest the ED note for the medication-list pilot.')
     parser.add_argument('--prescribing-diagnosis', choices=PRESCRIBING_DIAGNOSES,
-        help='emergency-v2 only: prescribe for the physician\'s recorded diagnoses (own_assessment, the '
+        help='emergency-v2 and emergency-v3: prescribe for the physician\'s recorded diagnoses (own_assessment, the '
              'default) or for the assigned ED diagnosis (assigned, the control setting).')
     parser.add_argument('--verify-document-facts', action='store_true',
         help='Audit intake facts and the ED SOAP draft and locked note. Adds source-fact citation '
@@ -1051,14 +1051,14 @@ def main():
     if args.medication_names_only and not (scenarios.is_emergency(args.scenario_design)
             and args.close_prescription_loop and args.reader_comparison):
         parser.error('--medication-names-only requires a closed-loop ED comparison.')
-    if args.scenario_design == scenarios.EMERGENCY_V2 and not args.medication_names_only:
-        parser.error('emergency-v2 signs exact medication names; add --medication-names-only.')
-    if args.prescribing_diagnosis is not None and args.scenario_design != scenarios.EMERGENCY_V2:
-        parser.error('--prescribing-diagnosis applies only to emergency-v2.')
+    if args.scenario_design in scenarios.SOAP_DESIGNS and not args.medication_names_only:
+        parser.error(f'{args.scenario_design} signs exact medication names; add --medication-names-only.')
+    if args.prescribing_diagnosis is not None and args.scenario_design not in scenarios.SOAP_DESIGNS:
+        parser.error('--prescribing-diagnosis applies only to emergency-v2 or emergency-v3.')
     if args.medication_names_only and args.his_interface in {'wst-846', 'fhir-r4+wst-8468'}:
         # The WS/T 846.8 order message needs a dose and its unit; a name-only order has neither.
         parser.error('--medication-names-only needs --his-interface native or fhir-r4.')
-    if args.scenario_design == scenarios.EMERGENCY_V2:
+    if args.scenario_design in scenarios.SOAP_DESIGNS:
         args.prescribing_diagnosis = args.prescribing_diagnosis or DEFAULT_PRESCRIBING_DIAGNOSIS
     args.workflow_policy_data = validate_window(_read(args.workflow_policy), workers=args.workers,
         scenario_design=args.scenario_design) if args.workflow_policy else None
@@ -1290,6 +1290,9 @@ def main():
             args.acceptance_recovery_plan, specification)
     ledger = BudgetLedger(args.budget_ledger, cap_cny=None if args.uncapped_budget else 1000)
     specification['budget_ledger'] = ledger.identity()
+    if args.scenario_design == 'emergency-v3':
+        from .native_partition import bind_native_partition
+        bind_native_partition(specification)
     if batch_recovery.is_recovery(specification):
         batch_recovery.require_same_setup(
             batch_recovery.source_specification(acceptance['assignment_plan']), specification)

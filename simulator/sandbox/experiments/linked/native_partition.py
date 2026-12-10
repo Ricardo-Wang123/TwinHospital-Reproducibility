@@ -1,0 +1,60 @@
+"""Bind native ED partitions to the same prospective server plan during dispatch and reporting."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+
+from .contracts import digest
+
+
+class NativePartitionPlan:
+    def __init__(self, path):
+        raw = Path(path).read_bytes()
+        self.sha256 = hashlib.sha256(raw).hexdigest()
+        data = json.loads(raw)
+        if data.get('version') != 'twinhospital.batch-chains/1' or data.get('scenario_design') != 'emergency-v3':
+            raise ValueError('Expected an emergency-v3 native batch-chains plan.')
+        self.parts = {p['part']: p for p in data['parts']}
+        if not self.parts or len(self.parts) != len(data['parts']):
+            raise ValueError('The comparison plan must declare each partition exactly once.')
+
+    def binding(self, spec, name):
+        if spec.get('scenario_design') != 'emergency-v3' or name not in self.parts:
+            raise ValueError('The run does not belong to this native emergency-v3 comparison.')
+        part = self.parts[name]
+        route = part.get('route') or {}
+        first = part['first_batch']
+        if not re.fullmatch(re.escape(first) + r'(?:_r[1-9][0-9]*)?', spec['batch']):
+            raise ValueError('The batch does not belong to its declared partition.')
+        cases = [(row['case_id'], row['runtime_input_hash']) for row in spec['cases']]
+        if (len(cases) != part['cases'] or len({key for key, _ in cases}) != len(cases)
+                or digest(sorted(cases)) != part.get('runtime_case_set_sha256')):
+            raise ValueError('Partition membership or a frozen runtime input has changed.')
+        if (not route.get('endpoint') or spec['models']['endpoint'] != route['endpoint']
+                or spec['data_policy_hash'] != route.get('data_policy_hash')
+                or digest(spec['data_policy_provenance']) != route.get('data_policy_provenance_sha256')):
+            raise ValueError('The model endpoint or data policy differs from the frozen partition route.')
+        return {'plan_sha256': self.sha256, 'part': name}
+
+    def comparison_view(self, spec):
+        binding = spec.get('native_partition') or {}
+        if binding != self.binding(spec, binding.get('part')):
+            raise ValueError('The supplied plan differs from the plan recorded before dispatch.')
+        # All remaining model, generation, code, catalogue and observation fields retain their actual values.
+        return {**spec, 'native_partition': self.sha256, 'data_policy_hash': self.sha256,
+                'data_policy_provenance': self.sha256,
+                'models': {**spec['models'], 'endpoint': self.sha256}}
+
+    def require_complete(self, names):
+        if len(names) != len(self.parts) or set(names) != set(self.parts):
+            raise ValueError('Supply exactly one terminal batch for every declared native partition.')
+
+
+def bind_native_partition(spec):
+    path, part = os.environ.get('TH_COMPARISON_PLAN'), os.environ.get('TH_COMPARISON_PART')
+    if not path and not part:
+        return
+    if not path or not part:
+        raise ValueError('Provide both the native comparison plan and partition.')
+    spec['native_partition'] = NativePartitionPlan(path).binding(spec, part)

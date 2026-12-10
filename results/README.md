@@ -68,6 +68,10 @@ python -m handoff.run --config "$RUN" audit --observe-native
 python -m handoff.run --config "$RUN" report --reference "$ED_COHORT/reference.private.json"
 ```
 
+## Frozen server comparison
+
+The `emergency_v3` report block identifies the server design and uses the dual-reference ED measures. Each merged partition uses its declared endpoint and previously confirmed data policy. The summary records the verified plan hash. Keep the discovery pilot and server comparison in separate reports. [Protocol, measures and denominators](../study/EMERGENCY_V3.md)
+
 ## Document fact verification
 
 Configure either ED design with `--medication-names-only --verify-document-facts`. The private assignment report retains the source and content hashes, section counts and individual findings. The main counts distinguish **support** (supported checkable claims divided by checkable claims) from **coverage** (distinct supported source facts divided by eligible source facts). A zero denominator yields an undefined rate. The report accepts an assignment's stored audit when its policy (`document_fact_verification_v2.1`), document versions and content hashes match the saved draft and the locked note. It uses the scores computed at run time. Planned assignments that did not reach the audit are counted as `not_audited`.

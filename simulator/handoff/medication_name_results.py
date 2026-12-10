@@ -10,7 +10,8 @@ from sandbox.experiments.linked import assignment_repeat, batch_recovery, docume
 from sandbox.experiments.linked.contracts import WorkflowFailure, digest
 from sandbox.experiments.linked.emergency import receipt, verified_closure
 from sandbox.experiments.linked.formulary_search import directory_for_case
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V2, execution_checks
+from sandbox.experiments.linked.native_partition import NativePartitionPlan
+from sandbox.experiments.linked.scenario_design import SOAP_DESIGNS, execution_checks
 from sandbox.experiments.linked.workflow_events import ENCOUNTER_ANOMALIES, HALT_CATEGORIES, HALT_CODES
 
 from .ed_metrics import (coherence_measures, coherence_summary, compare_ed_disposition,
@@ -285,7 +286,7 @@ def _assignment_rows(batch, case_rows, reference_path, medication_reference_path
     spec = json.loads((batch / 'specification.json').read_bytes())
     if spec.get('medication_names_only') is not True:
         raise ValueError('Expected a medication-name comparison batch.')
-    is_v2 = spec.get('scenario_design') == EMERGENCY_V2
+    is_v2 = spec.get('scenario_design') in SOAP_DESIGNS
     cases = {case['case_id']: case for case in case_rows}
     profiles = {profile['config_id']: profile for profile in spec['linked_acceptance']['profiles']}
     frozen = {case['case_id']: case for case in spec['cases']}
@@ -470,7 +471,7 @@ def _v2_agreement_block(rows, profiles, key):
 def _emergency_v2_summary(rows, profiles, spec):
     wrong = [row for row in rows if row.get('initial_ed_diagnosis', {}).get('group_match') is False]
     return {
-        'scenario_design': EMERGENCY_V2,
+        'scenario_design': spec['scenario_design'],
         'prescribing_diagnosis': spec.get('prescribing_diagnosis', 'own_assessment'),
         'medication_scoring_scope': 'primary_problem',
         'wrong_diagnosis': {
@@ -520,12 +521,14 @@ def write_medication_name_report(batch, case_rows, reference_path, output, *, me
 PART_FIELDS = frozenset({'cases', 'acceptance_source_patient_hashes'})
 
 
-def require_same_comparison(first, other):
+def require_same_comparison(first, other, partition_plan=None):
     """Refuse to merge parts that differ in anything but their cases, name, timing window, ledger and plan.
 
     The parts must share code, models, inputs, policies and the 27 profiles, as a recovery batch shares them with
     its source batch (batch_recovery.require_same_setup).
     """
+    if partition_plan is not None:
+        first, other = (partition_plan.comparison_view(spec) for spec in (first, other))
     differing = sorted(key for key in (set(first) | set(other)) - batch_recovery.VARIABLE_FIELDS - PART_FIELDS
                        if first.get(key) != other.get(key))
     if first['linked_acceptance']['profiles'] != other['linked_acceptance']['profiles']:
@@ -559,7 +562,7 @@ def merge_part_anomalies(parts, names):
     return reduce(batch_recovery.merge_anomaly_counts, batches)
 
 
-def merge_parts(scored, names):
+def merge_parts(scored, names, partition_plan=None):
     """One comparison from parts that each ran their own cases, such as one batch chain per OpenHIS instance.
 
     Every case lies in one part, so the within-case contrasts keep their pairs.
@@ -568,7 +571,7 @@ def merge_parts(scored, names):
         raise ValueError('A merged report needs at least two parts.')
     first, rows = scored[0], {}
     for part in scored:
-        require_same_comparison(first['spec'], part['spec'])
+        require_same_comparison(first['spec'], part['spec'], partition_plan)
         if (part['directory'].descriptor != first['directory'].descriptor
                 or part['reference_bytes'] != first['reference_bytes']
                 or part['medication_reference_bytes'] != first['medication_reference_bytes']):
@@ -576,6 +579,8 @@ def merge_parts(scored, names):
         if {case for case, _ in part['rows']} & {case for case, _ in rows}:
             raise ValueError('A case appears in more than one part.')
         rows.update(part['rows'])
+    if partition_plan is not None:
+        partition_plan.require_complete([part['spec']['native_partition']['part'] for part in scored])
     recoveries = [part['recovery'] for part in scored]
     return {**first, 'rows': rows, 'halts': merge_part_halts([part['halts'] for part in scored]),
             'anomalies': merge_part_anomalies([part['anomalies'] for part in scored], names),
@@ -585,14 +590,16 @@ def merge_parts(scored, names):
                       for name, part in zip(names, scored)]}
 
 
-def write_merged_medication_name_report(parts, reference_path, output, *, medication_reference_path=None):
+def write_merged_medication_name_report(parts, reference_path, output, *, medication_reference_path=None,
+                                        partition_plan=None):
     """Report the parts of one comparison as one.
 
     ``parts`` lists (batch, case_rows) pairs: the last batch of each part's recovery lineage and that part's cases.
     """
     scored = [_assignment_rows(batch, case_rows, reference_path, medication_reference_path=medication_reference_path)
               for batch, case_rows in parts]
-    return _write_report(merge_parts(scored, [Path(batch).name for batch, _ in parts]), Path(output))
+    plan = NativePartitionPlan(partition_plan) if partition_plan is not None else None
+    return _write_report(merge_parts(scored, [Path(batch).name for batch, _ in parts], plan), Path(output))
 
 
 def _write_report(scored, output):
@@ -675,8 +682,8 @@ def _write_report(scored, output):
               'medication_ingredient_agreement': ingredient_agreement(rows, profiles, ingredient_index(directory))}
     if frozen_med_reference is not None:
         report['medication_reference_sha256'] = frozen_med_reference
-    if spec.get('scenario_design') == EMERGENCY_V2:
-        report['emergency_v2'] = _emergency_v2_summary(rows, profiles, spec)
+    if spec.get('scenario_design') in SOAP_DESIGNS:
+        report[spec['scenario_design'].replace('-', '_')] = _emergency_v2_summary(rows, profiles, spec)
     if spec.get('document_fact_verification_policy'):
         report['document_fact_verification'] = document_fact_verification.batch_audit_summary(rows, profiles)
     if ingredient_comparisons:
@@ -691,6 +698,8 @@ def _write_report(scored, output):
         report['interruption_recovery'] = scored['recovery']
     if scored.get('parts'):
         report['merged_parts'] = scored['parts']
+        if spec.get('native_partition'):
+            report['partition_plan_sha256'] = spec['native_partition']['plan_sha256']
     if frozen_med_reference is not None:
         ref_key = sha256(f'{frozen_reference or ""}:{frozen_med_reference}'.encode()).hexdigest()
     else:

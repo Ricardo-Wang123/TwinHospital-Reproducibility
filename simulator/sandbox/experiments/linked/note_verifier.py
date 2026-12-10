@@ -2707,7 +2707,7 @@ def summarize_verifications(results):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Offline lightweight note verification (v3) over emergency-v2 traces.')
+    parser = argparse.ArgumentParser(description='Offline note verification (v3.1) over SOAP-ordered ED traces.')
     parser.add_argument('runs', nargs='+', type=Path, help='run.json files or directories to scan for run.json')
     parser.add_argument('--key-facts', type=Path, help='Reviewed key-fact JSON from draft_key_facts.py reviewed')
     parser.add_argument('--output', type=Path, required=True, help='Private output JSON path (mode 0600)')

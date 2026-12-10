@@ -1,6 +1,7 @@
 """Role/action JSON contracts and a bounded, format-only correction policy."""
 from copy import deepcopy
 from ..visibility import assert_visible
+from .scenario_design import EMERGENCY_V3
 
 PRIMARY_DIAGNOSIS_ERROR = 'Return exactly one primary diagnosis and mark each diagnosis as working or confirmed.'
 
@@ -48,8 +49,8 @@ ROLE_ACTIONS['doctor'] += ('propose_medication_names', 'sign_medication_names', 
 ROLE_ACTIONS['rx_ai'] += ('propose_medication_names',)
 ROLE_ACTIONS['pharmacist'] += ('review_medication_names',)
 # emergency-v2 splits the ED consultation into the interview and the diagnosis (soap_visit.py). Only the
-# emergency-v2 role sessions list these actions, so the emergency-v1 system prompts stay as they were.
-DESIGN_ROLE_ACTIONS = {'emergency-v2': {'doctor': ('interview', 'record_diagnosis')}}
+# SOAP-ordered ED role sessions list these actions.
+DESIGN_ROLE_ACTIONS = {design: {'doctor': ('interview', 'record_diagnosis')} for design in ('emergency-v2', EMERGENCY_V3)}
 
 
 def role_actions(role, design=None):
@@ -200,6 +201,83 @@ def contract_for(role, action):
 
 
 DOCUMENTATION_ACTIONS = {'write_brief', 'dictate_addendum', 'document', 'finalize_note'}
+
+
+V3_OUTPUT_LIMITS = {
+    'items_per_heading': 8, 'items_in_results': 12, 'characters_per_item': 400,
+    'assessment_characters': 1800, 'note_characters': 12000,
+    'reason_characters': 600, 'source_sequences': 128,
+}
+
+
+def v3_output_limits(observation):
+    if observation.get('scenario_design') != EMERGENCY_V3:
+        return None
+    action = observation.get('action')
+    if action == 'review_medication_names':
+        return {'reason_characters': V3_OUTPUT_LIMITS['reason_characters']}
+    if action in {'document', 'finalize_note'} and observation.get('soa_note_template'):
+        bounds = dict(V3_OUTPUT_LIMITS)
+        if action == 'document':
+            del bounds['reason_characters']
+        return bounds
+    return None
+
+
+def v3_output_errors(observation, response):
+    """Validate provider-independent bounds on authored fields, excluding the application's rendered copy."""
+    if observation.get('scenario_design') != EMERGENCY_V3 or not isinstance(response, dict):
+        return []
+    if (observation.get('primary_binding_confirmation')
+            and response.get('action') != 'sign_medication_names'):
+        return ['Confirm the primary problem binding by signing one row per selected medicine.']
+    if observation.get('action') == 'sign_medication_names' and observation.get('schema_correction'):
+        # A format repair may restore missing fields; only a separate physician decision may collapse a
+        # clinically ambiguous submission into a single order.
+        previous = observation['schema_correction'].get('previous_invalid_response') or {}
+        previous_rows = previous.get('medications') if isinstance(previous, dict) else None
+        rows = response.get('medications')
+        if isinstance(previous_rows, list) and isinstance(rows, list):
+            names = [r['name'] for r in previous_rows if isinstance(r, dict) and isinstance(r.get('name'), str)]
+            for name in set(names):
+                if names.count(name) > 1:
+                    before = [r.get('problem_id') for r in previous_rows if isinstance(r, dict) and r.get('name') == name]
+                    after = [r.get('problem_id') for r in rows if isinstance(r, dict) and r.get('name') == name]
+                    if len(after) < len(before) or any(after.count(pid) < before.count(pid) for pid in before
+                                                       if pid in observation.get('allowed_problem_ids', ())):
+                        return ['Preserve each submitted indication during format repair. The physician will choose the primary binding separately.']
+    bounds = v3_output_limits(observation)
+    if not bounds:
+        return []
+    reason = response.get('reason')
+    if 'reason_characters' in bounds and isinstance(reason, str) and len(reason) > bounds['reason_characters']:
+        return ['Shorten the reason to the stated character limit and preserve the decision and material concerns.']
+    content = response.get('content')
+    if not isinstance(content, dict) or 'note_characters' not in bounds:
+        return []
+    if isinstance(content.get('source_sequences'), list) and len(content['source_sequences']) > bounds['source_sequences']:
+        return ['Use at most the stated number of source sequence references for the documented statements.']
+    sections = content.get('sections')
+    if not isinstance(sections, dict):
+        return []
+    assessment = sections.get('Assessment')
+    total = len(assessment) if isinstance(assessment, str) else 0
+    if total > bounds['assessment_characters']:
+        return ['Shorten Assessment to the stated character limit and preserve the recorded assessment.']
+    for block in ('Subjective', 'Objective'):
+        headings = sections.get(block)
+        if not isinstance(headings, dict):
+            continue
+        for heading, items in headings.items():
+            if not isinstance(items, list):
+                continue
+            cap = bounds['items_in_results'] if block == 'Objective' and heading == 'Results' else bounds['items_per_heading']
+            if len(items) > cap or any(isinstance(v, str) and len(v) > bounds['characters_per_item'] for v in items):
+                return ['Fit each heading and statement within its stated limit. Preserve the clinical facts and source IDs.']
+            total += sum(len(v) for v in items if isinstance(v, str))
+    if total > bounds['note_characters']:
+        return ['The combined S/O statements and Assessment exceed the stated character limit. Remove repetition.']
+    return []
 
 
 def documentation_sequences(observation):

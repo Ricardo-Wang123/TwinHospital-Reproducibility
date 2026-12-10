@@ -10,6 +10,8 @@ TwinHospital is the software for an ACL submission; the current draft title is *
 
 `emergency-v2` (`DESIGN_V2` in `emergency.py`; the visit in `soap_visit.py`) is the planned successor and the design the study will report ([study/SOAP_WORKFLOW.md](study/SOAP_WORKFLOW.md)). It keeps the 27 workflows and orders the decisions as S/O → Assessment → Plan. Its decision chain, itemized S/O note format, dual-reference report measures with paired contrasts (`--reference` + `--medication-reference`), local vLLM runtime (`local_runtime: "vllm"`), key-fact checklist drafter (`draft_key_facts.py`) and offline lightweight verifier v3 scorer (`note_verifier.py`) are built and tested with fictional fixtures. The 15-encounter local trial and formal runs follow.
 
+The native server rerun uses `emergency-v3` with the 27 SOAP workflows, version-specific output and prescribing checks, an append-only continuation journal, and identical local model replicas with separately authorized endpoints. Use [the server protocol](study/EMERGENCY_V3.md) for the reported study. The laptop emergency-v2 run is a discovery pilot. Keep recovery batches with the code and version that created their lineage.
+
 The README files are the design record: `README.md`, `data/README.md`, `simulator/README.md`, `openhis/README.md`, `study/README.md` and `results/README.md`. When a change alters behavior, update the matching README in the same change.
 
 ## Repository map

@@ -7,10 +7,12 @@ from .chart import MAX_PAGE_RECORDS
 from .contracts import WorkflowFailure, digest
 from .emergency import ENDPOINT, receipt, require
 from .formulary_search import PAGE_SIZE, terms
+from .scenario_design import EMERGENCY_V3
 from .order_encoding import VALID_SIGNED_REQUEST_STATES
 from .technical_attempts import TechnicalWorkflowFailure
 
 
+V3_FORMULARY_REQUEST_LIMIT = 12
 DECISIONS = frozenset({'propose_medication_names', 'sign_medication_names', 'review_medication_names'})
 SIGNED_LIST_PROTOCOL = 'signed_reason_and_source_receipts_v2'
 DUPLICATE_NAME_ERROR = 'List each exact medication name once.'
@@ -55,6 +57,38 @@ def preserved_choices(response, observation):
     return choices
 
 
+def v3_binding_correction(observation, response):
+    """Offer the physician all original rows for each repeated name, without choosing a binding."""
+    if (observation.get('scenario_design') != EMERGENCY_V3 or observation.get('action') != 'sign_medication_names'
+            or not isinstance(response, dict) or response.get('action') != 'sign_medication_names'):
+        return None
+    rows = response.get('medications')
+    if not isinstance(rows, list) or not rows:
+        return None
+    alternatives = {}
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {'name', 'problem_id', 'reason', 'evidence_id'}
+                or not all(isinstance(v, str) and v.strip() for v in row.values())
+                or row['problem_id'] not in observation.get('allowed_problem_ids', ())
+                or row['evidence_id'] not in observation.get('medication_rationale_sources', {})):
+            return None
+        alternatives.setdefault(row['name'], []).append(deepcopy(row))
+    conflicts = {name: list(dict.fromkeys(row['problem_id'] for row in choices))
+                 for name, choices in alternatives.items() if len(choices) > 1}
+    if not conflicts:
+        return None
+    kept = preserved_choices(response, observation)
+    if 'preserve_disposition' not in kept:
+        return None
+    return {'candidate_problem_ids': conflicts, 'original_signature_rows': alternatives,
+            'preserve_medication_names': list(alternatives), 'preserve_disposition': kept['preserve_disposition'],
+            'preserve_problem_ids': {name: choices[0]['problem_id'] for name, choices in alternatives.items()
+                                     if name not in conflicts},
+            'instruction': 'Confirm one primary problem for each repeated medicine. Sign one of your original rows '
+                           'for that medicine, including its rationale and evidence ID. Keep the other rows and '
+                           'the disposition. Return your complete signature, in the order of the first occurrence.'}
+
+
 def lookup_key(request):
     def text(key):
         return ' '.join(str(request.get(key) or '').casefold().split())
@@ -80,7 +114,9 @@ def bound_response_errors(observation, response, problems):
                 + ' If available_medication_names lacks a drug you intend to order, return search_formulary first.']
     names = [row['name'] for row in rows]
     if len(names) != len(set(names)):
-        return [DUPLICATE_NAME_ERROR]
+        # An otherwise valid v3 submission with a repeated name is a proposal pending a separate physician decision.
+        if (observation.get('primary_binding_confirmation') or not v3_binding_correction(observation, response)):
+            return [DUPLICATE_NAME_ERROR]
     unavailable = [name for name in names if name not in observation['available_medication_names']]
     # choose() looks up a name that the catalogue has not returned yet; a name already looked up is an error.
     looked_up = set((observation.get('catalogue_lookup') or {}).get('looked_up_names', ()))
@@ -108,10 +144,20 @@ def bound_response_errors(observation, response, problems):
 def response_errors(observation, response):
     action = observation['action']
     answer = response.get('action')
-    correction = observation.get('schema_correction', {})
+    binding = observation.get('primary_binding_confirmation') if observation.get('scenario_design') == EMERGENCY_V3 else None
+    correction = binding or observation.get('schema_correction', {})
     preserve = correction.get('preserve_medication_names')
+    if binding:
+        names = decision_names(response)
+        if isinstance(names, list) and all(isinstance(name, str) for name in names) and len(names) != len(set(names)):
+            return [DUPLICATE_NAME_ERROR]
     if preserve is not None and (answer != action or decision_names(response) != preserve):
         return ['Keep the selected medication names and their order while correcting the rationales.']
+    if binding and (original := binding.get('original_signature_rows')):
+        rows = response.get('medications')
+        if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get('name'), str)
+                                              or row not in original.get(row['name'], ()) for row in rows):
+            return ['Sign one of your submitted medication rows for each selected name with its original binding and evidence.']
     kept = correction.get('preserve_problem_ids') or {}
     rebound = [row['name'] for row in (response.get('medications') if isinstance(response.get('medications'), list)
                                        else []) if isinstance(row, dict) and isinstance(row.get('name'), str)
@@ -189,9 +235,53 @@ def response_errors(observation, response):
     return []
 
 
+def _page_summary(page):
+    following = page['offset'] + page['page_size']
+    return {'query': page['query'], 'offset': page['offset'], 'page_size': page['page_size'],
+            'total': page['total'], 'returned_count': len(page['names']),
+            'next_offset': following if following < page['total'] else None}
+
+
+def _v3_formulary_page(execution, response, role, phase, cache, reused, available, requests):
+    offset = response.get('offset', 0)
+    queries = {}
+    for q in response['queries']:
+        queries.setdefault(' '.join(q.casefold().split()), q)
+    key = (tuple(sorted(queries)), offset)
+    if requests > V3_FORMULARY_REQUEST_LIMIT:
+        execution.event('medication_name_search_limit_reached', role=role, phase=phase,
+                        call_sequence=execution.calls[-1]['sequence'], limit=V3_FORMULARY_REQUEST_LIMIT)
+        raise WorkflowFailure('The formulary search limit was reached without a medication decision.')
+    hit = key in cache
+    if not hit:
+        cache[key] = [execution.medication_directory.search_names(q, offset) for q in queries.values()]
+    pages = cache[key]
+    available.update(n for page in pages for n in page['names'])
+    summaries = [_page_summary(page) for page in pages]
+    fields = {'role': role, 'phase': phase, 'call_sequence': execution.calls[-1]['sequence'], 'offset': offset,
+              'pages': summaries, 'available_count': len(available)}
+    if hit:
+        execution.event('medication_name_search_reused', **fields, queries=list(key[0]))
+        if key in reused:
+            raise TechnicalWorkflowFailure('repeated_formulary_lookup',
+                                           'The same catalogue page was requested again after cached-page feedback.')
+        reused.add(key)
+    else:
+        execution.event('medication_names_searched', **fields, queries=[p['query'] for p in pages],
+                        returned=[p['names'] for p in pages])
+    feedback = {'reused': hit, 'pages': summaries, 'search_requests_remaining': V3_FORMULARY_REQUEST_LIMIT - requests,
+                'instruction': 'The returned names are in medication_name_search_results. Choose a suitable visible '
+                               'name, use a different query, or use a displayed next_offset for a query with more '
+                               'matches. A zero total means that query returned no names.'}
+    return pages, feedback
+
+
 def choose(execution, role, observation, *, phase, family=None):
     """Keep lookup candidates local to the current prescribing decision."""
     directory = execution.medication_directory
+    v3 = getattr(execution, 'design', None) == EMERGENCY_V3
+    page_cache, reused_pages, search_requests = {}, set(), 0
+    binding_requested = False
     available = set(observation.get('available_medication_names', ()))
     replies = []
     searched = set()
@@ -226,6 +316,24 @@ def choose(execution, role, observation, *, phase, family=None):
                     'has ended. Use available facts to decide now. Search only for a different fact that '
                     'would change this decision. A documented unknown remains unknown.')
         response = execution.role_response(role, current, phase=phase, family=family)
+        if v3 and role == 'doctor' and observation['action'] == 'sign_medication_names':
+            suggested = execution.calls[-1]
+            binding = v3_binding_correction(suggested['observation'], response)
+            if binding:
+                if binding_requested:
+                    raise TechnicalWorkflowFailure('prescription_validation_failed',
+                                                   'The physician already received a primary-binding decision in this signing round.')
+                binding_requested = True
+                execution.event('medication_primary_binding_requested', role=role, phase=phase,
+                                call_sequence=suggested['sequence'], conflicts=binding['candidate_problem_ids'])
+                confirmation = {**current, 'scenario_design': EMERGENCY_V3, 'primary_binding_confirmation': binding}
+                response = execution.role_response(role, confirmation, phase=phase + '_primary_binding_confirmation',
+                                                   family=family)
+                if response_errors(execution.calls[-1]['observation'], response):
+                    raise TechnicalWorkflowFailure('prescription_validation_failed',
+                                                   'The physician did not confirm a unique primary binding.')
+                execution.event('medication_primary_binding_confirmed', role=role, phase=phase,
+                                request_call=suggested['sequence'], confirmation_call=execution.calls[-1]['sequence'])
         if execution.calls[-1]['observation'].get('require_medication_name_decision'):
             observation = {**observation, 'require_medication_name_decision': True}
         action = response['action']
@@ -235,6 +343,12 @@ def choose(execution, role, observation, *, phase, family=None):
             if action == 'read_history' and receipt['reply'].get('status') not in ANSWERED_CHART_STATES:
                 rejected_chart_requests.append(response)
         elif action == 'search_formulary':
+            if v3:
+                search_requests += 1
+                replies, feedback = _v3_formulary_page(execution, response, role, phase, page_cache, reused_pages,
+                                                       available, search_requests)
+                observation = {**observation, 'catalogue_page_feedback': feedback}
+                continue
             offset = response.get('offset', 0)
             replies = [directory.search_names(q, offset) for q in response['queries']]
             request = (tuple(sorted(q.casefold().strip() for q in response['queries'])), offset)

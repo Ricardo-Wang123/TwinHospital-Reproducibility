@@ -1,6 +1,6 @@
 """Treating physician for consultation, prescribing and documentation."""
 
-from .base_agent import (BaseAgent, DOSE_HISTORY, EMERGENCY_V2, HISTORY_SUMMARY, NOTE_EVIDENCE,
+from .base_agent import (BaseAgent, DOSE_HISTORY, SOAP_DESIGNS, HISTORY_SUMMARY, NOTE_EVIDENCE,
                          PRESCRIPTION_REVIEW, SOAP_NOTE_ORDER)
 
 PHYSICIAN_DECISIONS = (
@@ -132,4 +132,4 @@ class DoctorAgent(BaseAgent):
         HISTORY_SUMMARY + DOSE_HISTORY + PHYSICIAN_DECISIONS
         + PRESCRIPTION_REVIEW + PENDING_CARE + NOTE_EVIDENCE
     )
-    design_instructions = {EMERGENCY_V2: SOAP_NOTE_ORDER}
+    design_instructions = dict.fromkeys(SOAP_DESIGNS, SOAP_NOTE_ORDER)

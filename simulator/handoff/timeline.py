@@ -901,6 +901,7 @@ def run_files(paths):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('runs', nargs='+', help='run.json files or folders, or terminal batch directories with --final-batches')
+    parser.add_argument('--partition-plan', type=Path, help='Frozen native plan for cross-endpoint final batches')
     parser.add_argument('--final-batches', action='store_true',
                         help='follow recovery plans from the last closed batch of each completed part')
     parser.add_argument('--parameters', default=DEFAULT_PARAMETERS)
@@ -915,10 +916,14 @@ def main(argv=None):
     parameters = load_parameters(args.parameters)
     if args.calibrate and args.output and args.calibrate.resolve() == args.output.resolve():
         parser.error('--calibrate and --output need distinct files')
+    if args.partition_plan and not args.final_batches:
+        parser.error('--partition-plan requires --final-batches')
     if args.final_batches:
         from handoff.timeline_inputs import final_runs
+        from sandbox.experiments.linked.native_partition import NativePartitionPlan
         coverage = Counter()
-        runs = final_runs(args.runs, coverage)
+        plan = NativePartitionPlan(args.partition_plan) if args.partition_plan else None
+        runs = final_runs(args.runs, coverage, plan)
     else:
         runs = (json.loads(path.read_bytes()) for path in run_files(args.runs))
     loads, seen = [], set()

@@ -52,15 +52,17 @@ def _final_records(tip):
     return spec, merged
 
 
-def final_runs(tips, coverage):
+def final_runs(tips, coverage, partition_plan=None):
     """Yield each selected trace once. A failed final assignment can have no saved trace."""
     first, cases = None, set()
+    partitions = []
     for tip in tips:
         spec, rows = _final_records(Path(tip).resolve())
         if first is None:
             first = spec
-        else:
-            require_same_comparison(first, spec)
+        require_same_comparison(first, spec, partition_plan)
+        if partition_plan is not None:
+            partitions.append(spec['native_partition']['part'])
         part_cases = {cid for cid, _ in rows}
         if cases & part_cases:
             raise ValueError('A case appears in more than one supplied batch lineage.')
@@ -91,3 +93,5 @@ def final_runs(tips, coverage):
                 raise ValueError('The selected trace differs from its frozen assignment or recorded outcome.')
             coverage['with_trace'] += 1
             yield run
+    if partition_plan is not None:
+        partition_plan.require_complete(partitions)

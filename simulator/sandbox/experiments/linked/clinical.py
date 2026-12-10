@@ -38,7 +38,7 @@ from .patient_medications import HOME_MEDICATION, PRIOR_MEDICATION, with_medicat
 from .simulation_scope import POLICY as SIMULATION_SCOPE_POLICY
 from .technical_attempts import TechnicalWorkflowFailure
 from . import ed_allergy_review as allergies, emergency, medication_names, medication_rationale, scenario_design
-from . import soap_visit
+from . import response_contracts, soap_visit
 
 
 DEFAULT_LIMITS = {"preconsult_turns": 10,
@@ -124,6 +124,10 @@ class EDChecksUnresolved(WorkflowFailure):
 
 
 def _response_shape_errors(role, observation, response, earlier_calls=()):
+    if observation.get('scenario_design') == scenario_design.EMERGENCY_V3:
+        bounded_errors = response_contracts.v3_output_errors(observation, response)
+        if bounded_errors:
+            return bounded_errors
     if 'coding_options' in observation and observation['action'] == 'resolve_diagnosis_coding':
         if response.get('action') == 'lookup_diagnosis_code':
             if (observation.get('coding_lookup_allowed')
@@ -443,14 +447,14 @@ class _Execution:
                 not self.emergency or not self.single_prescription or self.medication_directory is None
                 or not runner.close_prescription_loop or not self.case.get('ed_prescribing_target')):
             raise ValueError('Medication-name runs require an aligned ED case, a primary diagnosis and a shared catalogue')
-        self.soap_order = self.design == scenario_design.EMERGENCY_V2
+        self.soap_order = self.design in scenario_design.SOAP_DESIGNS
         requested_setting = getattr(runner, 'prescribing_diagnosis', None)
         if requested_setting is not None and not self.soap_order:
-            raise ValueError('The prescribing-diagnosis setting applies only to emergency-v2')
+            raise ValueError('The prescribing-diagnosis setting applies only to emergency-v2 or emergency-v3')
         self.prescribing_diagnosis = ((requested_setting or soap_visit.DEFAULT_PRESCRIBING_DIAGNOSIS)
                                       if self.soap_order else None)
         if self.soap_order and not (self.medication_names_only and self.prescribing_required):
-            raise ValueError('emergency-v2 runs sign medication names in a single-prescription ED case')
+            raise ValueError(f'{self.design} runs sign medication names in a single-prescription ED case')
         order_protocol = time_basis.get('ed_order_action_protocol')
         self.primary_treatment_only = order_protocol == therapy.PROTOCOL
         self.post_signature_review = self.primary_treatment_only and time_basis.get('ed_pharmacy_review') == 'post_signature_review_v1'
@@ -724,6 +728,8 @@ class _Execution:
                 "allowed_response_actions": contract.get("response_actions", []),
                 "allowed_decisions": contract.get("allowed_decisions", []),
                 "response_contract_version": RESPONSE_CONTRACT_POLICY["version"]}
+        if self.design == scenario_design.EMERGENCY_V3:
+            base['scenario_design'] = self.design
         if role == 'doctor' and self.ips_on_demand:
             base['ips_on_demand'] = True
             if base.get('opening_summary'):
@@ -1312,6 +1318,11 @@ class _Execution:
             base['required_response']['shape_description'] += medication_rationale.RESPONSE_INSTRUCTION
         if self.soap_order:
             soap_visit.finish_role_input(base, role, contract, self.prescribing_diagnosis)
+        if self.design == scenario_design.EMERGENCY_V3 and (limits := response_contracts.v3_output_limits(base)):
+            base['output_limits'] = limits
+        binding_confirmation = (self.design == scenario_design.EMERGENCY_V3 and 'primary_binding_confirmation' in base)
+        if binding_confirmation:
+            base['allowed_response_actions'] = ['sign_medication_names']
         original_hash = digest(base)
         current = base
         corrections = []
@@ -1333,7 +1344,7 @@ class _Execution:
                 # Truncation, nonfinite values, transport and budget exceptions
                 # remain ineligible for this correction.
                 metadata = deepcopy(getattr(exc, 'parse_metadata', None)) or {}
-                permitted = (syntax_corrections < RESPONSE_CONTRACT_POLICY['max_syntax_corrections']
+                permitted = (not binding_confirmation and syntax_corrections < RESPONSE_CONTRACT_POLICY['max_syntax_corrections']
                     and metadata.get('finish_reason') == 'stop'
                     and not metadata.get('normalization_performed')
                     and len(exc.doc.encode('utf-8')) <= RESPONSE_CONTRACT_POLICY['max_invalid_response_bytes'])
@@ -1355,7 +1366,7 @@ class _Execution:
                     'instruction':'Your previous response failed JSON format validation and is retained in the private run evidence. Answer the unchanged clinical input in exactly one JSON object using the required response contract, with each object key appearing once and no prose outside JSON. Preserve the evidence and uncertainty; a defer/rejection/no-prescription decision remains permissible. Do not invent clinical facts, seek a preferred clinical outcome, or claim a business action. This is the sole format retry; no fragment or duplicate field value from the malformed response was selected as a clinical decision.'}}
                 continue
             except ResponseBoundaryError as exc:
-                permitted = (schema_corrections < RESPONSE_CONTRACT_POLICY['max_schema_corrections']
+                permitted = (not binding_confirmation and schema_corrections < RESPONSE_CONTRACT_POLICY['max_schema_corrections']
                     and schema_correction_allowed(exc.response, observation.get('action'))
                     and len(json.dumps(exc.response, ensure_ascii=False).encode('utf-8'))
                         <= RESPONSE_CONTRACT_POLICY['max_invalid_response_bytes'])
@@ -1388,7 +1399,8 @@ class _Execution:
                 self.event('ed_revision_needs_evidence', role=role, physician_call=len(self.calls),
                            response_hash=digest(response), reason=response['reason'])
                 return {'action':'unresolved_prescribing', 'reason':response['reason']}
-            canonical, moves = normalize_structure(role, observation.get('action'), response)
+            canonical, moves = ((response, []) if binding_confirmation else
+                                normalize_structure(role, observation.get('action'), response))
             if moves:
                 proof = {'policy': RESPONSE_CONTRACT_POLICY['lossless_structure_normalization'],
                     'role': role, 'phase': phase, 'call_sequence': len(self.calls),
@@ -1477,6 +1489,8 @@ class _Execution:
                     and not current.get('schema_correction', {}).get('unaddressed_signed_order_ids')):
                 unaddressed_orders = therapy.unaddressed_signed_orders(response, base['signed_order_lines'])
                 permitted = permitted or bool(unaddressed_orders)
+            if binding_confirmation:
+                permitted = False
             self.event("role_response_schema_invalid", role=role, phase=phase,
                 response_hash=digest(response), contract_errors=errors,
                 correction_attempt=correction, correction_scheduled=permitted,
@@ -2704,7 +2718,7 @@ class _Execution:
         release, so the patient account is not extended with later medication-history rows.
         """
         if not self.soap_order:
-            raise WorkflowFailure('Only emergency-v2 releases the reassessment wave before the diagnosis')
+            raise WorkflowFailure('A SOAP-ordered ED visit releases the reassessment wave before the diagnosis')
         self.ed_prescribing_phase = 'reassessment'
         # Reassessment workup without reports is also released; the directory names both sections.
         sections = [section for section in ('ed_reassessment_reports', 'ed_reassessment_workup')

@@ -430,6 +430,8 @@ def main():
     report_parser.add_argument('--medication-reference', type=Path,
                                help='Clinician medication form (.xlsx or .json) used for medication-name scoring '
                                     'alongside --reference.')
+    report_parser.add_argument('--partition-plan', type=Path,
+                               help='Frozen native plan for a complete emergency-v3 cross-endpoint merge.')
     report_parser.add_argument('--merge', type=Path, action='append', metavar='CONFIG',
                                help='Run configuration of another part of the same ED medication-name comparison, '
                                     'each with its own cases; repeat for each part. Needs --output.')
@@ -446,6 +448,8 @@ def main():
     if args.action == 'reconcile':
         from .native_reconcile import reconcile
         return reconcile(cfg)
+    if getattr(args, 'partition_plan', None) and not getattr(args, 'merge', None):
+        raise ValueError('--partition-plan requires a merged report.')
     if getattr(args, 'merge', None) and not (cfg.scenario_design in ED_DESIGNS
                                              and cfg.fields.get('medication_names_only')):
         raise ValueError('--merge applies only to ED medication-name comparisons.')
@@ -465,7 +469,8 @@ def main():
                 parts = [cfg, *(RunConfig(path) for path in args.merge)]
                 return write_merged_medication_name_report(
                     [(part.batch, read(part.path('manifest'))['cases']) for part in parts],
-                    getattr(args, 'reference', None), args.output, medication_reference_path=med_ref)
+                    getattr(args, 'reference', None), args.output, medication_reference_path=med_ref,
+                    partition_plan=args.partition_plan)
             return write_medication_name_report(cfg.batch, manifest['cases'], getattr(args, 'reference', None),
                 getattr(args, 'output', None) or cfg.base / 'ed_results',
                 medication_reference_path=med_ref)

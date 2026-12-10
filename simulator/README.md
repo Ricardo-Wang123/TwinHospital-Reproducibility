@@ -243,6 +243,10 @@ The `ed_continuation_journal_v1` amendment changes persistence in new `emergency
   --reference "$ED_COHORT/reference.private.json" --medication-reference "$CLINICIAN_FORM" --output "$MERGED"
 ```
 
+### Frozen emergency-v3 server run
+
+Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed native plan binds each part to its cases and authorized endpoint before model calls. Supply its `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)
+
 ### Run a comparison as recovery chains
 
 On a Linux host with [native OpenHIS](deploy/openhis-native/README.md), `tools.batch_chains` runs a whole comparison as several recovery chains, one per OpenHIS instance and port. Each part's first batch runs through `tools/native_batch.sh`. When a batch ends, the watcher closes it after a runner exit, reconciles an instance it left quarantined, then plans, checks and runs the next batch, `TAG_pK_rJ`, until every assignment of the part has a final result. The tool reads only statuses, counts, stop codes, error lines of `handoff.run` and file existence from the batches, and prints no case content.

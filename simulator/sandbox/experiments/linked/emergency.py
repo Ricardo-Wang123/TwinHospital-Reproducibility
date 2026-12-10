@@ -5,7 +5,9 @@ import re
 DESIGN = 'emergency-v1'
 # SOAP-ordered ED visit: diagnosis and S/O/A note before the order (study/SOAP_WORKFLOW.md).
 DESIGN_V2 = 'emergency-v2'
-DESIGNS = (DESIGN, DESIGN_V2)
+DESIGN_V3 = 'emergency-v3'
+SOAP_DESIGNS = (DESIGN_V2, DESIGN_V3)
+DESIGNS = (DESIGN, *SOAP_DESIGNS)
 DISPOSITIONS = ('admit', 'discharge', 'transfer', 'observation', 'other')
 ENDPOINT = 'signed_ed_note_signed_medication_orders_and_documented_disposition'
 WINDOW_END = 'signed_ed_note_readback'
@@ -951,7 +953,7 @@ def signed_note(run, patient, encounter, *, approved_order=None):
 
 
 def verified_closure(run):
-    if run.get('scenario_design') == DESIGN_V2:
+    if run.get('scenario_design') in SOAP_DESIGNS:
         from .soap_visit import verified_closure as soap_closure
 
         return soap_closure(run)
