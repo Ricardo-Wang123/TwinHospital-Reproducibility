@@ -243,6 +243,63 @@ The `ed_continuation_journal_v1` amendment changes persistence in new `emergency
   --reference "$ED_COHORT/reference.private.json" --medication-reference "$CLINICIAN_FORM" --output "$MERGED"
 ```
 
+### Run a comparison as recovery chains
+
+On a Linux host with [native OpenHIS](deploy/openhis-native/README.md), `tools.batch_chains` runs a whole comparison as several recovery chains, one per OpenHIS instance and port. Each part's first batch runs through `tools/native_batch.sh`. When a batch ends, the watcher closes it after a runner exit, reconciles an instance it left quarantined, then plans, checks and runs the next batch, `TAG_pK_rJ`, until every assignment of the part has a final result. The tool reads only statuses, counts, stop codes, error lines of `handoff.run` and file existence from the batches, and prints no case content.
+
+Set the variables of `native_batch.sh` first: `TH_WORK`, `TH_OPENHIS_ASSETS`, `TH_PROVIDER`, `TH_DATA_POLICY`, `TH_API_KEY_FILE` and the optional ones. `prepare` records them in the plan, with any `TH_NATIVE_*` setting of the docker stand-in, so every later command reaches the same instances. It records the key file's path, never the key.
+
+```sh
+.venv/bin/python -m tools.batch_chains prepare ed100 --manifest "$ED_COHORT/manifest.json" --parts 3 \
+  --first-port 28150 --inherit-native "$TH_WORK/inputs-ed100" -- --workers 12
+.venv/bin/python -m tools.batch_chains start ed100
+.venv/bin/python -m tools.batch_chains status ed100
+```
+
+For one local model endpoint per part, pass `--part-route PART PROVIDER_JSON POLICY_JSON` once per part at preparation. Each pair uses an existing provider profile and its endpoint-specific policy. The tool records the endpoint and file hashes, checks the hashes before launching the first batch, and probes that part's endpoint after a service interruption. With these options, `TH_PROVIDER` and `TH_DATA_POLICY` are optional. The model transport checks the configured policy when a role opens its session.
+
+Preparation verifies each part's bundle against the current source file hashes. The workspace serializes preparation across tags to reserve unique ports. Each launch is recorded before the detached process starts. Recovery commands check the saved OpenHIS project and port against the part's plan. Settings from a later shell cannot change the native state directory.
+
+| Command | Effect |
+| --- | --- |
+| `prepare TAG --manifest M --parts N --first-port P [--inherit-native B] [--split interleave\|contiguous] [-- OPTIONS]` | Splits the manifest's cases into N parts and packs one bundle per part, `inputs-TAG-pK`. `interleave`, the default, gives case i to part i mod N, which spreads the groups over the parts. `contiguous` gives ranges. Part K uses port P+K−1, which must lie in 28082–28199 and belong to no other chains. OPTIONS go to `handoff.inputs configure`. |
+| `start TAG [--no-watch]` | Runs each new part's first batch, `TAG_pK`, and starts the watcher in the background. |
+| `watch TAG [--interval 60]` | The watcher. One runs per tag. It exits when every part is done or held. |
+| `status TAG [--detail]` | One line per part: state, current batch, assignments the batch started with, assignments left after its last ended batch and hold code. `--detail` adds the hold details. |
+| `stop TAG` | The watcher exits after its current tick. Running batches continue. |
+| `pause TAG --reason R` | Requests an operator stop of every running batch, or of a batch as soon as its runner starts. R is `implementation_repair`, `user_stop` or `resource_interruption`. Encounters in flight finish, and the rest are recorded as not run. Every active part is then held. |
+| `release TAG (PART... \| --all) [--amendment NAME]` | Resumes held parts. The watcher handles each part's ended batch again. An operator or budget stop of that batch no longer holds it, and the next recovery batch runs under the amendment, if given. A batch whose run never began starts again (`run_not_started`). |
+
+The plan and state are in `$TH_WORK/chains/TAG/`, and the log is `$TH_WORK/logs/TAG_chains.log`. Each batch's wrapper logs to `$TH_WORK/logs/BATCH_run.log`, which ends with `BATCH_DONE`. A part waits while the batch's runner works, even after `BATCH_DONE`, so `close` never ends a live batch. After a provider stop, a part waits until `GET <endpoint>/models` answers 200 or 401. The endpoint is the `/v1` API of `TH_VLLM_URL`, or the provider profile's `endpoint`. After a quarantine, a part waits until a late commit can be ruled out.
+
+A held part waits for a person:
+
+| Hold | Cause |
+| --- | --- |
+| `wrapper_exited` | The batch's wrapper ended without `BATCH_DONE`, and no process works on the batch. A runner that outlives its wrapper keeps the part waiting. The detail is the wrapper's last line. |
+| `run_not_started` | The run ended before it created its batch folder, for example on a failed model probe, a closed dispatch window or a ledger stop. The detail is the error line of `run --execute`. `release` plans a recovery batch again from its source batch, under the next index. It runs a first batch again with `run-batch` if `native_batch.sh` reached its run. Otherwise, remove the batch folder and its OpenHIS project first; `release` then runs `native_batch.sh` again. |
+| `close_failed` | `close` failed after a runner exit. |
+| `operator_stop` · `paused` | The batch ended on an operator stop, or a pause arrived after the batch had ended. |
+| `budget_stop` | The budget stopped the batch. |
+| `provider_stops_repeated` | Four batches in a row ended on a provider stop. |
+| `reconcile_refused` | `reconcile` refused the quarantined instance for a reason other than a possible late commit. |
+| `plan_refused` | The recovery planner refused the batch. |
+| `no_progress` | Two batches in a row ended without a new final result. |
+| `launch_refused` | A prepared provider profile or policy changed. Restore the prepared files before releasing the part. |
+| `next_batch_exists` | The next batch's folder exists, and the watcher did not create it. |
+| `plan_recovery_failed` · `check_failed` · `launch_failed` | `plan-recovery` or `check` failed, or the next batch did not start. A folder that `plan-recovery` created keeps its index, so `release` plans under the next one. |
+| `internal_error` | Handling the part failed in three ticks in a row. |
+
+To change the code during a run:
+1. Run `pause TAG --reason implementation_repair`.
+2. Wait until `status` shows every part held or done. The watcher then exits.
+3. Update the checkout.
+4. Run `release TAG --all --amendment NAME` with an amendment registered in `batch_recovery.AMENDMENTS`. `release` refuses an amendment while a watcher runs, because a watcher keeps the code it started with.
+
+The final assignment count follows the recovery planner. Status lists the recorded audit and report exits for ended batches separately, including failures and missing exit records.
+
+Batches, logs and chain state stay on the host's disk under `$TH_WORK`, and a container rebuild loses them. They hold traces of credentialed cases, so back them up from an authorized machine.
+
 ### Baseline visits and alternative references
 
 In the name-based ED protocol, the
