@@ -111,7 +111,8 @@ AMENDMENTS = {
         'attempt_affected': None,
     },
     'encounter_anomaly_dispatch_v1': {
-        'files': ('batch_recovery.py', 'clinical.py', 'provider.py', 'run_batch.py', 'workflow_events.py'),
+        'files': ('batch_recovery.py', 'clinical.py', 'continuation.py', 'provider.py', 'run_batch.py',
+                  'workflow_events.py'),
         'change': ('New batches dispatch under encounter_anomalies_per_assignment_v1. A model service or OpenHIS '
                    'write or readback anomaly still halts dispatch at its first occurrence. An encounter\'s own '
                    'anomaly is recorded instead of halting: the attempt keeps its status, and a technical failure '
@@ -122,7 +123,8 @@ AMENDMENTS = {
                    'binomial test finds that one reason code, or all encounter anomalies together, recur more '
                    'often than a tolerated rate among the attempts settled in a session. '
                    'Earlier code halted at the first classified anomaly and counted every failed model call as a '
-                   'model service interruption.'),
+                   'model service interruption. The encounter continuation is now written through the C JSON '
+                   'encoder, which writes the same text as before with less runner CPU.'),
         'rerun': ('No attempt is altered: the change decides which assignments are dispatched and records the '
                   'reason code of a failed model call, never how an attempt runs. The usual reruns apply to the '
                   'latest record of every assignment of the lineage.'),

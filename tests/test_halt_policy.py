@@ -479,9 +479,10 @@ def test_a_technical_retry_in_a_recovery_batch_counts_the_lineage(tmp_path, monk
 
 
 def test_the_amendment_recovers_a_first_anomaly_batch_under_the_new_policy(tmp_path, monkeypatch):
-    files = ['batch_recovery.py', 'clinical.py', 'provider.py', 'run_batch.py', 'workflow_events.py']
+    files = ['batch_recovery.py', 'clinical.py', 'continuation.py', 'provider.py', 'run_batch.py',
+             'workflow_events.py']
     old = {**{name: str(number) * 64 for number, name in enumerate(files)}, 'emergency.py': '9' * 64}
-    new = {**old, **{name: 'abcde'[number] * 64 for number, name in enumerate(files)}}
+    new = {**old, **{name: 'abcdef'[number] * 64 for number, name in enumerate(files)}}
     amendment = 'encounter_anomaly_dispatch_v1'
     code = 'prescription_validation_failed'
     source = closed_batch(tmp_path / 'batches', 'source', {
