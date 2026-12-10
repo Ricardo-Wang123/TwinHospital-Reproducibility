@@ -6,6 +6,7 @@ import pytest
 
 from handoff import ed_metrics, timeline
 from sandbox.experiments.linked import emergency, note_verifier, scenario_design as design, soap_visit
+from sandbox.experiments.linked.ed_protocol import POST_SIGNATURE_REVIEW, PROTOCOL
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
 from test_medication_names import MODELS
@@ -37,6 +38,7 @@ def test_v3_crosses_each_consultation_prescription_and_documentation_condition_o
 def run_profile(tmp_path, label, conditions, actors=None):
     directory = FormularyDirectory(catalogue())
     case = soap_case(directory)
+    case['his_initial']['time_basis'].update(ed_order_action_protocol=PROTOCOL, ed_pharmacy_review=POST_SIGNATURE_REVIEW)
     runner = LinkedEncounterRunner(actors or SoapActors(), SoapHIS(), medication_directory=directory,
                                    close_prescription_loop=True, medication_names_only=True,
                                    verify_document_facts=True, scenario_design=design.EMERGENCY_V3,
@@ -52,19 +54,18 @@ def run_profile(tmp_path, label, conditions, actors=None):
     return run, profile, case
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize('label,conditions', list(profiles_v3().items()), ids=list(profiles_v3()))
+def workflow_params():
+    for label, conditions in profiles_v3().items():
+        levels = [workflows.index(conditions[task].workflow) for task, workflows in design.WORKFLOWS.items()]
+        # The nine rows whose levels sum to 0 modulo 3 cover each pair of factor levels once.
+        marks = () if sum(levels) % 3 == 0 else (pytest.mark.slow,)
+        yield pytest.param(label, conditions, id=label, marks=marks)
+
+
+@pytest.mark.parametrize('label,conditions', workflow_params())
 def test_all_v3_encounters_match_their_frozen_workflow(tmp_path, label, conditions):
     run, _, _ = run_profile(tmp_path, label, conditions)
     assert_soap_visit(run, label, conditions, verify=True)
-
-
-@pytest.mark.parametrize('label,conditions', [
-    (label, conditions) for label, conditions in profiles_v3().items()
-    if tuple(conditions[task].workflow for task in design.WORKFLOWS) in zip(*design.WORKFLOWS.values())
-], ids=lambda value: value if isinstance(value, str) else '')
-def test_diagonal_v3_encounters_match_their_frozen_workflow(tmp_path, label, conditions):
-    run_profile(tmp_path, label, conditions)
 
 
 def test_v3_budget_evidence_and_offline_readers(tmp_path):
