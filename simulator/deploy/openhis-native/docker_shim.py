@@ -134,11 +134,16 @@ def assets():
 
 
 def ports(gateway_port):
-    """Gateway port 28000+n uses PostgreSQL 41000+n and backend 42000+n."""
+    """Gateway port 28000+n uses PostgreSQL 26000+n and backend 27000+n.
+
+    All three stay below 32768, outside Linux's default ephemeral range (32768-60999). An outgoing connection can
+    take a port inside that range after the free-port check and before the service binds it. On a host with a few
+    thousand open sockets, that broke 6 of 30 setups when the services used 41000+n and 42000+n.
+    """
     offset = gateway_port - 28000
     if not 0 < offset < 1000:
         fail('TH_OPENHIS_PORT must be in 28001-28999')
-    return 41000 + offset, 42000 + offset
+    return 26000 + offset, 27000 + offset
 
 
 def backend_spec(compose_file, jar, port, secrets, pg_port):

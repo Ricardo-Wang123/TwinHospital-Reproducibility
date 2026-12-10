@@ -39,29 +39,31 @@ def exit_code(shim, argv):
 
 
 def test_service_ports_follow_the_gateway_port(shim):
-    assert shim.ports(28150) == (41150, 42150)
+    assert shim.ports(28150) == (26150, 27150)
+    # Below the ephemeral range, where an outgoing connection cannot take a port before the service binds it.
+    assert max(shim.ports(28999)) < 32768
     with pytest.raises(SystemExit):
         shim.ports(29000)
 
 
 def test_backend_runs_the_compose_command_on_loopback(shim, tmp_path):
     jar = tmp_path / 'health-app.jar'
-    args, env = shim.backend_spec(COMPOSE, jar, 42150, {'DB_PASSWORD': 'pw', 'JWT_SECRET': 'jwt'}, 41150)
+    args, env = shim.backend_spec(COMPOSE, jar, 27150, {'DB_PASSWORD': 'pw', 'JWT_SECRET': 'jwt'}, 26150)
     assert args[args.index('-jar') + 1] == str(jar)
-    assert '--server.address=127.0.0.1' in args and '--server.port=42150' in args
+    assert '--server.address=127.0.0.1' in args and '--server.port=27150' in args
     command = json.loads(COMPOSE.read_text())['services']['backend']['command']
 
     def options(values):
         return [value for value in values if not value.startswith(('--server.', '/'))]
     assert options(args) == options(command[1:])
-    assert env['DB_HOST'] == '127.0.0.1' and env['DB_PORT'] == '41150'
+    assert env['DB_HOST'] == '127.0.0.1' and env['DB_PORT'] == '26150'
     assert env['DB_PASSWORD'] == 'pw' and env['JWT_SECRET'] == 'jwt'
     assert not any('${' in value for value in env.values())
 
 
 def test_gateway_listens_on_loopback_and_proxies_to_the_backend(shim):
-    conf = shim.gateway_conf(COMPOSE, 28150, 42150)
-    assert 'listen 127.0.0.1:28150;' in conf and 'http://127.0.0.1:42150' in conf
+    conf = shim.gateway_conf(COMPOSE, 28150, 27150)
+    assert 'listen 127.0.0.1:28150;' in conf and 'http://127.0.0.1:27150' in conf
     assert 'backend:18081' not in conf
 
 
@@ -139,11 +141,11 @@ def test_gateway_workers_can_enter_their_temp_folders(shim, monkeypatch):
 
 def test_saving_a_project_writes_the_fields_the_shell_path_reads(shim):
     project = shim.Project(SMOKE)
-    project.meta.update(config_file=str(COMPOSE), pg_port=41150)
+    project.meta.update(config_file=str(COMPOSE), pg_port=26150)
     project.save()
-    assert json.loads((project.dir / 'project.json').read_text())['pg_port'] == 41150
+    assert json.loads((project.dir / 'project.json').read_text())['pg_port'] == 26150
     assert (project.dir / 'config_file').read_text() == f'{COMPOSE}\n'
-    assert (project.dir / 'pg_port').read_text() == '41150\n'
+    assert (project.dir / 'pg_port').read_text() == '26150\n'
     assert not list(project.dir.glob('*.tmp'))
 
 
@@ -169,7 +171,7 @@ def test_the_shell_path_answers_like_the_stand_in(shim, shell, env_file):
     first = shell(*listing)  # no project files yet: docker_shim.py answers
     assert (first.returncode, first.stdout) == (0, '')
     project = shim.Project(SMOKE)
-    project.meta.update(config_file=str(COMPOSE), pg_port=41150)
+    project.meta.update(config_file=str(COMPOSE), pg_port=26150)
     project.save()
     ids = shell(*listing).stdout.split()
     assert ids == [project.cid(s) for s in ('postgres', 'backend', 'gateway')]
@@ -190,7 +192,7 @@ def test_the_shell_path_answers_like_the_stand_in(shim, shell, env_file):
         assert shell(*smoke, 'ps', '-q', 'postgres').stdout == f'{project.cid("postgres")}\n'
         psql = shell(*smoke, 'exec', '-T', 'postgres', 'psql', '-X', '-c', 'select 1')
         assert psql.returncode == 0
-        assert psql.stdout == f'{pgdata}|41150|unset|-X -c select 1\n'
+        assert psql.stdout == f'{pgdata}|26150|unset|-X -c select 1\n'
     finally:
         postmaster.kill()
         postmaster.wait()

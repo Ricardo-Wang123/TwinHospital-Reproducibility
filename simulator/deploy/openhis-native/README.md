@@ -52,8 +52,10 @@ Native writes still run one at a time per instance. Gateway journal entries from
 | Service | Port |
 | --- | --- |
 | Gateway | `TH_OPENHIS_PORT` = 28000 + n |
-| PostgreSQL | 41000 + n |
-| Backend | 42000 + n |
+| PostgreSQL | 26000 + n |
+| Backend | 27000 + n |
+
+All three ports stay below 32768, outside Linux's default ephemeral range (32768–60999). An outgoing connection can take a port inside that range between the stand-in's free-port check and the service's bind. With thousands of open sockets, that broke 6 of 30 setups when PostgreSQL and the backend used 41000 + n and 42000 + n. On a host whose `ip_local_port_range` reaches below 28999, pick gateway ports whose three ports lie outside it. A project keeps the ports in its `project.json` from its first `up`.
 
 Projects other than `twinhospital-exp` need a name `twinhospital-exp-smoke-*` and a gateway port in 28082–28199 (`native_his.isolated_port`). Each project keeps its state in `TH_NATIVE_STATE/<project>/` (default `/srv/twinhospital-native/projects`): `project.json`, `pgdata/`, `pglog/`, `backend/`, `nginx/`, `logs/` and the pid files. Folders are mode 0711, and `pgdata/` and `pglog/` belong to `thpg`, because PostgreSQL refuses to run as root.
 
