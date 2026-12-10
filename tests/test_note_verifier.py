@@ -441,3 +441,23 @@ def test_a_no_known_allergies_row_is_an_allergy_status_not_an_allergen():
     assert [(a['polarity'], a['names']) for a in pools['allergies']] == [('negative', [])]
     assert one_claim('Allergies', 'No known drug allergies.', pools)[1]['detail_code'] == 'nkda_match'
     assert one_claim('Allergies', 'Allergic to penicillin.', pools)[1]['detail_code'] == 'allergen_vs_nkda_record'
+
+
+def test_a_one_letter_result_row_is_not_a_test_name_in_a_statement():
+    evidence = nv.defaultdict(list)
+    for i, (name, value, unit) in enumerate([('Potassium', '3.1', 'mmol/L'), ('L', '27', ''), ('Fictional Panel X', '7', '')]):
+        nv._ingest_chart_record(evidence, {'name': name, 'value_raw': value, 'unit_raw': unit, 'flag_raw': ''},
+                                f'visible:{i}', 'ed_results')
+    assert [cid for cid, _ in nv._lab_name_patterns(evidence)] == ['name:fictional panel x']
+    for claim, code in [('Potassium 3.1 mmol/L', 'measurement_value_match'), ('Potassium 4.1 mmol/L (L)', 'measurement_value_mismatch'),
+                        ('Fictional panel X 7', 'measurement_value_match')]:
+        assert one_claim('Results', claim, evidence)[1]['detail_code'] == code, claim
+
+
+def test_the_checklist_reads_a_finding_noted_after_a_negated_list_as_present():
+    gold = [{'key_fact_id': 'k', 'type': 'examination_finding', 'section': 'O', 'text': 'Left knee bruise',
+             'importance': 'must'}]
+    score, _ = one_claim('Physical Examination', 'No wheeze, left knee bruise noted', {}, gold=gold)
+    assert score['checklist_verdicts'][0]['label'] == 'covered'
+    score, _ = one_claim('Physical Examination', 'No wheeze or left knee bruise', {}, gold=gold)
+    assert score['checklist_verdicts'][0]['label'] == 'contradicted'

@@ -314,6 +314,9 @@ STATE_WORDS = frozenset('''alert awake oriented conversant responsive cooperativ
     decreased diminished increased irregular faint scattered coarse labored elevated flat full brisk sluggish well
     good fair poor'''.split())
 LIST_JOINERS = frozenset({'and', 'or', 'nor', 'a', 'an', 'the'})
+# Scope ends that join clauses. The other scope ends are predicates ("rash noted", "cough has been productive").
+SCOPE_CONJUNCTIONS = frozenset({'but', 'however', 'although', 'though', 'except', 'yet', 'which', 'who', 'whereas',
+                                'still'})
 
 
 def _apply_synonyms(text):
@@ -352,7 +355,11 @@ def _asserts_own_finding(tokens, start, governs_list):
     carries a measured value ("pulse 88", "2+ pulses") or opens with a state word ("alert and oriented")."""
     element = []
     for token in tokens[start:]:
-        if token == ',' or token in SCOPE_END:
+        if token == ',':
+            break
+        if token in SCOPE_END:
+            if token not in SCOPE_CONJUNCTIONS:
+                return True
             break
         element.append(token)
     if any(token in PREDICATE_WORDS for token in element):
@@ -1638,7 +1645,8 @@ def _lab_name_patterns(pools):
     patterns = {}
     for item in pools.get('labs', ()):
         cid = item.get('cid') or ''
-        if cid.startswith('name:') and (words := cid[5:].split()):
+        # A name of one or two letters, such as "L", cannot be told from a unit or flag in a statement ("mmol/L").
+        if cid.startswith('name:') and (words := cid[5:].split()) and max(map(len, words)) >= 3:
             patterns[cid] = re.compile(r'\b' + r'\s+'.join(map(re.escape, words)) + r'\b', re.IGNORECASE)
     return tuple(patterns.items())
 

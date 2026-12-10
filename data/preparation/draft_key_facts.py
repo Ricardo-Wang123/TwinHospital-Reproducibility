@@ -770,8 +770,10 @@ def read_review(payload, sheet_path):
             if fact['proposed'] == 'not_released' and not rescued:
                 continue
             counts[verdict or 'should'] += 1
+            # The verifier reads the polarity of every fact and the subject of a history fact.
             kept.append({'key_fact_id': fact['key_fact_id'], 'table': fact['table'], 'type': fact['type'],
-                         'section': fact['section'], 'text': fact['text'], 'importance': verdict or 'should',
+                         'section': fact['section'], 'text': fact['text'], 'polarity': fact['polarity'],
+                         **({'subject': fact['subject']} if 'subject' in fact else {}), 'importance': verdict or 'should',
                          'anchors': [{key: m[key] for key in ('source', 'anchor', 'kind')} for m in fact['matches']],
                          'rescued_by_reviewer': rescued})
         counts['key_facts'] += len(kept)

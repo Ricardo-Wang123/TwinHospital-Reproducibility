@@ -309,7 +309,7 @@ def fill(path, verdicts, reviewed, actually_released=()):
             text = row[column['extract 出院小结抽取的事实']].value
             if text in verdicts:
                 row[column['verdict 判定']].value = verdicts[text]
-            if text in actually_released:
+            if text in actually_released and 'actually released 其实已放出' in column:
                 row[column['actually released 其实已放出']].value = 'yes'
     for row in book[keys.CASES].iter_rows(min_row=2):
         if row[0].value in reviewed:
@@ -344,6 +344,19 @@ def test_the_reviewed_sheet_gives_lists_for_reviewed_cases_only(cohort, tmp_path
     assert len(printed) == 2 and json.loads(printed[1]) == result['counts']
     assert json.loads(printed[0])['key_facts'] == 17
     assert not any(word in line.casefold() for line in printed for word in FACT_WORDS)
+
+
+def test_a_kept_fact_keeps_its_polarity_and_subject(cohort, tmp_path):
+    root, extract, _ = cohort
+    draft, sheet, output = tmp_path / 'out' / 'draft.json', tmp_path / 'out' / 'review.xlsx', tmp_path / 'final.json'
+    run('draft', '--cohort', root, '--extract', extract, '--output', draft, '--sheet', sheet)
+    family, nka = 'Hypertension (family: mother, past, condition)', 'No Known Allergies'
+    fill(sheet, {}, reviewed={CASE}, actually_released={family, nka})
+    run('reviewed', '--draft', draft, '--sheet', sheet, '--output', output)
+    kept = {fact['text']: fact for fact in json.loads(output.read_text(encoding='utf-8'))['cases'][CASE]['key_facts']}
+    assert (kept[family]['subject'], kept[family]['polarity']) == ('family', 'positive')
+    assert (kept['COPD (patient, current, condition)']['subject'], kept['Penicillins']['polarity']) == ('patient', 'positive')
+    assert kept[nka]['polarity'] == 'negative' and 'subject' not in kept[nka]
 
 
 @pytest.mark.parametrize('answers, message', [
