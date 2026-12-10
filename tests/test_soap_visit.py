@@ -297,79 +297,70 @@ def test_v3_rejects_an_unknown_prescribing_setting(tmp_path):
                               prescribing_diagnosis='physician')
 
 
-@pytest.mark.parametrize('verify,review,full_factorial', [
-    pytest.param(False, False, False, id='diagonal_plain'),
-    pytest.param(True, False, False, id='diagonal_verify'),
-    pytest.param(True, True, True, marks=pytest.mark.slow, id='all27_verify_review'),
-])
-def test_all_27_workflows_record_the_note_before_the_medicines(tmp_path, verify, review, full_factorial):
+def test_soap_visit_without_document_verification(tmp_path):
     directory = FormularyDirectory(catalogue())
     case = soap_case(directory)
-    if review:
-        # The protocol of the ED-100 cohort: independent order actions and post-signature review.
-        case['his_initial']['time_basis'].update(ed_order_action_protocol='primary_treatment_decisions_v1',
-                                                 ed_pharmacy_review='post_signature_review_v1')
     profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
-    assert len(profiles) == 27
-    if full_factorial:
-        selected = list(profiles.items())
-    else:
-        selected = [diagonal(profiles, index) for index in range(3)]
-    for label, conditions in selected:
-        runner = soap_runner(tmp_path / label, verify=verify, directory=directory)
-        run = runner.run_case(case, run_id=f'v2:example:{label}', **conditions)
-        assert run['status'] == 'completed', (label, run.get('failure_reason'))
-        assert run['scenario_design'] == EMERGENCY_V3 and run['prescribing_diagnosis'] == 'own_assessment'
+    for level in range(3):
+        label, conditions = diagonal(profiles, level)
+        runner = soap_runner(tmp_path / label, verify=False, directory=directory)
+        run = runner.run_case(case, run_id=f'v3:example:{label}', **conditions)
         checks = execution_checks(run, profile_for(label, conditions, run), MODELS)
         assert set(soap_visit.CHECKS) <= set(checks) and all(checks.values()), (label, checks)
-        closure = verified_closure(run)
-        assert closure['medication_names'] == ['EXAMPLEMED']
-        assert closure['disposition_record']['code'] == 'admit' and set(closure['record_check'].values()) == {'match'}
-        assert visit_order_holds(run), label
+        assert_soap_visit(run, label, conditions, verify=False)
 
-        # The physician reads the prior history but never the chart copy of the patient's own story,
-        # learns the reassessment finding only after the interview, and never sees a closing report.
-        withheld = run['artifacts']['physician_chart_projection']['withheld_record_refs']
-        assert observations_with(run, 'Prior history: fixture earlier illness', {'doctor'})
-        assert len(withheld['patient_story']) == 1 and len(withheld['closing']) == 2
-        for ref in [STORY_REF, *withheld['patient_story']]:
-            assert not observations_with(run, ref)
-        diagnosis = [c for c in run['calls'] if c['observation']['action'] == 'record_diagnosis']
-        assert 'ECG: fixture rhythm' in json.dumps(diagnosis[-1]['observation'])
-        assert not [c for c in observations_with(run, 'ECG: fixture rhythm', {'doctor'})
-                    if c['observation']['action'] == 'interview']
-        for needle in (CLOSING_REF, CLOSING_REPORT, CLOSING_WORKUP_REF, 'Fixture closing', *withheld['closing']):
-            assert not observations_with(run, needle, soap_visit.VIEWER_ROLES | {'patient'})
 
-        prescribing = [c for c in run['calls'] if c['observation']['action'] in
-                       {'propose_medication_names', 'sign_medication_names', 'review_medication_names'}]
-        assert all(c['observation']['allowed_problem_ids'] == ['p1', 'p2']
-                   and 'ed_prescribing_target' not in c['observation']
-                   and 'clinical_guidance' not in c['observation'] for c in prescribing)
-        locked = run['artifacts']['attested_note']['content']
-        plan = soap_sections(locked['text'], preserve_text=True)['Plan']
-        assert plan.startswith('ED disposition: admit\nDisposition reason: Fixture admission for observation\n'
-                               'p1 | R69 | Fixture condition | working | primary: EXAMPLEMED\n'
-                               'p2 | R68.89 | Fixture second condition | working: ' + soap_visit.NO_MEDICATION)
-        assert locked['approved_medication_names'] == ['EXAMPLEMED']
-        assert [v['review']['decision'] for v in run['artifacts']['medication_name_versions']] == ['return', 'approve']
-        if verify:
-            audit = verified_audits(run, policy=DOCUMENT_POLICY,
-                                    assisted=conditions['preconsult'].workflow != 'direct_consultation')
-            soap = audit['soap_fact_verification']
-            assert soap['signed_matches'] is True and soap['confirmed']['version'] == soap['draft']['version']
-            assert soap['signed']['plan'] == {'medication': 'match', 'disposition': 'match'}
-            # Every writer receives the recorded problems, and its index holds them as Assessment facts.
-            writer = next(c for c in run['calls'] if c['status'] == 'completed'
-                          and c['phase'].startswith('documentation_draft_'))
-            assert 'Fixture condition (R69, working)' in {
-                fact['text'] for fact in writer['observation']['documentation_facts']
-                if fact['section'] == 'Assessment'}, label
-            stale = deepcopy(run)
-            stale['artifacts']['soap_fact_verification']['confirmed']['content_hash'] = 'stale'
-            with pytest.raises(ValueError, match='confirmed note'):
-                verified_audits(stale, policy=DOCUMENT_POLICY,
+def assert_soap_visit(run, label, conditions, *, verify):
+    assert run['status'] == 'completed', (label, run.get('failure_reason'))
+    assert run['scenario_design'] == EMERGENCY_V3 and run['prescribing_diagnosis'] == 'own_assessment'
+    closure = verified_closure(run)
+    assert closure['medication_names'] == ['EXAMPLEMED']
+    assert closure['disposition_record']['code'] == 'admit' and set(closure['record_check'].values()) == {'match'}
+    assert visit_order_holds(run), label
+
+    # The physician reads the prior history but never the chart copy of the patient's own story,
+    # learns the reassessment finding only after the interview, and never sees a closing report.
+    withheld = run['artifacts']['physician_chart_projection']['withheld_record_refs']
+    assert observations_with(run, 'Prior history: fixture earlier illness', {'doctor'})
+    assert len(withheld['patient_story']) == 1 and len(withheld['closing']) == 2
+    for ref in [STORY_REF, *withheld['patient_story']]:
+        assert not observations_with(run, ref)
+    diagnosis = [c for c in run['calls'] if c['observation']['action'] == 'record_diagnosis']
+    assert 'ECG: fixture rhythm' in json.dumps(diagnosis[-1]['observation'])
+    assert not [c for c in observations_with(run, 'ECG: fixture rhythm', {'doctor'})
+                if c['observation']['action'] == 'interview']
+    for needle in (CLOSING_REF, CLOSING_REPORT, CLOSING_WORKUP_REF, 'Fixture closing', *withheld['closing']):
+        assert not observations_with(run, needle, soap_visit.VIEWER_ROLES | {'patient'})
+
+    prescribing = [c for c in run['calls'] if c['observation']['action'] in
+                   {'propose_medication_names', 'sign_medication_names', 'review_medication_names'}]
+    assert all(c['observation']['allowed_problem_ids'] == ['p1', 'p2']
+               and 'ed_prescribing_target' not in c['observation']
+               and 'clinical_guidance' not in c['observation'] for c in prescribing)
+    locked = run['artifacts']['attested_note']['content']
+    plan = soap_sections(locked['text'], preserve_text=True)['Plan']
+    assert plan.startswith('ED disposition: admit\nDisposition reason: Fixture admission for observation\n'
+                           'p1 | R69 | Fixture condition | working | primary: EXAMPLEMED\n'
+                           'p2 | R68.89 | Fixture second condition | working: ' + soap_visit.NO_MEDICATION)
+    assert locked['approved_medication_names'] == ['EXAMPLEMED']
+    assert [v['review']['decision'] for v in run['artifacts']['medication_name_versions']] == ['return', 'approve']
+    if verify:
+        audit = verified_audits(run, policy=DOCUMENT_POLICY,
                                 assisted=conditions['preconsult'].workflow != 'direct_consultation')
+        soap = audit['soap_fact_verification']
+        assert soap['signed_matches'] is True and soap['confirmed']['version'] == soap['draft']['version']
+        assert soap['signed']['plan'] == {'medication': 'match', 'disposition': 'match'}
+        # Every writer receives the recorded problems, and its index holds them as Assessment facts.
+        writer = next(c for c in run['calls'] if c['status'] == 'completed'
+                      and c['phase'].startswith('documentation_draft_'))
+        assert 'Fixture condition (R69, working)' in {
+            fact['text'] for fact in writer['observation']['documentation_facts']
+            if fact['section'] == 'Assessment'}, label
+        stale = deepcopy(run)
+        stale['artifacts']['soap_fact_verification']['confirmed']['content_hash'] = 'stale'
+        with pytest.raises(ValueError, match='confirmed note'):
+            verified_audits(stale, policy=DOCUMENT_POLICY,
+                            assisted=conditions['preconsult'].workflow != 'direct_consultation')
 
 
 LEVELS = (('direct_consultation', 'report_before_consultation', 'report_during_consultation'),

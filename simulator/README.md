@@ -356,7 +356,7 @@ Adding `--quick` to `handoff.inputs configure` selects three complete workflows 
 
 ### Development tests
 
-From the repository root, run `PYTHONPATH=simulator python -m pytest -q -m "not slow and not camel" tests` for the fast loop. The `camel` marker covers tests that open real CAMEL agent sessions. Run `PYTHONPATH=simulator python -m pytest -q tests` to include them and the full workflow sweep.
+From the repository root, run `PYTHONPATH=simulator python -m pytest -q -m "not slow and not camel" tests` for the fast loop. A single 27-workflow sweep checks the assigned conditions, SOAP record and readbacks together. The `camel` marker covers tests that open real CAMEL agent sessions. Run `PYTHONPATH=simulator python -m pytest -q tests` to include them and the full workflow sweep.
 
 ### Fictional example
 

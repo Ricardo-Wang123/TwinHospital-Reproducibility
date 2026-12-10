@@ -10,7 +10,8 @@ from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
 from test_medication_names import MODELS
 from sandbox.experiments.linked.clinical import LinkedEncounterRunner
-from test_soap_visit import RoleActors, SoapActors, SoapHIS, SoapRole, catalogue, profile_for, soap_case, soap_runner, visit_order_holds
+from test_soap_visit import (RoleActors, SoapActors, SoapHIS, SoapRole, assert_soap_visit, catalogue,
+                             profile_for, soap_case, soap_runner, visit_order_holds)
 
 
 def profiles_v3():
@@ -54,7 +55,8 @@ def run_profile(tmp_path, label, conditions, actors=None):
 @pytest.mark.slow
 @pytest.mark.parametrize('label,conditions', list(profiles_v3().items()), ids=list(profiles_v3()))
 def test_all_v3_encounters_match_their_frozen_workflow(tmp_path, label, conditions):
-    run_profile(tmp_path, label, conditions)
+    run, _, _ = run_profile(tmp_path, label, conditions)
+    assert_soap_visit(run, label, conditions, verify=True)
 
 
 @pytest.mark.parametrize('label,conditions', [

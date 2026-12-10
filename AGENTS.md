@@ -62,6 +62,7 @@ Below, a bare module name such as `clinical.py` is in `simulator/sandbox/experim
 - Supported runtime: Python 3.12 on macOS or Linux and Docker Compose v2. `simulator/requirements.txt` pins `camel-ai==0.2.90`. Full commands are in `simulator/README.md#run-an-experiment`.
 - Tests: from the repository root, run `PYTHONPATH=simulator python -m pytest -q tests` for the full suite, or `PYTHONPATH=simulator python -m pytest -q -m "not slow and not camel" tests` for a fast `emergency-v3` development loop. The tests use fixtures, fake clients and mock HTTP. They need the packages in `requirements.txt`, but no OpenHIS, model endpoint or MIMIC data.
 - Fictional fixtures cover clinician sheet import, reference alternatives, source catalogue membership, patient reply schemas and reporting of frozen assignments.
+- One exhaustive v3 sweep checks all 27 workflows, including SOAP ordering, visibility, pharmacy returns and document verification.
 - The v3 timeline fixture has a strict expected failure for three unclassified input keys in timeline v1.2.
 - Native Windows cannot run the suite, because `file_lock.py` imports POSIX `fcntl`. On Windows, run it in WSL (Ubuntu) with a Python 3.12 virtual environment.
 - Installation check without model calls or credentialed data: the fictional example (`handoff.prepare_synthetic_ed`, then `handoff.inputs pack`; see `simulator/README.md#fictional-example`).
