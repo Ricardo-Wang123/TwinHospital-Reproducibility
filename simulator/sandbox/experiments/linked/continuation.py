@@ -1,14 +1,20 @@
 """Durable continuation of one encounter after a provider interruption."""
+from contextlib import contextmanager
 from copy import deepcopy
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
+import base64
+import fcntl
 import json
 import os
 from pathlib import Path
+from threading import RLock
 import time
+import zlib
 
 from .contracts import digest
+from .file_lock import acquire_exclusive
 from .json_boundary import DuplicateJSONKeyError
 from .native_his import NativeTransportError
 from .provider import ModelCallError
@@ -32,7 +38,7 @@ class EncounterContinuation:
     def __init__(self, path, identity, *, retry_output_limit=False):
         self.path = Path(path)
         self.resuming = self.path.exists()
-        self.data = (json.loads(self.path.read_text()) if self.resuming else
+        self.data = (self._load() if self.resuming else
             {'policy': POLICY, 'identity': deepcopy(identity), 'entries': [], 'events': [],
              'interruptions': [], 'segments': 0,
              'started_at': datetime.now(timezone.utc).isoformat(), 'monotonic_origin': time.monotonic()})
@@ -55,6 +61,12 @@ class EncounterContinuation:
         self.event_position = 0
         self.last_entry = None
         self.data['segments'] += 1
+        self._save_step()
+
+    def _load(self):
+        return json.loads(self.path.read_text())
+
+    def _save_step(self):
         self.save()
 
     def save(self):
@@ -92,7 +104,7 @@ class EncounterContinuation:
         if self.data.get('inflight') and self.data['inflight'] != inflight:
             raise ValueError('The resumed request differs from the registered in-flight operation')
         self.data['inflight'] = inflight
-        self.save()
+        self._save_step()
         started = time.monotonic()
         entry = {'kind': kind, 'request_hash': request_hash,
                  'execution_segment': self.data['segments'],
@@ -108,7 +120,7 @@ class EncounterContinuation:
             truncated = (self.data.get('retry_output_limit') and exc.reason_code == 'completion_length_limit'
                          and bool(exc.request_id))
             if kind != 'role' or not (exc.retryable or truncated):
-                self.save()
+                self._save_step()
                 raise
             issue = {'number': len(self.data['interruptions'])+1,
                 'occurred_at': datetime.now(timezone.utc).isoformat(),
@@ -121,7 +133,7 @@ class EncounterContinuation:
                                   'elapsed_start_seconds': started-self.clock_origin,
                                   'elapsed_end_seconds': time.monotonic()-self.clock_origin}
             self.data['interruptions'].append(issue)
-            self.save()
+            self._save_step()
             raise EncounterDeferred(issue) from None
         except NativeTransportError:
             if not registration:
@@ -138,12 +150,12 @@ class EncounterContinuation:
                                   'elapsed_start_seconds': started-self.clock_origin,
                                   'elapsed_end_seconds': time.monotonic()-self.clock_origin}
             self.data['interruptions'].append(issue)
-            self.save()
+            self._save_step()
             raise EncounterDeferred(issue) from None
         except BaseException:
             if kind != 'business':
                 self.data.pop('inflight', None)
-                self.save()
+                self._save_step()
             raise
         finally:
             if 'value' in entry or 'error' in entry:
@@ -158,7 +170,7 @@ class EncounterContinuation:
                         issue.update(status='response_recovered', resolved_at=datetime.now(timezone.utc).isoformat(),
                                      recovery_request_id=entry['metadata'].get('last_request_id'),
                                      recovery_segment=entry['execution_segment'])
-                self.save()
+                self._save_step()
         return deepcopy(value)
 
     def observe_event(self, row):
@@ -174,7 +186,7 @@ class EncounterContinuation:
             return deepcopy(old), True
         self.data['events'].append(deepcopy(row))
         self.event_position += 1
-        self.save()
+        self._save_step()
         return row, False
 
     @staticmethod
@@ -247,6 +259,182 @@ class EncounterContinuation:
 
     def timestamp(self, key):
         return self.invoke('timestamp', key, lambda: datetime.now(timezone.utc).isoformat())
+
+
+class JournaledEncounterContinuation(EncounterContinuation):
+    """ED JSONL. Each complete line is a v1 record or an independent zlib-base64-v1 envelope.
+
+    The compressed bytes contain the same UTF-8 record, including its sequence. A missing newline denotes
+    an uncommitted tail. A malformed complete frame, sequence gap or corrupt compressed stream stops replay.
+    """
+
+    MIN_COMPRESS_BYTES = 4096
+    ENCODING = 'zlib-base64-v1'
+
+    @classmethod
+    def _encode(cls, record):
+        raw = json.dumps(record, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+        if len(raw) >= cls.MIN_COMPRESS_BYTES:
+            packed = zlib.compress(raw, level=1)
+            # A base64 payload costs four bytes per three compressed bytes, before the envelope.
+            if 4 * ((len(packed) + 2) // 3) < len(raw) * 0.9:
+                envelope = {'encoding': cls.ENCODING, 'raw_bytes': len(raw),
+                            'data': base64.b64encode(packed).decode('ascii')}
+                encoded = json.dumps(envelope, separators=(',', ':')).encode('ascii')
+                if len(encoded) <= len(raw) * 0.9:
+                    return encoded + b'\n'
+        return raw + b'\n'
+
+    @classmethod
+    def _decode(cls, raw):
+        row = json.loads(raw)
+        if 'encoding' not in row:
+            return row
+        if row.get('encoding') != cls.ENCODING or type(row.get('raw_bytes')) is not int or row['raw_bytes'] <= 0:
+            raise ValueError('Invalid continuation journal frame encoding or length')
+        try:
+            packed = base64.b64decode(row['data'], validate=True)
+            decoder = zlib.decompressobj()
+            body = decoder.decompress(packed, row['raw_bytes'] + 1)
+            if (len(body) != row['raw_bytes'] or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail):
+                raise ValueError('Invalid compressed frame length or stream boundary')
+            return json.loads(body)
+        except (KeyError, TypeError, ValueError, OverflowError, zlib.error):
+            raise ValueError('Invalid compressed continuation journal frame') from None
+
+    @classmethod
+    def open_for_ed(cls, snapshot, identity, *, retry_output_limit=False):
+        snapshot = Path(snapshot)
+        journal = snapshot.with_suffix('.jsonl')
+        if snapshot.exists():
+            if journal.exists():
+                raise ValueError('Both continuation formats exist; resolve the encounter history before replay')
+            return EncounterContinuation(snapshot, identity, retry_output_limit=retry_output_limit)
+        return cls(journal, identity, retry_output_limit=retry_output_limit)
+
+    def __init__(self, path, identity, *, retry_output_limit=False):
+        self._sequence = 0
+        self._size = self._valid_end = 0
+        self._entries = self._events = 0
+        self._failed = False
+        self._thread_lock = RLock()
+        self._owns_directory = False
+        directory = Path(path).parent
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with self._exclusive_dispatch(directory):
+            super().__init__(path, identity, retry_output_limit=retry_output_limit)
+
+    @contextmanager
+    def _exclusive_dispatch(self, directory):
+        # A registration may be reconciled on restart, but never while the original dispatcher is in flight.
+        # The bound callback may synchronously record an event on this same instance.
+        with self._thread_lock:
+            if self._owns_directory:
+                yield
+                return
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise ValueError('Another dispatcher is using this encounter continuation') from None
+                self._owns_directory = True
+                yield
+            finally:
+                self._owns_directory = False
+                os.close(fd)
+
+    def _load(self):
+        state = None
+        with self.path.open('rb') as stream:
+            acquire_exclusive(stream)
+            for raw in stream:
+                if not raw.endswith(b'\n'):
+                    # Only an unterminated final frame may be discarded. The next append repairs it after
+                    # the base class checks identity, clock and inflight state; a refused replay leaves it intact.
+                    break
+                row = self._decode(raw)
+                if row.get('sequence') != self._sequence or row.get('version') != 1:
+                    raise ValueError('Invalid continuation journal sequence or version')
+                if 'snapshot' in row:
+                    state = row['snapshot']
+                else:
+                    if state is None:
+                        raise ValueError('Continuation journal has no initial snapshot')
+                    state['entries'].extend(row['entries'])
+                    state['events'].extend(row['events'])
+                    state['interruptions'] = row['interruptions']
+                    state['segments'] = row['segments']
+                    if row['inflight'] is None:
+                        state.pop('inflight', None)
+                    else:
+                        state['inflight'] = row['inflight']
+                self._sequence += 1
+                self._valid_end += len(raw)
+            self._size = os.fstat(stream.fileno()).st_size
+        if state is None:
+            raise ValueError('Continuation journal has no committed initial snapshot')
+        self._entries, self._events = len(state['entries']), len(state['events'])
+        return state
+
+    def invoke(self, kind, request, function, metadata=None):
+        with self._exclusive_dispatch(self.path.parent):
+            inflight = self.data.get('inflight')
+            if self._failed or (inflight and inflight.get('operation') != 'registration.create'):
+                raise ValueError('Unresolved external request or storage failure; reopen for recovery before dispatch')
+            return super().invoke(kind, request, function, metadata)
+
+    def observe_event(self, row):
+        with self._exclusive_dispatch(self.path.parent):
+            return super().observe_event(row)
+
+    def _save_step(self):
+        if self._sequence == 0:
+            return self._append({'snapshot': self.data})
+        self._append({'entries': self.data['entries'][self._entries:], 'events': self.data['events'][self._events:],
+                      'interruptions': self.data['interruptions'], 'segments': self.data['segments'],
+                      'inflight': self.data.get('inflight')})
+
+    def save(self):
+        # An explicit save may include an edit to an older entry or a caller-defined field.
+        with self._exclusive_dispatch(self.path.parent):
+            self._append({'snapshot': self.data})
+
+    def _append(self, fields):
+        if self._failed:
+            raise ValueError('Reopen the continuation after a storage failure')
+        try:
+            data = self._encode({'version': 1, 'sequence': self._sequence, **fields})
+            fresh = self._sequence == 0
+            flags = os.O_WRONLY | os.O_APPEND | (os.O_CREAT | os.O_EXCL if fresh else 0)
+            fd = os.open(self.path, flags, 0o600)
+            try:
+                acquire_exclusive(fd)
+                if os.fstat(fd).st_size != self._size:
+                    raise ValueError('Continuation journal changed in another writer; reopen before dispatch')
+                if self._valid_end < self._size:
+                    os.ftruncate(fd, self._valid_end)
+                remaining = memoryview(data)
+                while remaining:
+                    written = os.write(fd, remaining)
+                    if written == 0:
+                        raise OSError('Continuation journal append did not advance')
+                    remaining = remaining[written:]
+                os.fsync(fd)
+                if fresh:
+                    parent_fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(parent_fd)
+                    finally:
+                        os.close(parent_fd)
+            finally:
+                os.close(fd)
+        except BaseException:
+            self._failed = True
+            raise
+        self._sequence += 1
+        self._size = self._valid_end = self._valid_end + len(data)
+        self._entries, self._events = len(self.data['entries']), len(self.data['events'])
 
 
 def run_retry_queue(units, execute, *, workers=1, stopped=lambda: False,

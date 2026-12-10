@@ -160,6 +160,32 @@ def closed_batch(root, name, records, *, plan=None, profiles=PROFILES, code=None
     return batch
 
 
+def test_journal_amendment_retains_finals_and_preserves_unfinished_work(tmp_path, monkeypatch):
+    from sandbox.experiments.linked import run_batch
+
+    amendment = 'ed_continuation_journal_v1'
+    files = set(batch_recovery.AMENDMENTS[amendment]['files'])
+    assert files == {'batch_recovery.py', 'continuation.py', 'native_his.py', 'protocol_his.py', 'run_batch.py'}
+    old = dict.fromkeys(files, '1' * 64)
+    new = dict.fromkeys(files, '2' * 64)
+    source = closed_batch(tmp_path, 'source', {
+        ('fixture-a', 'P1'): {'status': 'completed', 'config_id': 'c1'},
+        ('fixture-a', 'P2'): {'status': 'failed', 'config_id': 'c2', 'error_type': 'ModelCallError'},
+        ('fixture-b', 'P1'): {**TECHNICAL, 'config_id': 'c1'},
+        ('fixture-b', 'P2'): {'status': 'not_run_operator_interruption', 'config_id': 'c2'}}, code=old)
+    before = batch_recovery.build_plan(source)
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: new)
+    amended = batch_recovery.build_plan(source, amendment=amendment)
+    assert amended['kept_final_statuses'] == before['kept_final_statuses'] == {'completed': 1, 'failed': 1}
+    assert amended['assignments'] == before['assignments']
+    assert len(amended['assignments']) == 2
+    assert amended['code_amendment']['code_hashes'] == new
+
+    monkeypatch.setattr(run_batch, 'code_fingerprint', lambda: {**new, 'soap_visit.py': '3' * 64})
+    with pytest.raises(ValueError, match='beyond the amendment'):
+        batch_recovery.build_plan(source, amendment=amendment)
+
+
 def test_the_retry_limit_counts_technical_failures_along_the_lineage(tmp_path):
     done = {'status': 'completed', 'attempt_number': 1}
     halted = {'status': 'not_run_workflow_halt', 'config_id': 'c1'}

@@ -209,6 +209,9 @@ The retry limit covers the whole chain. Each plan row records `prior_technical_a
 - The runner refuses a recovery batch whose specification differs from the source in anything other than the batch name and the dispatch window. That includes the code hashes, so do not change the code between a batch and its recovery, except through a registered code amendment. [Module](sandbox/experiments/linked/batch_recovery.py)
 
 **Code amendments**
+
+The `ed_continuation_journal_v1` amendment changes persistence in new `emergency-v2` encounters. Each encounter appends its request intent before dispatch and records its response before continuing. The JSON Lines journal compresses large records independently when compression saves space. Replay validates each committed record. A partial final record leaves the preceding durable state in effect. Recovery reads the journal in order and refuses an unresolved business write under the existing reconciliation rules. Older `continuation.json` snapshots keep their original reader. The native and protocol adapters write their private state as one-line JSON. Recovery retains the existing final assignments across the switch.
+
 - `plan-recovery --amendment NAME` plans a recovery batch that runs under a code change registered in `batch_recovery.AMENDMENTS`.
 - `plan-recovery` refuses the amendment if the current code differs from the source batch in any file the amendment does not list, or does not differ at all.
 - The plan records the amendment and the old and new hashes of its files. The runner and `report` accept that code difference and no other.

@@ -5,7 +5,7 @@ from hashlib import sha256
 import pytest
 
 from sandbox.experiments.linked import native_his
-from sandbox.experiments.linked.continuation import EncounterContinuation, EncounterDeferred
+from sandbox.experiments.linked.continuation import EncounterContinuation, EncounterDeferred, JournaledEncounterContinuation
 from sandbox.experiments.linked.native_his import NativeOpenHISPort, NativeTransportError, digest
 
 
@@ -71,9 +71,10 @@ class RegistrationClient:
             raise NativeTransportError('Unconfirmed fixture response')
 
 
+@pytest.mark.parametrize('storage', [EncounterContinuation, JournaledEncounterContinuation.open_for_ed])
 @pytest.mark.parametrize('interrupted', [None, 'createPatient', 'preRegisterSettlement',
                                          'payRegisterFee', 'pageClinicRegisters'])
-def test_registration_uses_hospital_day_and_resumes_same_encounter(tmp_path, monkeypatch, interrupted):
+def test_registration_uses_hospital_day_and_resumes_same_encounter(tmp_path, monkeypatch, interrupted, storage):
     monkeypatch.setattr(native_his.dt, 'datetime', Midnight)
     client = RegistrationClient(interrupted)
     continuation_path = tmp_path / 'continuation.json'
@@ -81,7 +82,7 @@ def test_registration_uses_hospital_day_and_resumes_same_encounter(tmp_path, mon
 
     def open_encounter():
         native = NativeOpenHISPort(native_path, clients={'cashier': client}, defer_consultation_start=True)
-        continuation = EncounterContinuation(continuation_path, {'run': 'fixture'})
+        continuation = storage(continuation_path, {'run': 'fixture'})
         return continuation, continuation.backend(native)
 
     continuation, backend = open_encounter()

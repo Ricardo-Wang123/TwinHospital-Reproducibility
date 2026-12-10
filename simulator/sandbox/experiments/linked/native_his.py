@@ -43,11 +43,13 @@ def isolated_port():
 
 def digest(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-def write_private(path,value):
+def write_private(path,value,*,indent=2):
     path=Path(path); path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+    # indent=None writes one line through the C encoder, about 4x faster: the state files are rewritten after every operation.
+    text=json.dumps(value,ensure_ascii=False,indent=indent)
     temp=path.with_name(path.name+'.'+secrets.token_hex(5)+'.tmp')
     fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-    with os.fdopen(fd,'w') as f: json.dump(value,f,ensure_ascii=False,indent=2); f.flush(); os.fsync(f.fileno())
+    with os.fdopen(fd,'w') as f: f.write(text); f.flush(); os.fsync(f.fileno())
     os.replace(temp,path)
 HOSPITAL_TIME_ZONE = ZoneInfo('Asia/Shanghai')
 
@@ -140,7 +142,7 @@ class NativeOpenHISPort:
                 credentials=json.loads(self.credentials_path.read_text());username,org,pid=ROLE_SETTINGS[role]
                 c=OpenHISClient(self.base_url); c.login(username,credentials[username],organization=org);self.clients[role]=c
             return self.clients[role]
-    def _save(self):write_private(self.state_path,self.state)
+    def _save(self):write_private(self.state_path,self.state,indent=None)
     def _event(self,event):
         fd=os.open(self.journal,os.O_CREAT|os.O_APPEND|os.O_WRONLY,0o600)
         with os.fdopen(fd,'a') as f:f.write(json.dumps(event,ensure_ascii=False)+'\n')
