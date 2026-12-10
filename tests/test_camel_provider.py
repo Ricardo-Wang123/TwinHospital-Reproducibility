@@ -3,6 +3,7 @@ from copy import deepcopy
 import importlib.util
 import tempfile
 import unittest
+from unittest.mock import patch
 import json
 from pathlib import Path
 
@@ -45,7 +46,9 @@ class CamelProviderTests(unittest.TestCase):
             self.assertEqual(session.last_request_id,'failed-http-request')
             self.assertIsNone(session.last_usage)
 
-    def test_current_visible_state_is_sent_once_and_failed_call_has_no_stale_usage(self):
+    @patch.dict('os.environ', {'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1'})
+    @patch('time.sleep', return_value=None)
+    def test_current_visible_state_is_sent_once_and_failed_call_has_no_stale_usage(self, _sleep):
         with tempfile.TemporaryDirectory() as root:
             transport = FakeTransport()
             factory = BudgetedCamelFactory({'role_model': 'deepseek-v4.1-flash-1017',

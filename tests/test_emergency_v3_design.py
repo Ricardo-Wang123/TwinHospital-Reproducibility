@@ -48,8 +48,17 @@ def run_profile(tmp_path, label, conditions, actors=None):
     return run, profile, case
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('label,conditions', list(profiles_v3().items()), ids=list(profiles_v3()))
 def test_all_v3_encounters_match_their_frozen_workflow(tmp_path, label, conditions):
+    run_profile(tmp_path, label, conditions)
+
+
+@pytest.mark.parametrize('label,conditions', [
+    (label, conditions) for label, conditions in profiles_v3().items()
+    if tuple(conditions[task].workflow for task in design.WORKFLOWS) in zip(*design.WORKFLOWS.values())
+], ids=lambda value: value if isinstance(value, str) else '')
+def test_diagonal_v3_encounters_match_their_frozen_workflow(tmp_path, label, conditions):
     run_profile(tmp_path, label, conditions)
 
 
