@@ -29,7 +29,7 @@ from .clinical import (LinkedEncounterRunner, DEFAULT_LIMITS, DEFAULT_TIMING,
                        HISTORY_CONTEXT_BYTE_LIMIT, CURRENT_MEASUREMENT_POLICY,
                        CLINICAL_DISPOSITION_POLICY, PRESCRIPTION_FOLLOWTHROUGH_POLICY,
                        CONSULTATION_DIALOGUE_POLICY, CONTINUATION_POLICY)
-from .continuation import EncounterContinuation
+from .continuation import EncounterContinuation, JournaledEncounterContinuation
 from .chart import POLICY as CHART_POLICY, INITIAL_BYTE_LIMIT, PAGE_BYTE_LIMIT
 from .chart_projection import PROJECTION_POLICY
 from .contracts import digest, linked_config_id, runtime_case
@@ -362,7 +362,9 @@ def execute_case(case, *, args, config, mapping, ledger, batch_root, stop_event=
                 config_id=expected['config_id'], scenario_design=expected['scenario_design'])
             continuation = None
             if getattr(args, 'close_prescription_loop', False):
-                continuation = EncounterContinuation(attempt_root/'continuation.json', {
+                open_continuation = (JournaledEncounterContinuation.open_for_ed
+                                     if expected['scenario_design'] == scenarios.EMERGENCY_V2 else EncounterContinuation)
+                continuation = open_continuation(attempt_root/'continuation.json', {
                     'run': expected, 'implementation': code_fingerprint(),
                     'history_library_sha256': getattr(args, 'history_library_sha256', None),
                     'generation': {k: config.get(k) for k in ('endpoint', 'role_model', 'tool_models', 'generation_policy', 'provider_profile')}})

@@ -131,6 +131,16 @@ AMENDMENTS = {
         'preconsult_workflows': None,
         'attempt_affected': None,
     },
+    'ed_continuation_journal_v1': {
+        'files': ('batch_recovery.py', 'continuation.py', 'native_his.py', 'protocol_his.py', 'run_batch.py'),
+        'change': ('New emergency-v2 encounters append durable continuation records for external requests, '
+                   'their outcomes and workflow events. The native and protocol adapters save their state as '
+                   'compact JSON. Older snapshots remain readable.'),
+        'rerun': ('The storage change preserves recorded decisions, workflow conditions and completed effects. '
+                  'The usual recovery rules apply to the latest record of each assignment.'),
+        'preconsult_workflows': None,
+        'attempt_affected': None,
+    },
 }
 
 

@@ -1,0 +1,326 @@
+"""ED journal durability and replay, using only fictional values."""
+from copy import deepcopy
+import base64
+import json
+import os
+import random
+import zlib
+from types import SimpleNamespace
+
+import pytest
+
+from sandbox.experiments.linked.continuation import (EncounterContinuation, EncounterDeferred,
+                                                    JournaledEncounterContinuation as Journal)
+from sandbox.experiments.linked.provider import ModelCallError
+
+
+def records(path):
+    frames = [json.loads(line) for line in path.read_bytes().splitlines()]
+    return [json.loads(zlib.decompress(base64.b64decode(row['data']))) if 'encoding' in row else row
+            for row in frames]
+
+
+def forbidden():
+    pytest.fail('A recorded request was dispatched again')
+
+
+def test_role_business_and_events_reconstruct_original_values_and_metadata(tmp_path):
+    path = tmp_path / 'encounter' / 'continuation.jsonl'
+    identity = {'run': 'fictional'}
+    c = Journal(path, identity)
+    observed = {'action': 'fictional-interview'}
+    delegate = SimpleNamespace(last_request_id='req', model_name='fixture', last_usage={'completion': 3})
+    def respond(observation):
+        assert observation == observed
+        return {'fact': '虚构'}
+    delegate.respond = respond
+    factory = SimpleNamespace(session=lambda *args: delegate)
+    original = c.factory(factory).session('s', 'doctor', 'local')
+    assert original.respond(observed) == {'fact': '虚构'}
+    request = {'operation': 'order.save'}
+    def write():
+        assert records(path)[-1]['inflight']['kind'] == 'business'
+        return {'order': 12}
+    assert c.invoke('business', request, write) == {'order': 12}
+    event = {'event': 'order_signed', 'elapsed_seconds': 0, 'details': 'x' * 4096}
+    assert c.observe_event(event) == (event, False)
+    assert c.observe_event({'event':'run_failed'})[1] is False
+    snapshot = deepcopy(c.data)
+    c2 = Journal(path, identity)
+    assert c2.resuming and c2.data == {**snapshot, 'segments': 2}
+    delegate.respond = lambda obs: forbidden()
+    restored = c2.factory(factory).session('s', 'doctor', 'local')
+    assert restored.respond(observed) == {'fact': '虚构'}
+    assert restored.replayed and restored.last_request_id == 'req' and restored.last_usage == {'completion': 3}
+    assert restored.observed_seconds == original.observed_seconds and restored.origin_segment == 1
+    assert c2.invoke('business', request, forbidden) == {'order': 12}
+    assert c2.observe_event({**event, 'details': 'fresh'}) == (event, True)
+    assert sum(saved == event for frame in records(path) for saved in frame.get('events', [])) == 1
+    assert path.stat().st_mode & 0o077 == 0 and path.parent.stat().st_mode & 0o077 == 0
+
+
+def test_legacy_checkpoint_subclass_and_public_save(tmp_path):
+    path = tmp_path / 'continuation.json'
+    class ExistingCaller(EncounterContinuation):
+        def save(self):
+            self.saves = getattr(self, 'saves', 0) + 1
+            super().save()
+    identity = {'run': 3}
+    old = ExistingCaller(path, identity)
+    old.invoke('business', {'operation': 'order.save'}, lambda: {'id': 3})
+    assert old.saves == 3 and json.loads(path.read_bytes()) == old.data
+    resumed = Journal.open_for_ed(path, identity)
+    assert type(resumed) is EncounterContinuation
+    assert resumed.invoke('business', {'operation': 'order.save'}, forbidden) == {'id': 3}
+    assert not path.with_suffix('.jsonl').exists()
+    path.with_suffix('.jsonl').touch()
+    with pytest.raises(ValueError, match='Both'):
+        Journal.open_for_ed(path, identity)
+
+
+def test_public_save_keeps_older_edits_and_extra_fields(tmp_path):
+    path = tmp_path / 'checkpoint.jsonl'
+    c = Journal(path, {})
+    c.invoke('role', {'action':'fictional'}, lambda: 1)
+    c.data['entries'][0]['value'] = 7
+    c.data['custom'] = ['ok']
+    c.save()
+    resumed = Journal(path, {})
+    assert resumed.data['custom'] == ['ok']
+    assert resumed.invoke('role', {'action':'fictional'}, forbidden) == 7
+
+
+def test_mixed_plain_old_compressed_and_high_entropy_frames_replay_exactly(tmp_path):
+    path = tmp_path / 'checkpoint.jsonl'
+    first = Journal(path, {})
+    entropy = base64.b64encode(random.Random(7).randbytes(16384)).decode('ascii')
+    values = ['small', '虚构记录 ' * 4096, entropy]
+    for i, value in enumerate(values):
+        first.invoke('role', {'action': i}, lambda value=value: value)
+    lines = path.read_bytes().splitlines(keepends=True)
+    assert 'encoding' not in json.loads(lines[2])
+    frame = json.loads(lines[4])
+    assert frame['encoding'] == 'zlib-base64-v1' and len(lines[4]) < frame['raw_bytes'] // 4
+    assert 'encoding' not in json.loads(lines[6])
+    # Previous uncompressed JSONL stored this very same inner record, including sequence and Unicode.
+    lines[4] = zlib.decompress(base64.b64decode(frame['data'], validate=True)) + b'\n'
+    path.write_bytes(b''.join(lines))
+    second = Journal(path, {})
+    assert [second.invoke('role', {'action': i}, forbidden) for i in range(3)] == values
+    second.observe_event({'event': 'receipt', 'elapsed_seconds': 0, 'value': values[1]})
+    third = Journal(path, {})
+    assert third.data['entries'] == first.data['entries']
+    assert third.data['events'] == second.data['events']
+
+
+@pytest.mark.parametrize('corrupt', ['base64', 'checksum', 'short_stream', 'trailing_stream', 'length', 'torn'])
+def test_corrupt_or_unfinished_compressed_his_response_fails_closed(tmp_path, corrupt):
+    path = tmp_path / 'checkpoint.jsonl'
+    journal = Journal(path, {})
+    journal.invoke('business', {'operation': 'order.save'}, lambda: 'fictional receipt ' * 1000)
+    lines = path.read_bytes().splitlines(keepends=True)
+    frame = json.loads(lines[-1])
+    assert frame['encoding'] == 'zlib-base64-v1'
+    packed = base64.b64decode(frame['data'])
+    if corrupt == 'base64':
+        frame['data'] = '!'
+    elif corrupt == 'length':
+        frame['raw_bytes'] -= 1
+    elif corrupt == 'checksum':
+        frame['data'] = base64.b64encode(packed[:-1] + bytes([packed[-1] ^ 1])).decode()
+    elif corrupt == 'short_stream':
+        frame['data'] = base64.b64encode(packed[:-3]).decode()
+    elif corrupt == 'trailing_stream':
+        frame['data'] = base64.b64encode(packed + zlib.compress(b'extra')).decode()
+    lines[-1] = lines[-1][:17] if corrupt == 'torn' else json.dumps(frame).encode() + b'\n'
+    path.write_bytes(b''.join(lines))
+    with pytest.raises(ValueError, match='reconciliation' if corrupt == 'torn' else 'compressed'):
+        Journal(path, {})
+    assert path.read_bytes() == b''.join(lines)
+
+
+def test_incomplete_tail_is_repaired_only_after_resume_checks(tmp_path):
+    path = tmp_path / 'checkpoint.jsonl'
+    c = Journal(path, {'id': 1})
+    c.invoke('business', {'operation':'order.save'}, lambda: 4)
+    with path.open('ab') as f:
+        f.write(b'{"partial":')
+    torn = path.read_bytes()
+    with pytest.raises(ValueError, match='unchanged case'):
+        Journal(path, {'id': 2})
+    assert path.read_bytes() == torn
+    resumed = Journal(path, {'id':1})
+    assert b'{"partial":' not in path.read_bytes()
+    assert resumed.invoke('business', {'operation':'order.save'}, forbidden) == 4
+    with path.open('ab') as f:
+        f.write(b'{bad}\n')
+    with pytest.raises(json.JSONDecodeError):
+        Journal(path, {'id': 1})
+
+
+def test_torn_outcome_retains_durable_intent_and_blocks_unsafe_replay(tmp_path):
+    path = tmp_path / 'checkpoint.jsonl'
+    c = Journal(path, {})
+    calls = []
+    c.invoke('business', {'operation':'order.save'}, lambda: calls.append(1))
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b''.join(lines[:-1]) + lines[-1][:15])
+    original = path.read_bytes()
+    with pytest.raises(ValueError, match='reconciliation'):
+        Journal(path, {})
+    assert calls == [1] and path.read_bytes() == original
+
+
+@pytest.mark.parametrize('stage,expected_calls', [('intent', 0), ('outcome', 1)])
+def test_storage_failure_never_dispatches_twice(tmp_path, monkeypatch, stage, expected_calls):
+    path = tmp_path / 'checkpoint.jsonl'
+    c = Journal(path, {})
+    calls = []
+    real_sync = os.fsync
+    def fsync(fd):
+        frame = records(path)[-1]
+        if (frame['inflight'] is not None) == (stage == 'intent'):
+            raise OSError('fixture fsync failure')
+        real_sync(fd)
+    with monkeypatch.context() as m:
+        m.setattr(os, 'fsync', fsync)
+        with pytest.raises(OSError, match='fsync'):
+            c.invoke('business', {'operation':'order.save'}, lambda: calls.append(1))
+    with pytest.raises(ValueError, match='storage failure'):
+        c.invoke('business', {'operation':'order.save'}, lambda: calls.append(1))
+    assert len(calls) == expected_calls
+
+
+def test_short_writes_complete_one_frame_and_failed_partial_outcome_preserves_intent(tmp_path, monkeypatch):
+    path = tmp_path / 'checkpoint.jsonl'
+    journal = Journal(path, {})
+    original = os.write
+    with monkeypatch.context() as m:
+        m.setattr(os, 'write', lambda fd, data: original(fd, data[:9]))
+        journal.observe_event({'event': 'fictional', 'elapsed_seconds': 0})
+    assert records(path)[-1]['events'][0]['event'] == 'fictional'
+
+    calls = []
+    def partial_outcome(fd, data):
+        if calls:
+            original(fd, data[:13])
+            raise OSError('fixture storage full')
+        return original(fd, data)
+    with monkeypatch.context() as m:
+        m.setattr(os, 'write', partial_outcome)
+        with pytest.raises(OSError, match='storage full'):
+            journal.invoke('business', {'operation': 'order.save'}, lambda: calls.append('dispatched'))
+    assert not path.read_bytes().endswith(b'\n')
+    with pytest.raises(ValueError, match='storage failure'):
+        journal.invoke('business', {'operation': 'order.save'}, forbidden)
+    with pytest.raises(ValueError, match='reconciliation'):
+        Journal(path, {})
+    assert calls == ['dispatched']
+
+
+def test_metadata_failure_after_dispatch_leaves_unsafe_intent(tmp_path):
+    path = tmp_path / 'checkpoint.jsonl'
+    journal = Journal(path, {})
+    calls = []
+    def lost_metadata():
+        raise OSError('fixture metadata unavailable')
+    req = {'operation': 'order.save'}
+    with pytest.raises(OSError, match='metadata'):
+        journal.invoke('business', req, lambda: calls.append(1), lost_metadata)
+    with pytest.raises(ValueError, match='Unresolved'):
+        journal.invoke('business', req, forbidden)
+    with pytest.raises(ValueError, match='reconciliation'):
+        Journal(path, {})
+    assert calls == [1]
+
+
+def test_open_writer_cannot_append_after_a_second_writer_resumed(tmp_path):
+    path = tmp_path / 'checkpoint.jsonl'
+    stale = Journal(path, {'id':1})
+    current = Journal(path, {'id':1})
+    with pytest.raises(ValueError, match='another writer'):
+        stale.invoke('business', {'operation':'order.save'}, forbidden)
+    assert current.invoke('business', {'operation':'order.save'}, lambda: 'new') == 'new'
+
+
+def test_an_active_registration_cannot_be_reopened_by_a_second_writer(tmp_path):
+    path = tmp_path / 'checkpoint.jsonl'
+    first = Journal(path, {})
+    registration = {'operation': 'registration.create'}
+    def register():
+        first.observe_event({'event': 'fixture_during_write', 'elapsed_seconds': 0})
+        with pytest.raises(ValueError, match='Another dispatcher'):
+            Journal(path, {})
+        return {'encounter': 'fictional'}
+    assert first.invoke('business', registration, register) == {'encounter': 'fictional'}
+    resumed = Journal(path, {})
+    assert resumed.invoke('business', registration, forbidden) == {'encounter': 'fictional'}
+
+
+def test_interruption_resolution_and_recorded_parse_error_survive_resume(tmp_path):
+    path = tmp_path / 'checkpoint.jsonl'
+    req = {'role':'doctor', 'observation':{'action':'fictional'}}
+    first = Journal(path, {})
+    def unavailable():
+        raise ModelCallError('fixture', retryable=True, reason_code='provider_unavailable', request_id='r1')
+    with pytest.raises(EncounterDeferred):
+        first.invoke('role', req, unavailable)
+    second = Journal(path, {})
+    assert second.data['interruptions'][0]['status'] == 'waiting_retry'
+    assert second.invoke('role', req, lambda: 'ok') == 'ok'
+    with pytest.raises(json.JSONDecodeError):
+        second.invoke('role', {'other': True}, lambda: json.loads('{'))
+    third = Journal(path, {})
+    assert third.data['interruptions'][0]['status'] == 'response_recovered'
+    assert third.invoke('role', req, forbidden) == 'ok'
+    with pytest.raises(json.JSONDecodeError):
+        third.invoke('role', {'other': True}, forbidden)
+
+
+def test_fictional_soap_encounter_replays_every_call_and_closure(tmp_path, monkeypatch):
+    from sandbox.experiments.linked.clinical import LinkedEncounterRunner
+    from sandbox.experiments.linked.formulary_search import FormularyDirectory
+    from sandbox.experiments.linked.linked_acceptance import linked_profiles
+    from test_medication_names import MODELS, catalogue
+    from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, soap_case
+
+    directory = FormularyDirectory(catalogue())
+    profiles, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design='emergency-v2')
+    _, conditions = diagonal(profiles, 1)
+    def execute():
+        saved = Journal.open_for_ed(tmp_path / 'continuation.json', {'run': 'fictional-soap'})
+        runner = LinkedEncounterRunner(saved.factory(SoapActors(False)), saved.backend(SoapHIS()), continuation=saved,
+                                       medication_directory=directory, close_prescription_loop=True,
+                                       medication_names_only=True, verify_document_facts=True,
+                                       scenario_design='emergency-v2', shared_intake_directory=tmp_path / 'intake',
+                                       output_dir=tmp_path / 'runs', limits={'max_note_revisions': 2})
+        result = runner.run_case(soap_case(directory), run_id='fixture:journal', **conditions)
+        assert result['status'] == 'completed', result.get('failure_reason')
+        return result
+    first = execute()
+    monkeypatch.setattr(SoapRole, 'respond', lambda *args: forbidden())
+    monkeypatch.setattr(SoapHIS, 'execute', lambda *args: forbidden())
+    replay = execute()
+    assert replay['events'] == first['events']
+    assert replay['artifacts']['ed_closure'] == first['artifacts']['ed_closure']
+    assert [c['observation_hash'] for c in replay['calls']] == [c['observation_hash'] for c in first['calls']]
+
+
+@pytest.mark.parametrize('design,filename', [('emergency-v2','continuation.jsonl'), ('emergency-v1','continuation.json')])
+def test_execute_case_selects_ed_v2_storage_before_creating_backend(tmp_path, monkeypatch, design, filename):
+    from sandbox.experiments.linked import run_batch
+    class BackendReached(Exception):
+        pass
+    def backend(*args, **kwargs):
+        raise BackendReached
+    monkeypatch.setattr(run_batch, '_expected_run', lambda *args: {'scenario_design':design, 'config_id':'fixture'})
+    monkeypatch.setattr(run_batch, 'admission_status', lambda *args: 'open')
+    monkeypatch.setattr(run_batch, '_batch_stopped', lambda *args: False)
+    monkeypatch.setattr(run_batch, 'BudgetedCamelFactory', lambda *args, **kwargs: object())
+    monkeypatch.setattr(run_batch, 'NativeOpenHISPort', backend)
+    args = SimpleNamespace(batch='fixture', mode='linked', close_prescription_loop=True, model_evidence=None,
+                           his_credentials=None, his_url='http://127.0.0.1:1')
+    with pytest.raises(BackendReached):
+        run_batch.execute_case({'case_id':'fictional','data_kind':'synthetic'}, args=args, config={}, mapping={},
+                               ledger=None, batch_root=tmp_path)
+    assert [p.name for p in tmp_path.rglob('continuation.*')] == [filename]
