@@ -35,6 +35,8 @@ Native observation runs each SQL statement as three Docker calls: `docker ps` an
 
 A service counts as running only while its pid file names a process whose command line holds the project's own folder (`pgdata`, `backend/tmp` or `nginx`). A stale pid file whose pid now belongs to another process is ignored, and `stop` never signals that process.
 
+Observation snapshots read the scope column types once per database object. They filter integer and character columns directly. On an idle, populated instance, run `.venv/bin/python tools/snapshot_equivalence.py` from `simulator/` with the project's environment. It compares both queries for each encounter and each patient alone, including patients without an encounter. It prints counts and differing table names. Exit status 0 means all scopes matched, 1 means snapshots differed, and 2 means the comparison could not finish.
+
 ## Ports and state
 
 | Service | Port |
