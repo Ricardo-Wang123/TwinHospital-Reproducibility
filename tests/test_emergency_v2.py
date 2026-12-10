@@ -274,14 +274,12 @@ def test_emergency_v2_report_scores_dual_references_primary_lines_and_decision_m
     assert all_signed['end_to_end']['overall']['categories']['omission_and_additional'] == 1
     assert v2['paired_contrasts']['contrasts'] == []  # diagonal runs share no two-factor block
 
-    # Without an ingredient field each fixture name is its own ingredient, so the ingredient level repeats the name
-    # level. The fixture records no routes, so the route level scores nothing.
+    # Each invented name in this fixture resolves to a different ingredient.
     for scope in ('primary_problem', 'all_signed'):
         for split in ('end_to_end', 'given_correct_diagnosis'):
             assert (v2[f'{scope}_ingredient_agreement'][split]['overall']
                     == v2[f'{scope}_medication_agreement'][split]['overall'])
-        route = v2[f'{scope}_ingredient_route_agreement']['end_to_end']['overall']
-        assert route['scored'] == 3 and route['eligible_prescriptions'] == 0
+        assert f'{scope}_ingredient_route_agreement' not in v2
     by_ingredient = report['medication_ingredient_agreement']
     assert by_ingredient['ingredient']['overall']['categories'] == report['medication_name_discrepancies']['categories']
     assert by_ingredient['identity']['names_with_declared_ingredient'] == 0

@@ -117,6 +117,6 @@ The interface reads one compact replay-event JSON exported from traces. Public p
 ## Decisions for the user
 
 1. May the prescribing AI tool (factor B) read the chart and scan all of it?
-2. Should the main name measure move from literal names to ingredients? The name-based report now gives names, ingredients, and ingredients with route class side by side ([ingredient levels](../results/README.md#emergency-department-study)).
+2. Should the main name measure move from literal names to ingredients? The name-based report gives literal-name and active-ingredient agreement for the same signed lists. [Ingredient agreement](../results/README.md#emergency-department-study).
 3. Is the reading budget enforced during the run, or only computed afterwards?
 4. Should the trial compare thinking on and off?

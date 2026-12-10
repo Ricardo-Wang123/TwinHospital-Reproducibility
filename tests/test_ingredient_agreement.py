@@ -1,4 +1,4 @@
-"""Ingredient and ingredient-route agreement of signed medication names, on fictional fixtures."""
+"""Active ingredient agreement of signed medication names, on fictional fixtures."""
 
 from itertools import product
 import json
@@ -8,8 +8,9 @@ import pytest
 
 from handoff import prepare_synthetic_ed as fictional
 from handoff.ed_metrics import medication_name_paired_contrasts
+from handoff.ingredient_identity import catalogue_ingredients, name_ingredients
 from handoff.medication_name_results import (INGREDIENT_RULE, IngredientIndex, compare_ingredients, compare_names,
-                                             ingredient_index, route_class, write_medication_name_report)
+                                             ingredient_index, write_medication_name_report)
 from handoff.prescription_reference import closest_union
 from sandbox.experiments.linked.formulary_search import FormularyDirectory
 from sandbox.experiments.linked.linked_acceptance import linked_profiles
@@ -35,12 +36,11 @@ def directory(*products):
 
 
 def levels(signed, reference, catalogue, *, allow_empty=False):
-    """The name, ingredient and ingredient-route comparisons of one signed list."""
+    """The name and ingredient comparisons of one signed list."""
     names = catalogue.orderable_names
     index = IngredientIndex(catalogue.products.values())
     return (compare_names(signed, reference, names, allow_empty=allow_empty),
-            compare_ingredients(signed, reference, names, index, allow_empty=allow_empty),
-            compare_ingredients(signed, reference, names, index, route=True, allow_empty=allow_empty))
+            compare_ingredients(signed, reference, names, index, allow_empty=allow_empty))
 
 
 @pytest.fixture(scope='module')
@@ -52,7 +52,7 @@ def test_another_product_of_the_same_ingredient_matches_by_ingredient_but_not_by
     catalogue = directory(('Albuterol inhaler', 'albuterol', 'INHALATION'),
                           ('Albuterol nebulizer solution', 'albuterol', 'NEB'),
                           ('Prednisone tablet', 'prednisone', 'PO'))
-    name, ingredient, route = levels(['Albuterol inhaler', 'Prednisone tablet'],
+    name, ingredient = levels(['Albuterol inhaler', 'Prednisone tablet'],
                                      {'medication_names': ['Albuterol nebulizer solution', 'Prednisone tablet']},
                                      catalogue)
     assert name['discrepancy_category'] == 'omission_and_additional' and name['exact_match'] is False
@@ -61,27 +61,12 @@ def test_another_product_of_the_same_ingredient_matches_by_ingredient_but_not_by
     assert ingredient['discrepancy_category'] == 'exact' and ingredient['exact_match'] is True
     assert ingredient['matched'] == ['albuterol', 'prednisone']
     assert (ingredient['recall'], ingredient['precision']) == (1.0, 1.0)
-    # Inhalation and nebulization are one route class.
-    assert route['exact_match'] is True and route['route_undetermined_names'] == []
-    assert route['matched'] == [('albuterol', 'inhaled'), ('prednisone', 'enteral')]
 
 
-def test_the_route_level_separates_products_of_one_ingredient_by_route_class():
-    catalogue = directory(('Furosemide tablet', 'furosemide', 'PO'), ('Furosemide injection', 'furosemide', 'IV'),
-                          ('Furosemide bolus', 'furosemide', 'IV BOLUS'))
-    reference = {'medication_names': ['Furosemide injection']}
-    name, ingredient, route = levels(['Furosemide tablet'], reference, catalogue)
+def test_catalogue_routes_do_not_change_ingredient_agreement():
+    catalogue = directory(('Furosemide tablet', 'furosemide', 'PO'), ('Furosemide injection', 'furosemide', 'IV'))
+    name, ingredient = levels(['Furosemide tablet'], {'medication_names': ['Furosemide injection']}, catalogue)
     assert name['exact_match'] is False and ingredient['exact_match'] is True
-    assert route['discrepancy_category'] == 'omission_and_additional' and route['exact_match'] is False
-    assert route['missing'] == [('furosemide', 'intravenous')] and route['additional'] == [('furosemide', 'enteral')]
-    assert (route['recall'], route['precision']) == (0.0, 0.0)
-    # Two intravenous route codes are one route class.
-    name, ingredient, route = levels(['Furosemide bolus'], reference, catalogue)
-    assert name['exact_match'] is False and ingredient['exact_match'] is True and route['exact_match'] is True
-    assert {route_class(code) for code in ('PO', 'oral', 'NG', 'G TUBE')} == {'enteral'}
-    assert {route_class(code) for code in ('IV', 'IV DRIP', 'intravenous_infusion')} == {'intravenous'}
-    assert {route_class(code) for code in ('NEB', 'INHALATION', 'inhaled')} == {'inhaled'}
-    assert route_class('IM') == 'intramuscular' and route_class('Fictional  Route') == 'fictional route'
 
 
 @pytest.mark.parametrize(('signed', 'name_category', 'category', 'recall', 'precision'), [
@@ -102,18 +87,15 @@ def test_the_route_level_separates_products_of_one_ingredient_by_route_class():
 ])
 def test_or_alternatives_of_the_fictional_ed_reference_resolve_by_ingredient(
         fictional_directory, signed, name_category, category, recall, precision):
-    name, ingredient, route = levels(signed, fictional.REFERENCE[fictional.CASE_ID], fictional_directory)
+    name, ingredient = levels(signed, fictional.REFERENCE[fictional.CASE_ID], fictional_directory)
     assert name['discrepancy_category'] == name_category
     assert ingredient['discrepancy_category'] == category and ingredient['exact_match'] is (category == 'exact')
     assert ingredient['recall'] == pytest.approx(recall) and ingredient['precision'] == pytest.approx(precision)
-    # The fictional directory records no routes, so no prescription is scored by route.
-    assert 'prednisone tablet' in route['route_undetermined_names']
-    assert route['exact_match'] is None and route['discrepancy_category'] is None and route['recall'] is None
 
 
 def test_part_of_a_combination_product_counts_by_ingredient(fictional_directory):
     reference = {'medication_names': ['Albuterol-ipratropium nebulizer solution']}
-    name, ingredient, _ = levels(['Ipratropium nebulizer solution'], reference, fictional_directory)
+    name, ingredient = levels(['Ipratropium nebulizer solution'], reference, fictional_directory)
     assert name['discrepancy_category'] == 'omission_and_additional' and name['recall'] == 0.0
     assert ingredient['discrepancy_category'] == 'omission_only'
     assert ingredient['matched'] == ['ipratropium'] and ingredient['missing'] == ['albuterol']
@@ -124,26 +106,18 @@ def test_groups_with_equal_ingredients_may_take_different_alternatives():
     catalogue = directory(('Alpha tablet', 'alphazine', None), ('Alpha syrup', 'alphazine', None),
                           ('Beta tablet', 'betazine', None), ('Beta syrup', 'betazine', None))
     reference = {'medication_expression': '(Alpha tablet or Beta tablet) and (Alpha syrup or Beta syrup)'}
-    _, ingredient, _ = levels(['Alpha tablet', 'Beta tablet'], reference, catalogue)
+    _, ingredient = levels(['Alpha tablet', 'Beta tablet'], reference, catalogue)
     # Alpha tablet with Beta syrup is a permitted pair, so both ingredients are expected.
     assert ingredient['exact_match'] is True and ingredient['compared_reference'] == ['alphazine', 'betazine']
     assert ingredient['reference_groups'] == [[['alphazine'], ['betazine']]] * 2
 
 
-def test_a_name_without_one_route_class_is_not_scored_by_route():
-    # One name labels an oral and an intravenous product, and one name records no route.
-    catalogue = directory(('Furosemide', None, 'PO'), ('Furosemide', None, 'IV'), ('Furosemide tablet', None, 'PO'),
-                          ('Prednisone', None, None))
+def test_duplicate_catalogue_names_count_once_across_products():
+    catalogue = directory(('Furosemide', None, 'PO'), ('Furosemide', None, 'IV'),
+                          ('Furosemide tablet', None, 'PO'), ('Prednisone', None, None))
     index = ingredient_index(catalogue)
-    assert index.routes == {'furosemide': None, 'furosemide tablet': 'enteral', 'prednisone': None}
     assert index.descriptor() == {'rule': INGREDIENT_RULE, 'catalogue_names': 3, 'names_with_declared_ingredient': 0,
-                                  'names_with_one_route_class': 1, 'distinct_ingredients': 2}
-    name, ingredient, route = levels(['Furosemide tablet'], {'medication_names': ['Furosemide']}, catalogue)
-    assert name['exact_match'] is False and ingredient['exact_match'] is True
-    assert route['route_undetermined_names'] == ['furosemide']
-    assert route['exact_match'] is None and route['recall'] is None and route['matched'] == []
-    _, _, route = levels(['Prednisone'], {'medication_names': ['Furosemide tablet']}, catalogue)
-    assert route['route_undetermined_names'] == ['prednisone'] and route['discrepancy_category'] is None
+                                  'distinct_identities': 2, 'distinct_ingredients': 2}
 
 
 def test_names_without_an_ingredient_field_use_the_report_name_normalization():
@@ -159,9 +133,44 @@ def test_names_without_an_ingredient_field_use_the_report_name_normalization():
     # A name outside the normalization tables is its own ingredient.
     assert index.ingredient('Fictionalol') == {'fictionalol'}
     assert index.descriptor()['names_with_declared_ingredient'] == 0
-    name, ingredient, route = levels(['Albuterol 0.083% Neb Soln', 'Ipratropium Bromide MDI'],
+    name, ingredient = levels(['Albuterol 0.083% Neb Soln', 'Ipratropium Bromide MDI'],
                                      {'medication_names': ['Ipratropium-Albuterol Neb']}, catalogue)
-    assert name['exact_match'] is False and ingredient['exact_match'] is True and route['exact_match'] is True
+    assert name['exact_match'] is False and ingredient['exact_match'] is True
+
+
+@pytest.mark.parametrize(('name', 'expected'), [
+    ('Fictionalol hydrochloride monohydrate', {'fictionalol'}),
+    ('Potassium chloride', {'potassium chloride'}),
+    ('Potassium phosphate', {'potassium phosphate'}),
+    ('Iron sulfate tablets', {'iron sulfate'}),
+    ('Calcium-chloride dihydrate', {'calcium chloride'}),
+    ('Fictionalol [Wonder Brand] 25 mg extended-release tablets', {'fictionalol'}),
+    ('*NF* Fictionalol (Wonder (Brand)) oral solution in saline', {'fictionalol'}),
+    ('40 mEq Fictionalol sugar-free IV', {'fictionalol'}),
+    ('Fictionalol 10 mg/5 mL + Testazine potassium 2 mg', {'fictionalol', 'testazine'}),
+    ('Fictionalol-Testazine tablets 10/5 mg', {'fictionalol', 'testazine'}),
+    ('Fictionalol-25mg capsules', {'fictionalol'}),
+    ('Fictionalol 25-mg tablet', {'fictionalol'}),
+    ('Combivent Respimat [sample] + Fictionalol', {'albuterol', 'ipratropium', 'fictionalol'}),
+    ('Vitamin B-12 10 mcg', {'vitamin b-12'}),
+    ('Vitamin D3 1000 IU tablet', {'vitamin d3'}),
+    ('5-Fluorouracil topical 1%', {'5-fluorouracil'}),
+    ('Beta-carotene tablet', {'beta-carotene'}),
+    ('IV', {'iv'}),
+    ('10 mg tablet', {'10 mg'}),
+])
+def test_name_only_ingredient_rules(name, expected):
+    assert name_ingredients(name) == expected
+
+
+def test_declared_ingredients_take_precedence_and_product_code_scoring_keeps_its_rule():
+    from handoff.emergency_results import product_ingredients
+
+    product = {'name': 'Fictionalol [Brand] 10 mg + Testazine 2 mg'}
+    assert catalogue_ingredients(product) == {'fictionalol', 'testazine'}
+    assert product_ingredients(product) != catalogue_ingredients(product)
+    declared = dict(product, ingredient='Declared A + Declared B')
+    assert catalogue_ingredients(declared) == product_ingredients(declared) == {'declared a', 'declared b'}
 
 
 def test_a_catalogue_name_needs_one_set_of_ingredients():
@@ -214,9 +223,7 @@ def test_ingredient_levels_join_the_paired_contrasts():
                          'initial_ed_diagnosis': {'status': 'scored', 'group_match': True},
                          'primary_problem_comparison': comparison(False), 'comparison': comparison(False),
                          'primary_problem_ingredient_comparison': comparison(ai_first),
-                         'ingredient_comparison': comparison(ai_first),
-                         'primary_problem_ingredient_route_comparison': {'exact_match': None},
-                         'ingredient_route_comparison': None})
+                         'ingredient_comparison': comparison(ai_first)})
     result = medication_name_paired_contrasts(rows, profiles)
     metrics = {(item['task'], item['comparator'], item['condition']): item['metrics'] for item in result['contrasts']}
     prescribing = metrics['prescription', 'physician_prescribing', 'ai_first_prescribing']
@@ -226,8 +233,7 @@ def test_ingredient_levels_join_the_paired_contrasts():
         assert prescribing[metric]['mean_difference'] == pytest.approx(1.0)
         assert prescribing[metric]['eligible_patients'] == 2
     assert prescribing['primary_ingredient_recall']['mean_difference'] == pytest.approx(0.5)
-    route = prescribing['primary_ingredient_route_exact_match']
-    assert route['mean_difference'] is None and route['eligible_patients'] == 0
+    assert not any('ingredient_route' in key for key in prescribing)
     consultation = metrics['preconsult', 'direct_consultation', 'report_before_consultation']
     assert consultation['primary_ingredient_exact_match']['mean_difference'] == 0.0
     assert 'primary_ingredient_exact_match_given_correct_diagnosis' not in consultation
@@ -261,10 +267,6 @@ def test_the_report_adds_ingredient_levels_overall_by_prescribing_and_in_the_v2_
     assert primary['end_to_end']['overall']['categories']['omission_only'] == 1
     assert primary['given_correct_diagnosis']['correct_diagnosis_encounters'] == 2
     assert primary['given_correct_diagnosis']['overall']['exact_matches'] == 1
-    by_route = v2['primary_problem_ingredient_route_agreement']['end_to_end']['overall']
-    assert by_route['eligible_prescriptions'] == 3 and by_route['exact_matches'] == 0
-    assert by_route['categories']['omission_and_additional'] == 2
-
     all_signed = v2['all_signed_ingredient_agreement']['end_to_end']['overall']
     assert all_signed['categories'] == {'exact': 0, 'omission_only': 0, 'additional_only': 2,
                                         'omission_and_additional': 1}
@@ -273,18 +275,30 @@ def test_the_report_adds_ingredient_levels_overall_by_prescribing_and_in_the_v2_
 
     overall = report['medication_ingredient_agreement']
     assert overall['identity'] == {'rule': INGREDIENT_RULE, 'catalogue_names': 3, 'names_with_declared_ingredient': 3,
-                                   'names_with_one_route_class': 3, 'distinct_ingredients': 2}
+                                   'distinct_identities': 2, 'distinct_ingredients': 2}
     ingredient = overall['ingredient']
     assert ingredient['overall']['categories'] == all_signed['categories']
     assert [ingredient['overall'][key] for key in ('matched', 'missing', 'additional')] == [2, 1, 3]
     assert set(ingredient['by_prescribing']) == {'physician_prescribing', 'ai_first_prescribing',
                                                  'physician_first_prescribing'}
     assert all(summary['scored'] == 1 for summary in ingredient['by_prescribing'].values())
-    assert overall['ingredient_route']['overall']['categories']['omission_and_additional'] == 3
+    assert set(overall) == {'identity', 'ingredient'}
     # The name level is unchanged.
     assert report['medication_name_discrepancies']['categories']['omission_and_additional'] == 3
 
     rows = json.loads(next((tmp_path / 'results').glob('*/assignments.private.json')).read_bytes())
-    assert len(rows) == 3 and all(
-        {'ingredient_comparison', 'ingredient_route_comparison', 'primary_problem_ingredient_comparison',
-         'primary_problem_ingredient_route_comparison'} <= row.keys() for row in rows)
+    assert len(rows) == 3
+    for row in rows:
+        assert {'ingredient_comparison', 'primary_problem_ingredient_comparison'} <= row.keys()
+        assert not any('ingredient_route' in key for key in row)
+
+    # A v1 report in the same destination retains its original files when a caller requests v2.
+    summary_path = next((tmp_path / 'results').glob('*/summary.json'))
+    saved = json.loads(summary_path.read_bytes())
+    saved['medication_ingredient_agreement']['identity']['rule'] = 'catalogue-ingredients-and-route-classes-v1'
+    previous = json.dumps(saved)
+    summary_path.write_text(previous, encoding='utf-8')
+    with pytest.raises(ValueError, match='separate output directory'):
+        write_medication_name_report(batch, case_rows, source_reference, tmp_path / 'results',
+                                     medication_reference_path=clinician)
+    assert summary_path.read_text(encoding='utf-8') == previous

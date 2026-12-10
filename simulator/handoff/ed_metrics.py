@@ -665,11 +665,6 @@ def paired_contrasts(rows, settings, *, with_reference):
     return {'bootstrap': plan['bootstrap'], 'contrasts': outputs}
 
 
-# Levels below the literal name that rescore the same signed lists, and whether each also compares the route
-# class (medication_name_results.compare_ingredients). Their contrast metrics repeat the name metrics.
-INGREDIENT_LEVELS = {'ingredient': False, 'ingredient_route': True}
-
-
 def _name_contrast_measures(row):
     """Numeric/binary outcomes extracted from one name-based assignment row for paired contrasts."""
     dx = row.get('initial_ed_diagnosis') or {}
@@ -693,17 +688,12 @@ def _name_contrast_measures(row):
     primary = comp_fields(row.get('primary_problem_comparison'), 'primary')
     all_signed = comp_fields(row.get('comparison'), 'all_signed')
     correct = dx_group is True
-    # The same fields from the ingredient and ingredient-route comparisons of the same lists.
-    by_ingredient = {}
-    for level in INGREDIENT_LEVELS:
-        level_primary = comp_fields(row.get(f'primary_problem_{level}_comparison'), f'primary_{level}')
-        level_all = comp_fields(row.get(f'{level}_comparison'), f'all_signed_{level}')
-        by_ingredient.update(level_primary, **level_all)
-        for field in ('exact_match', 'recall', 'precision'):
-            by_ingredient[f'primary_{level}_{field}_given_correct_diagnosis'] = (
-                level_primary[f'primary_{level}_{field}'] if correct else None)
-        by_ingredient[f'all_signed_{level}_exact_match_given_correct_diagnosis'] = (
-            level_all[f'all_signed_{level}_exact_match'] if correct else None)
+    ingredient = {
+        **comp_fields(row.get('primary_problem_ingredient_comparison'), 'primary_ingredient'),
+        **comp_fields(row.get('ingredient_comparison'), 'all_signed_ingredient'),
+    }
+    conditioned = {f'{metric}_given_correct_diagnosis': ingredient[metric] if correct else None
+                   for metric in INGREDIENT_CONDITIONED_MEASURES}
     return {
         'verified_closure': float(row.get('status') == 'completed'),
         'initial_diagnosis_group_match': float(dx_group) if dx_group is not None else None,
@@ -723,18 +713,15 @@ def _name_contrast_measures(row):
         'primary_recall_given_correct_diagnosis': primary['primary_recall'] if correct else None,
         'primary_precision_given_correct_diagnosis': primary['primary_precision'] if correct else None,
         'all_signed_exact_match_given_correct_diagnosis': all_signed['all_signed_exact_match'] if correct else None,
-        **by_ingredient,
+        **ingredient, **conditioned,
     }
 
 
-INGREDIENT_CONTRAST_METRICS = tuple(
-    metric for level in INGREDIENT_LEVELS for metric in (
-        f'primary_{level}_exact_match', f'primary_{level}_recall', f'primary_{level}_precision',
-        f'primary_{level}_has_additional', f'all_signed_{level}_exact_match'))
-INGREDIENT_CORRECT_DIAGNOSIS_METRICS = tuple(
-    f'{metric}_given_correct_diagnosis' for level in INGREDIENT_LEVELS for metric in (
-        f'primary_{level}_exact_match', f'primary_{level}_recall', f'primary_{level}_precision',
-        f'all_signed_{level}_exact_match'))
+INGREDIENT_CONDITIONED_MEASURES = ('primary_ingredient_exact_match', 'primary_ingredient_recall',
+                                   'primary_ingredient_precision', 'all_signed_ingredient_exact_match')
+INGREDIENT_CONTRAST_METRICS = (*INGREDIENT_CONDITIONED_MEASURES, 'primary_ingredient_has_additional')
+INGREDIENT_CORRECT_DIAGNOSIS_METRICS = tuple(f'{metric}_given_correct_diagnosis'
+                                             for metric in INGREDIENT_CONDITIONED_MEASURES)
 
 
 def medication_name_paired_contrasts(rows, profiles):

@@ -238,10 +238,9 @@ clinician reference with a `medication_names` array for each case ID to score th
 Signed names preserve catalogue capitalization. The outcome comparison uses the canonicalized spelling defined by the [name scorer](handoff/prescription_reference.py). The MIMIC report also
 compares the active ingredients in the documented primary regimen with those of the signed
 catalogue products. It reports coverage gaps separately for literal names and active ingredients.
-With either reference, the report also scores the signed lists by active ingredient and by ingredient
-and route class from the frozen catalogue ([ingredient levels](../results/README.md#emergency-department-study)).
-Agreement at the ingredient level does not establish agreement on dose, route or formulation. The
-route level adds only the route class.
+With either reference, the report also scores the signed catalogue names by active ingredient under
+`catalogue-ingredients-v2`. Name-only orders carry no signed route. Use a fresh `--output` directory
+to rescore an older report. [Ingredient agreement and denominators](../results/README.md#emergency-department-study)
 
 Adding `--quick` to `handoff.inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. Set `--workers` at configuration time to select parallelism. With more than five workers, a remote endpoint must space request starts at least one second apart. A loopback endpoint, such as local Ollama or an SSH tunnel to a vLLM server, is not paced. [Workflow definitions](../study/README.md)
 

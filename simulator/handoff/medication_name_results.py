@@ -13,79 +13,45 @@ from sandbox.experiments.linked.formulary_search import directory_for_case
 from sandbox.experiments.linked.scenario_design import EMERGENCY_V2, execution_checks
 from sandbox.experiments.linked.workflow_events import HALT_CATEGORIES, HALT_CODES
 
-from .ed_metrics import (INGREDIENT_LEVELS, coherence_measures, coherence_summary, compare_ed_disposition,
+from .ed_metrics import (coherence_measures, coherence_summary, compare_ed_disposition,
                          compare_initial_ed_diagnosis, disposition_summary, initial_ed_diagnosis_summary,
                          medication_name_paired_contrasts,
                          medication_name_process_measures, medication_name_process_summary, not_admitted_summary,
                          note_comparisons, note_edit_measures, note_edit_summary, operation_breakdown,
                          paper_work_measures, paper_work_summary)
 from .emergency_results import PRIMARY_SCOPE, primary_regimen, product_ingredients, recorded_runs
+from .ingredient_identity import RULE as INGREDIENT_RULE, catalogue_ingredients
 from .physician_sheet import read_answers
 from .prescription_reference import PrescriptionReference, SCORING_RULE, catalogue_keys, name_key
 
 DISEASE_GROUPS = ('type2_diabetes', 'heart_failure', 'copd', 'pneumonia', 'uti')
 DISCREPANCY_NAMES = {'addition_only': 'additional_only', 'omission_and_addition': 'omission_and_additional'}
-INGREDIENT_RULE = 'catalogue-ingredients-and-route-classes-v1'
-# Route classes group the catalogue's route codes by where the drug enters the body: the MIMIC codes of
-# mimic_formulary.ROUTES and the lower-case codes of the simulated catalogues. Any other code is its own class.
-ROUTE_CLASSES = {
-    **dict.fromkeys(('po', 'oral', 'ng', 'g tube', 'j tube'), 'enteral'),
-    **dict.fromkeys(('iv', 'iv bolus', 'iv drip', 'iv infusion', 'intravenous infusion'), 'intravenous'),
-    **dict.fromkeys(('neb', 'inhalation', 'inhaled'), 'inhaled'),
-    **dict.fromkeys(('sc', 'subcut'), 'subcutaneous'),
-    **dict.fromkeys(('td', 'transdermal'), 'transdermal'),
-    **dict.fromkeys(('both eyes', 'right eye', 'left eye'), 'ophthalmic'),
-    **dict.fromkeys(('both ears', 'right ear', 'left ear'), 'otic'),
-    'im': 'intramuscular', 'sl': 'sublingual', 'buccal': 'buccal', 'pr': 'rectal', 'tp': 'topical',
-    'id': 'intradermal', 'nas': 'nasal',
-}
-
-
-def route_class(code):
-    key = ' '.join(code.replace('_', ' ').split()).casefold()
-    return ROUTE_CLASSES.get(key, key)
-
-
-def product_route_classes(product):
-    """The route classes a catalogue product records; none for a name-only entry."""
-    codes = [product['route']] if product.get('route') else product.get('allowed_routes') or []
-    return frozenset(route_class(code) for code in codes if isinstance(code, str) and code.strip())
 
 
 class IngredientIndex:
-    """Active ingredients and route class of each catalogue name, keyed like the name scorer.
+    """Active ingredients of each catalogue name, keyed like the name scorer.
 
     A product's ingredients come from its `ingredient` field, split at '+', or, when it has none (the MIMIC
-    directory), from the product-code report's name normalization (emergency_results.product_ingredients). A name
-    fixes a route class only when every product that it labels records routes, all of one class.
+    directory), from its name under the rule of ingredient_identity.
     """
 
     def __init__(self, products):
-        self.ingredients, self.declared, routes = {}, set(), defaultdict(set)
+        self.ingredients, self.declared = {}, set()
         for product in products:
             key = name_key(product['name'])
-            found = product_ingredients(product)
+            found = catalogue_ingredients(product)
             if not found or '' in found or self.ingredients.setdefault(key, found) != found:
                 raise ValueError(f'Catalogue name {product["name"]!r} needs one nonempty set of ingredients')
             if product.get('ingredient'):
                 self.declared.add(key)
-            routes[key].update(product_route_classes(product) or {None})
-        self.routes = {key: next(iter(found)) if len(found) == 1 and None not in found else None
-                       for key, found in routes.items()}
 
     def ingredient(self, name):
         return self.ingredients[name_key(name)]
 
-    def ingredient_route(self, name):
-        key = name_key(name)
-        if self.routes[key] is None:
-            raise ValueError(f'The catalogue does not fix one route class for {name!r}')
-        return frozenset((ingredient, self.routes[key]) for ingredient in self.ingredients[key])
-
     def descriptor(self):
         return {'rule': INGREDIENT_RULE, 'catalogue_names': len(self.ingredients),
                 'names_with_declared_ingredient': len(self.declared),
-                'names_with_one_route_class': sum(route is not None for route in self.routes.values()),
+                'distinct_identities': len(set(self.ingredients.values())),
                 'distinct_ingredients': len(frozenset().union(*self.ingredients.values()))}
 
 
@@ -145,24 +111,19 @@ def compare_names(signed, reference, directory, *, allow_empty=False):
             'exact_match': None if unavailable else category == 'exact'}
 
 
-def compare_ingredients(signed, reference, directory, index, *, route=False, allow_empty=False):
-    """Compare the same list by active ingredient, or by ingredient and route class, instead of literal name.
+def compare_ingredients(signed, reference, directory, index, *, allow_empty=False):
+    """Compare the same list by active ingredient instead of literal name.
 
     Each name is replaced with the ingredients of its catalogue products (IngredientIndex). A prescription is
-    scored only when every reference name is in the catalogue and, at the route level, when every signed and
-    reference name fixes one route class. Otherwise its category and rates are None.
+    scored only when every reference name is in the catalogue. Otherwise its category and rates are None.
     """
     rule, unavailable = reference_rule(signed, reference, directory, allow_empty=allow_empty)
     result = {'unavailable_reference_names': sorted(unavailable)}
-    if route:
-        compared = (rule.names - unavailable) | {name_key(name) for name in signed}
-        result['route_undetermined_names'] = sorted(name for name in compared if index.routes[name] is None)
-    if unavailable or result.get('route_undetermined_names'):
+    if unavailable:
         return {**result, 'matched': [], 'missing': [], 'additional': [], 'reference_groups': [],
                 'compared_reference': [], 'recall': None, 'precision': None,
                 'discrepancy_category': None, 'exact_match': None}
-    comparison = rule.compare_identities(signed, index.ingredient_route if route else index.ingredient,
-                                         allow_empty=allow_empty)
+    comparison = rule.compare_identities(signed, index.ingredient, allow_empty=allow_empty)
     category = DISCREPANCY_NAMES.get(comparison['category'], comparison['category'])
     return {**result, 'matched': comparison['matched'], 'missing': comparison['missing'],
             'additional': comparison['extra'], 'reference_groups': comparison['reference_groups'],
@@ -171,11 +132,10 @@ def compare_ingredients(signed, reference, directory, index, *, route=False, all
             'discrepancy_category': category, 'exact_match': category == 'exact'}
 
 
-def ingredient_level_comparisons(signed, reference, directory, index, *, prefix='', allow_empty=False):
-    """Both ingredient levels for one list, under the row keys the report reads; None without a reference."""
-    return {f'{prefix}{level}_comparison': None if reference is None else compare_ingredients(
-                signed, reference, directory, index, route=route, allow_empty=allow_empty)
-            for level, route in INGREDIENT_LEVELS.items()}
+def ingredient_comparison(signed, reference, directory, index, *, allow_empty=False):
+    """The ingredient comparison of one list, or None without a reference."""
+    return None if reference is None else compare_ingredients(signed, reference, directory, index,
+                                                              allow_empty=allow_empty)
 
 
 def name_discrepancy_summary(comparisons):
@@ -204,19 +164,17 @@ def medication_agreement_summary(comparisons):
 
 
 def ingredient_agreement(rows, profiles, index):
-    """Both ingredient levels of the approved lists, overall and by prescribing condition, beside the name level."""
-    def summary(comparisons):
+    """Ingredient agreement of the approved lists, overall and by prescribing condition, beside the name level."""
+    def summary(subset):
+        comparisons = [row['ingredient_comparison'] for row in subset]
         return {**medication_agreement_summary(comparisons),
                 **{key: sum(len(c[key]) for c in comparisons) for key in ('matched', 'missing', 'additional')}}
 
-    report = {'identity': index.descriptor()}
-    for level in INGREDIENT_LEVELS:
-        key = f'{level}_comparison'
-        scored = [row for row in rows if row.get(key) is not None]
-        report[level] = {'overall': summary([row[key] for row in scored]),
-                         'by_prescribing': {workflow: summary([row[key] for row in subset]) for workflow, subset
-                                            in sorted(_group_rows(scored, profiles, 'prescription').items())}}
-    return report
+    scored = [row for row in rows if row.get('ingredient_comparison') is not None]
+    return {'identity': index.descriptor(),
+            'ingredient': {'overall': summary(scored),
+                           'by_prescribing': {workflow: summary(subset) for workflow, subset
+                                              in sorted(_group_rows(scored, profiles, 'prescription').items())}}}
 
 
 def compare_primary_ingredients(signed, reference, directory_ingredients, available):
@@ -376,17 +334,17 @@ def _assignment_rows(batch, case_rows, reference_path, medication_reference_path
                    note_consistency=note_consistency, process_measures=process_measures,
                    final_disposition=compare_ed_disposition(proof, source_reference),
                    work_and_time=work_and_time, operations=operations)
-        # The same verified lists again by ingredient, and by ingredient and route class. They are scored after the
-        # checks above, so they can neither fail a row nor change its name-level comparison.
+        # The same verified lists again by ingredient. They are scored after the checks above, so they can neither
+        # fail a row nor change its name-level comparison.
         scored_reference = med_reference if comparison is not None else None
-        row.update(ingredient_level_comparisons(proof['medication_names'], scored_reference,
-                                                directory.orderable_names, identities))
+        row['ingredient_comparison'] = ingredient_comparison(proof['medication_names'], scored_reference,
+                                                             directory.orderable_names, identities)
         if is_v2:
             row['coherence'] = coherence
             row['primary_problem_comparison'] = primary_comparison
-            row.update(ingredient_level_comparisons(
+            row['primary_problem_ingredient_comparison'] = ingredient_comparison(
                 coherence['primary_problem_medication_names'], scored_reference, directory.orderable_names,
-                identities, prefix='primary_problem_', allow_empty=True))
+                identities, allow_empty=True)
             if note_edits is not None:
                 row['note_edits'] = note_edits
         rationales = run['artifacts'].get('approved_medication_rationales')
@@ -500,10 +458,9 @@ def _emergency_v2_summary(rows, profiles, spec):
         },
         'primary_problem_medication_agreement': _v2_agreement_block(rows, profiles, 'primary_problem_comparison'),
         'all_signed_medication_agreement': _v2_agreement_block(rows, profiles, 'comparison'),
-        **{block: _v2_agreement_block(rows, profiles, key)
-           for level in INGREDIENT_LEVELS
-           for block, key in ((f'primary_problem_{level}_agreement', f'primary_problem_{level}_comparison'),
-                              (f'all_signed_{level}_agreement', f'{level}_comparison'))},
+        'primary_problem_ingredient_agreement': _v2_agreement_block(rows, profiles,
+                                                                    'primary_problem_ingredient_comparison'),
+        'all_signed_ingredient_agreement': _v2_agreement_block(rows, profiles, 'ingredient_comparison'),
         'paired_contrasts': medication_name_paired_contrasts(rows, profiles),
     }
 
@@ -683,8 +640,11 @@ def _write_report(scored, output):
         ref_key = frozen_reference
     directory_path = output / (f'medication_names_{ref_key}' if ref_key else 'medication_names_workflow')
     previous_summary = directory_path / 'summary.json'
-    if previous_summary.exists() and json.loads(previous_summary.read_bytes()).get('scoring_rule') != SCORING_RULE:
-        raise ValueError('Use a separate output directory for the new medication scoring rule')
+    if previous_summary.exists():
+        previous = json.loads(previous_summary.read_bytes())
+        previous_identity = previous.get('medication_ingredient_agreement', {}).get('identity', {})
+        if previous.get('scoring_rule') != SCORING_RULE or previous_identity.get('rule') != INGREDIENT_RULE:
+            raise ValueError('Use a separate output directory for the new medication scoring rule')
     directory_path.mkdir(mode=0o700, parents=True, exist_ok=True)
     for file, payload in (('summary.json', report), ('assignments.private.json', rows),
                           ('halts.private.json', incidents)):

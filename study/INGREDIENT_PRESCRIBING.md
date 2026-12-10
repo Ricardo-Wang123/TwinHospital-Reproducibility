@@ -1,6 +1,6 @@
 # Proposal: ingredient and route prescribing (`emergency-v3`)
 
-**Status:** proposal, not implemented (2026-12-10). Only the scoring exists: the name-based report already scores `emergency-v2` lists by ingredient and by ingredient and route class ([ingredient levels](../results/README.md#emergency-department-study)). A bare module name such as `medication_names.py` is in `simulator/sandbox/experiments/linked/`.
+**Status (2026-12-10).** Ingredient-and-route prescribing is proposed for `emergency-v3`. The current name-based report scores the ingredients of signed `emergency-v2` lists. [Ingredient agreement](../results/README.md#emergency-department-study). A bare module name such as `medication_names.py` is in `simulator/sandbox/experiments/linked/`.
 
 ## Why
 
@@ -45,8 +45,8 @@ The pharmacist sees each line's ingredient, route class and bound product with i
 
 ## Open decisions
 
-1. **Ingredient identity.** Today's report normalization (`emergency_results.product_ingredients`), a curated table for the cohort, or an external ingredient terminology mapped offline.
-2. **Route classes.** The report's grouping (`ROUTE_CLASSES`: enteral, intravenous, inhaled and others), or finer classes such as nebulizer apart from inhaler.
+1. **Ingredient identity.** The name-based report rule (`catalogue-ingredients-v2`), a curated table for the cohort, or an external ingredient terminology mapped offline.
+2. **Route classes.** Broad classes (enteral, intravenous, inhaled and others), or finer classes such as nebulizer apart from inhaler.
 3. **Combinations.** One entry per combination, or a set of ingredients. The report counts two single-ingredient lines as a combination.
 4. **Strength.** Does the prescriber choose a strength, or does the binding?
 5. **Reference.** A new clinician form in pairs, or the existing name answers converted through the catalogue.
