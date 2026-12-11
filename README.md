@@ -24,7 +24,7 @@ TwinHospital is a hospital simulation framework that combines virtual hospital m
 
 ## Emergency department visit
 
-The study uses `emergency-v3`, the default and only design. Its decisions run S/O → Assessment → Plan.
+The registered study uses `emergency-v3`, the default design. Both runnable designs follow the same SOAP decision order. The v4 simulation records typed note items and evidence citations for each author. [Emergency-v4](study/EMERGENCY_V4.md)
 
 1. Select the index ED visit and freeze separate views. The patient view contains source-reported facts, and the physician starts with prior history and triage. The evaluator-only references stay outside every input: the source ED diagnosis and disposition, a clinician medication form, and arrival key facts from MIMIC-Note-Extract. The one exception is the control setting `--prescribing-diagnosis assigned`, which gives the prescribing steps the source ED diagnosis.
 2. Register the encounter. Cross the three consultation, documentation and prescribing conditions. Each configuration gets its own encounter and role memory.

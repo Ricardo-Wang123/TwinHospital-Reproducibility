@@ -1,0 +1,74 @@
+# Emergency-v4 simulation
+
+`emergency-v4` runs the 27 SOAP workflows with item-level citations. The physician interviews the patient, records the diagnoses, confirms the Subjective, Objective and Assessment sections, then signs medication names and the ED disposition. The pharmacist reviews each signed version. After approval, the system writes the Plan and locks the note under the physician's account. The order, disposition and locked note must match their OpenHIS readbacks. The analysis plan is not yet written. [Visit order](SOAP_WORKFLOW.md) · [Workflow conditions](README.md) · [Operator guide](../docs/simulator.md#run-emergency-v4)
+
+## What changes from v3
+
+V3 records Subjective and Objective statements under fixed headings and collects dialogue references for the whole draft. V4 records typed facts and cited narrative sentences. A reviewer can inspect the evidence for one item and replace or delete just that item. The case format, result releases, role prompts and workflow factors are shared. The code letters are A for consultation, B for prescribing and C for documentation. [Factor letters](EMERGENCY_V3.md#factor-letters)
+
+## Evidence IDs
+
+Each changed action receives its own `observation.evidence`. Each row has an `id`, a `source` and `text`. A row may also carry a status, turn, time or links. Case order fixes the source IDs before the encounter selects the visible subset. A subset can have gaps.
+
+| ID | Source and availability |
+| --- | --- |
+| `F<n>` | A fact in the case's patient-fact order. The table uses the wording the patient expressed in a dialogue the author sees. A denied fact carries its status. |
+| `T<n>` | The patient gave the fixed unknown reply at transcript sequence n. The question gives the reply its context. |
+| `R<n>` | A visible measurement or released ED result. A later release keeps the IDs of earlier records. |
+| `H<n>` | Chart history from the opening summary or a returned chart page. |
+| `M<n>` · `AL<n>` | Visible medication and allergy records. |
+| `I<n>` | A delivered intake-report item. Its link identifies the patient fact behind it. |
+| `BR<n>` · `AD<n>` | A physician's dictation sentence or addendum sentence. Its links are the physician's citations. |
+| `S<n>` · `O<n>` · `A:<problem_id>:<n>` | A confirmed note item or Assessment sentence shown to a prescriber or pharmacist. Its links are the item's citations. |
+
+The private call record stores the delivered table in `evidence_ledger.entries`, the terminal keys in `keys` and the parent IDs in `links`. Following the links reaches a case fact ID, a chart record reference, a fixed component of a case record, or the unknown turn. A C2 scribe can cite a visible brief sentence even when the underlying patient dialogue is available only in the private record. The evaluator's key facts and references stay outside every role input.
+
+## Note fields
+
+Every item carries one to four visible IDs in `cites`. Empty Subjective and Objective headings are empty lists and render as “None recorded”. Each recorded problem needs at least one Assessment sentence. Each heading holds up to eight items, or twelve for Results. Each item has a 400-character limit. The Assessment and whole note also retain their v3 text limits.
+
+| Section | Heading | Fields besides citations |
+| --- | --- | --- |
+| Subjective | Chief Complaint | Sentence text |
+| Subjective | History of Present Illness | Kind (finding, denial or uncertain) and sentence text, in paragraph order |
+| Subjective | Past Medical History | Condition, category (condition, procedure or functional status) and current or past status |
+| Subjective | Family History | Relative and condition |
+| Subjective | Social History | Substance (tobacco, alcohol, drugs or other), current/past/never status and text |
+| Subjective | Medications | Name, dose, unit, route, frequency and as-needed flag |
+| Subjective | Allergies | Allergen and reaction, or a true no-known-allergies flag |
+| Objective | Vital Signs | Name, written value and unit |
+| Objective | Physical Examination | Body system, normal or abnormal status and finding |
+| Objective | Results | Test, written value, unit and finding |
+| Assessment | Recorded problem ID | Reasoning sentences in paragraph order under the recorded problem |
+
+The application renders temperature in °F and °C and weight in lb and kg when it recognizes the measurement and unit. The written value comes first. Each saved version retains its structured items and their IDs in `content.items`. Its S/O/A text has ordinary clinical headings and sentences. The Plan includes the signed problem bindings and cited IDs.
+
+## Changed actions
+
+| Action | Author and record |
+| --- | --- |
+| `write_brief` | In C2 the treating physician dictates cited sentences. The scribe sees the brief and chart. |
+| `dictate_addendum` | In C3 the same physician adds cited findings or reasoning. An empty list records an empty addendum. The scribe also sees the encounter dialogue and chart. |
+| `document` | The physician writes in C1. The scribe drafts in C2 and C3. Each author cites IDs in the table delivered on that call. |
+| `finalize_note` | The physician reviews each item alongside its cited text. Accept confirms the displayed version. A revision identifies existing items to replace or delete and headings or problems for additions. Edits refer to the displayed IDs. The application numbers the new version after all edits. A finalized revision confirms the saved version. An unfinalized revision needs another review. Rejection follows the existing rework policy. |
+| `propose_medication_names` | A physician or prescribing tool proposes exact catalogue names bound to problems, with evidence for indication and safety. |
+| `sign_medication_names` | The physician signs the names, problem bindings, citations, reasons and disposition. Duplicate bindings require an explicit physician choice. |
+| `review_medication_names` | The pharmacist approves with an empty concern list or returns one cited concern per affected name. Each concern records its type and requested change. A return goes to the same physician. |
+
+The default prescribing setting is `own_assessment`. In the `assigned` control, `t1` becomes visible at prescribing. Its code and coding system must match a recorded problem with Assessment sentences. An unmatched target leaves the encounter clinically incomplete before signing.
+
+## Execution checks
+
+The encounter retains the v3 visit-order, readback, output-limit, binding and formulary checks. Seven further checks read the private trace. Missing proof fails a check.
+
+| Check | Evidence |
+| --- | --- |
+| `evidence_table_matches_inputs` | Each changed call's stored entries equal the delivered table and the journaled input hash matches. |
+| `note_items_cite_visible_evidence` | Drafts and saved note versions cite entries available to the author. The signing physician can see the citations on the confirmed items. |
+| `links_resolve_to_case_ids` | The authored links agree with the source items and terminate at indexed case keys or an unknown turn. |
+| `dictation_items_cite_sources` | The assigned dictation or addendum comes from the physician and each item cites the physician's table. |
+| `assessment_covers_recorded_problems` | The signed Assessment has cited sentences under every recorded problem ID. |
+| `review_changes_applied` | Replaying the physician's decisions yields the saved versions and the items in the locked readback. |
+| `signed_names_cite_evidence` | Each signed name carries visible citations, its binding has Assessment sentences, and the pharmacist received the signed rows. |
+
+These checks establish which evidence an author cited. Clinical support, omissions and disagreements across the 27 notes are questions for the later analysis.

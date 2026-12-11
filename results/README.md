@@ -67,6 +67,8 @@ uv run twinhospital-run --config "$RUN" audit --observe-native
 uv run twinhospital-run --config "$RUN" report --reference "$ED_COHORT/reference.private.json"
 ```
 
+The v4 simulation records per-item citations, signed versions and seven structural execution checks. Its outcome analysis is pending. The scoring rules above describe the v3 study. [V4 trace fields](../study/EMERGENCY_V4.md)
+
 ## Frozen server comparison
 
 The report publishes the summary, assignment rows and halt records together. An interrupted update preserves the previous report. Current assignment rows with a trace include its run ID.

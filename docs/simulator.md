@@ -124,7 +124,7 @@ Timeline v1.3 classifies every emergency-v3 input. The server study keeps v1.2, 
 
 The report charges fixed seconds per activity. To rebuild physician time from the traces at measured human speeds, run `uv run python -m twinhospital.handoff.timeline "$WORK/ed_01" --output "$WORK/ed_01/timeline.json"` after the audit. Its parameters are in [config/timing_parameters.json](../src/twinhospital/config/timing_parameters.json), and it compares workflows within cases. `--calibrate FITTED` fits the calibration parameters on the A1–B1–C1 runs to the ED audit-log medians and writes them as a parameter file for `--parameters`. With `--output` in the same command, the report uses the fitted values. For a complete comparison split across recovery chains, supply the terminal directories (`<output>/batches/<batch>` for each part) and add `--final-batches` to select each final trace once. Keep its output with the run outputs. [Post-hoc timeline reconstruction](../study/SOAP_WORKFLOW.md#post-hoc-timeline-reconstruction)
 
-The flag `--verify-document-facts` enables source citations at drafting and review, preserves a receipt for the assisted intake report, and scores the first note and native locked note separately. It requires `--medication-names-only`. The citation instructions change the draft text.
+For v3, the flag `--verify-document-facts` enables source citations at drafting and review, preserves a receipt for the assisted intake report, and scores the first note and native locked note separately. It requires `--medication-names-only`. The citation instructions change the draft text.
 
 The ED design defaults to `emergency-v3`. The prescriber uses the physician’s recorded diagnoses under `own_assessment` or the assigned ED diagnosis under `assigned`. For dual-reference scoring pass `--reference "$ED_COHORT/reference.private.json" --medication-reference "$CLINICIAN_FORM"`. [Server protocol](../study/EMERGENCY_V3.md)
 
@@ -265,6 +265,26 @@ uv run twinhospital-run --config "$PART1_LAST" report --merge "$PART2_LAST" --me
   --reference "$ED_COHORT/reference.private.json" --medication-reference "$CLINICIAN_FORM" --output "$MERGED"
 ```
 
+### Run emergency-v4
+
+Configure a fresh comparison with `--scenario-design emergency-v4 --medication-names-only --verify-document-facts`. Use the same provider, data policy and packed case inputs. The bundled default workflow template takes the selected design. An explicitly packed workflow policy must match it.
+
+```sh
+uv run twinhospital-inputs configure \
+  --bundle "$WORK/inputs" --assets "$OPENHIS" --provider "$PROVIDER" --data-policy "$ED_DATA_POLICY" \
+  --mode comparison --scenario-design emergency-v4 --his-interface fhir-r4 \
+  --medication-names-only --verify-document-facts --batch ed_v4_01 --output "$WORK/ed_v4_01"
+
+RUN="$WORK/ed_v4_01/run.local.json"
+uv run twinhospital-run --config "$RUN" provision
+uv run twinhospital-run --config "$RUN" set-key
+uv run twinhospital-run --config "$RUN" check
+uv run twinhospital-run --config "$RUN" run --execute
+uv run twinhospital-run --config "$RUN" status
+```
+
+The private `run.json` holds each author's table beside its call, each note version and the signed medication and review records. Citations are part of the v4 contracts. The verification flag also retains the assisted intake receipt and checks the locked native note. The frozen server study and its partition reports use v3. [V4 fields and checks](../study/EMERGENCY_V4.md)
+
 ### Frozen emergency-v3 server run
 
 Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed plan pins the provider and data policy of each part. Giving `--scenario-design emergency-v3` or `--release-root` also binds the source manifest, per-part bundle receipts and runtime case hashes for partition reporting. Study registration requires the frozen release. For the 100-case paper comparison, run `python -m sandbox.experiments.linked.native_partition register-study --plan PLAN` from the installed release's simulator directory before starting any part. Supply the same `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)
@@ -395,7 +415,7 @@ uv run pyright
 
 The record contract covers the top-level encounter JSON, the per-case attempt index and the case rows in the batch summary. It exercises a completed fictional visit and a dispatch that fails during registration. The status check covers every `AttemptStatus` value.
 
-One sweep checks the assigned conditions, SOAP record and readbacks on a fictional study-shaped case with `primary_treatment_decisions_v1` and `post_signature_review_v1`. The fast loop runs nine of its 27 rows. Every pair of factor levels occurs once, including coverage of all three diagonal workflows. The other 18 rows carry the `slow` marker. The `camel` marker covers tests that open real CAMEL agent sessions. The full suite includes both markers.
+Each design has a golden sweep of the assigned conditions, SOAP record and readbacks on a fictional study-shaped case with `primary_treatment_decisions_v1` and `post_signature_review_v1`. The fast loop runs nine of its 27 rows. Every pair of factor levels occurs once, including coverage of all three diagonal workflows. The other 18 rows carry the `slow` marker. The `camel` marker covers tests that open real CAMEL agent sessions. The full suite includes both markers.
 
 ### Fictional example
 
@@ -411,4 +431,14 @@ uv run twinhospital-inputs pack \
   --fixture "$WORK/fict-ed/products.sql" --fixture "$WORK/fict-ed/conditions.sql"
 ```
 
-Configure it as in [Run the comparison](#run-the-comparison), without `--data-policy`, and pass `--reference "$WORK/fict-ed/reference.fictional.json"` to `report`. The report requires MIMIC directory products only for batches with MIMIC cases.
+For the v3 example, configure the fictional bundle and pass `--reference "$WORK/fict-ed/reference.fictional.json"` to its report. The v4 installation check uses the same bundle. The following commands configure all 27 fictional assignments and run preflight.
+
+```sh
+uv run twinhospital-inputs configure \
+  --bundle "$WORK/fict-ed-inputs" --assets "$OPENHIS" --provider "$PROVIDER" \
+  --mode comparison --scenario-design emergency-v4 --medication-names-only --verify-document-facts \
+  --batch fict_ed_v4 --output "$WORK/fict-ed-v4"
+uv run twinhospital-run --config "$WORK/fict-ed-v4/run.local.json" check
+```
+
+[Run the comparison](#run-the-comparison) · [Run emergency-v4](#run-emergency-v4)

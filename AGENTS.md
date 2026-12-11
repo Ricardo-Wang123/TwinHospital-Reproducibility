@@ -6,7 +6,7 @@ Guidance for coding agents working in the TwinHospital repository. `CLAUDE.md` i
 
 TwinHospital is the software for an ACL submission; the current draft title is *TwinHospital: Simulating Hospitals with Real HIS Data Flow*. On the author's machine the ignored `paper/` folder holds the draft PDF and LaTeX source. The draft is a reference only; the study follows the designs in `study/`. CAMEL agents play the patient, the treating physician and the pharmacist. Three AI tools assist with intake, prescribing and documentation. Each clinical action is written to an isolated OpenHIS 2.0.5 instance through a FHIR R4 operation bridge and then read back.
 
-The only runnable design is `emergency-v3`. Each case has 27 SOAP workflows. The ED cohort has 100 MIMIC-IV cases, 20 in each of five groups (`type2_diabetes`, `heart_failure`, `copd`, `pneumonia`, `uti`). `--mode comparison` runs every case under all 27 workflows, 2,700 encounters, with `--medication-names-only --verify-document-facts`. The physician records the diagnosis, confirms Subjective, Objective and Assessment, then signs medication names and the disposition. The Plan follows pharmacist approval. A per-part route pins its provider and data policy. A routed plan with an explicit v3 selection or release root also pins the partition inputs. The reported server comparison uses a frozen release. Recover its batches with their registered code and amendment. [Server protocol](study/EMERGENCY_V3.md)
+The runnable designs are `emergency-v3` (default) and `emergency-v4`. V4 adds typed note items and citations from each author’s visible evidence. Each case has 27 SOAP workflows. The ED cohort has 100 MIMIC-IV cases, 20 in each of five groups (`type2_diabetes`, `heart_failure`, `copd`, `pneumonia`, `uti`). `--mode comparison` runs every case under all 27 workflows, 2,700 encounters, with `--medication-names-only --verify-document-facts`. The physician records the diagnosis, confirms Subjective, Objective and Assessment, then signs medication names and the disposition. The Plan follows pharmacist approval. A per-part route pins its provider and data policy. A routed plan with an explicit v3 selection or release root also pins the partition inputs. The reported server comparison uses a frozen release. Recover its batches with their registered code and amendment. [Server protocol](study/EMERGENCY_V3.md)
 
 The README files are the design record: `README.md`, `data/README.md`, `docs/simulator.md`, `openhis/README.md`, `study/README.md` and `results/README.md`. When a change alters behavior, update the matching README in the same change.
 
@@ -17,6 +17,7 @@ The README files are the design record: `README.md`, `data/README.md`, `docs/sim
 | `data/preparation/` | Builds the cohort from local MIMIC (`freeze_ed_protocol.py`, `freeze_single_prescription.py`, `prepare_fixed_allergies.py`, `bind_medication_directory.py`). Trims MIMIC-Note-Extract to arrival fields (`trim_note_extract.py`) and drafts clinician-reviewed key-fact checklists (`draft_key_facts.py`). |
 | `src/twinhospital/agents/` | CAMEL roles (`doctor_agent.py`, `patient_agent.py`, `pharmacist_agent.py`), AI tools (`ai_tools.py`) and visit order (`coordinator.py`). |
 | `src/twinhospital/linked/` | The encounter engine: stages (`clinical.py`), conditions and execution checks (`scenario_design.py`), ED closure (`emergency.py`), name-based prescribing (`medication_names.py`), the `emergency-v3` visit (`soap_visit.py`), HIS adapters, model transport and verification. |
+| `src/twinhospital/linked/soap_visit_v4.py` | Cited SOAP visit. `evidence_ledger.py` maps visible IDs to case keys. `note_fields.py` renders typed items and applies edits. `v4_responses.py` defines the seven action contracts. `v4_checks.py` verifies the trace. |
 | `src/twinhospital/visibility.py` | The input boundary shared by execution and the hospital adapter. |
 | `src/twinhospital/handoff/` | Command-line entry points: `inputs.py` (pack, configure) and `run.py` (provision through report). Also scoring (`ed_metrics.py`, `medication_name_results.py`, `prescription_reference.py`), clinician review (`clinician_review.py`), the fictional ED case (`prepare_synthetic_ed.py`) and the post-hoc physician-time reconstruction (`timeline.py`). |
 | `src/twinhospital/config/` | Provider, data-policy and workflow templates, and the human-speed parameters of the time reconstruction (`timing_parameters.json`). |
@@ -50,7 +51,7 @@ Below, a bare module name such as `clinical.py` is in `src/twinhospital/linked/`
 
 1. `register()` creates the OpenHIS patient and encounter.
 2. `preconsult()` runs the intake condition (A1–A3).
-3. `soap_visit.run_visit` takes over after intake.
+3. The coordinator selects `soap_visit.run_visit` or `soap_visit_v4.run_visit` after intake.
 
 1. `consult()` runs the interview (action `interview`). From its start, every input of the physician, the documentation and prescribing tools and the pharmacist shows the triage vital signs and the released ED results with their values (`soap_visit.release_results`); the intake tool and the patient see none. `end_interview` releases the reassessment wave, and the physician records the diagnosis alone (action `record_diagnosis`).
 2. `document_soa()` drafts S and O as itemized statement lists (`list[string]` per fixed heading) and A as prose under the documentation condition, and the physician confirms them.
@@ -58,7 +59,7 @@ Below, a bare module name such as `clinical.py` is in `src/twinhospital/linked/`
 4. `lock_note()` writes the Plan from the approved order and the disposition, then locks the note.
 5. `close_ed_encounter()` verifies the result (`soap_visit.verified_closure`).
 
-`soap_visit.execution_checks` adds ten trace checks (`soap_visit.CHECKS`).
+`soap_visit.execution_checks` adds ten trace checks (`soap_visit.CHECKS`). V4 also verifies item citations, source links and physician edits. [Cited visit](study/EMERGENCY_V4.md)
 
 ## Run and test
 
@@ -68,6 +69,7 @@ Run `uv sync` from the repository root to install the package and its developmen
 - Tests: from the repository root, run `uv run pytest -q tests` for the full suite, or `uv run pytest -q -m "not slow and not camel" tests` for a fast `emergency-v3` development loop. The tests use fixtures, fake clients and mock HTTP. They need the packages in `pyproject.toml`, but no OpenHIS, model endpoint or MIMIC data.
 - Fictional fixtures cover clinician sheet import, reference alternatives, source catalogue membership, patient reply schemas and reporting of frozen assignments.
 - `tests/fixtures/emergency_v3_golden.json` pins each v3 sweep encounter and the role prompts: model inputs, response schemas, OpenHIS operations and the run record, without clocks. A refactor must leave them unchanged. After an intended change, rerun the sweep with `TH_WRITE_GOLDEN=1` and say why in the commit.
+- `tests/fixtures/emergency_v4_golden.json` pins the cited sweep. Record an intended v4 change with `TH_WRITE_GOLDEN=1` on `tests/test_emergency_v4_design.py` alone, then rerun with recording disabled.
 - `AttemptStatus` defines the wire strings emitted by the encounter and dispatcher. Each value needs an outcome-table entry. `tests/test_runner_record_contract.py` checks the saved JSON fields and types.
 - The batch index names one latest record per assignment. `attempt_view.py` reads it with its batch and lineage position. Amendment selection can also inspect superseded attempts.
 - The v3 sweep uses the study’s primary-treatment and post-signature review protocols. The fast loop covers nine workflows, one for each pair of factor levels. Their zero-based indices sum to a multiple of three. The full suite adds the other 18 workflows.
@@ -104,7 +106,7 @@ These are hard constraints.
 
 Keep these when changing code.
 
-- One treating physician owns every clinical decision and signature in an assignment. In `emergency-v3` the system writes the Plan from the physician's signed choices and locks the note under the physician's account, without a further physician call. AI tools only propose; the physician accepts, edits or rejects. The pharmacist reviews every signed version and returns concerns to the same physician.
+- One treating physician owns every clinical decision and signature in an assignment. In both SOAP designs the system writes the Plan from the physician's signed choices and locks the note under the physician's account, without a further physician call. AI tools only propose; the physician accepts, edits or rejects. The pharmacist reviews every signed version and returns concerns to the same physician.
 - Each role sees only its view of the case:
   - the patient chooses released facts by `fact_id`; its reply is the recorded wording of those facts, or a fixed sentence saying it does not know (`intake.patient_answer`, `agents/patient_agent.py`);
   - the physician sees the opening summary and chart evidence released by time (`chart.py`, `opening_summary.py`, `handoff/ed_workup.py`);
@@ -121,7 +123,7 @@ Keep these when changing code.
 
 ## Changing the workflow
 
-1. Introduce a new design version, for example `emergency-v4`, instead of changing what an existing design does. Runs are labelled by design. `run_batch.code_fingerprint()` hashes the Python source trees for the runner, agents, handoff, results and tools.
+1. Introduce a new design version, for example `emergency-v5`, instead of changing what an existing design does. Runs are labelled by design. `run_batch.code_fingerprint()` hashes the Python source trees for the runner, agents, handoff, results and tools.
 2. Change the order in `agents/coordinator.py` and the stage logic in `clinical.py` or `medication_names.py`. `emergency-v3` keeps its visit in its own module, `soap_visit.run_visit`, which the coordinator hands off to. Keep the condition names in `scenario_design.WORKFLOWS` unless the factor itself changes.
 3. Add trace checks to `scenario_design.execution_checks()` and measures to `handoff/ed_metrics.py`. `emergency-v3` defines its checks in `soap_visit.CHECKS`, which `scenario_design.execution_checks()` adds to every `emergency-v3` run. Then add tests in `tests/`.
 4. Update `study/README.md` (conditions) and `results/README.md` (measures and denominators).

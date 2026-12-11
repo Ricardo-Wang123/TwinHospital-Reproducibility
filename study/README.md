@@ -34,7 +34,7 @@ All three conditions use one prescribing decision and the same hospital formular
 
 The documentation tool in C2 receives only the physician's dictation and the permitted chart fields. C3 gives the tool the complete consultation transcript and the same chart fields. The physician can add an examination finding that was not spoken aloud. The addendum can be empty. Both workflows model accurate transcription using text.
 
-The simulator records the physician's dictation (`clinical_brief`, workflow `brief_to_note`) or addendum (`clinical_addendum`, workflow `postvisit`), the source policy (`documentation_source_policy`), draft versions and the signed note. Dictation, supplementation, review and editing contribute to physician workload. The verifier scores the first complete note against the evidence available to its writer and the locked note against the evidence available to the signing physician. Each version retains its own numerator and denominator.
+The simulator records the physician's dictation (`clinical_brief`, workflow `brief_to_note`) or addendum (`clinical_addendum`, workflow `postvisit`), the source policy (`documentation_source_policy`), draft versions and the signed note. Dictation, supplementation, review and editing contribute to physician workload. The v3 verifier scores the first complete note against the evidence available to its writer and the locked note against the evidence available to the signing physician. Each version retains its own numerator and denominator.
 
 Gładysz et al. (2026, workflows 3–4) describe clinician dictation and full-encounter recording as separate workflows. Palm et al. (2025) evaluate the quality of initial clinical notes.
 
@@ -54,6 +54,10 @@ The [server protocol](EMERGENCY_V3.md) freezes the 27 conditions, action-specifi
 | Plan and lock | After approval, the system writes the Plan from the approved order and the disposition, and the note is locked. The physician makes no further call. |
 
 The physician's chart leaves out the rows that repeat the patient's story and the reports from ED departure. From the consultation start, every input of the physician, the documentation and prescribing tools and the pharmacist shows the triage vital signs and the released ED results with their values; the reassessment results join them when the interview ends. The intake tool and the patient see none. No role receives other patients' histories, and the diagnosis step does not see the option guide. `--prescribing-diagnosis assigned` is the control setting. It prescribes for the assigned ED diagnosis instead of the recorded diagnoses ([assigned-diagnosis control](SOAP_WORKFLOW.md#assigned-diagnosis-control)).
+
+## Emergency-v4
+
+The same 27 conditions run with cited note items. C1 uses the physician's visible dialogue and chart. C2 uses a cited brief and the chart. C3 uses the dialogue, a cited addendum and the chart. The physician reviews each item against its sources. Medication proposals, signatures and pharmacist concerns carry their own citations. The analysis plan is not yet written. [Design and execution checks](EMERGENCY_V4.md)
 
 ## Open work
 
