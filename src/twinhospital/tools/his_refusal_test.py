@@ -14,6 +14,7 @@ from twinhospital.linked.file_lock import acquire_exclusive
 from twinhospital.linked.native_his import (
     ROLE_SETTINGS,
     NativeBlocked,
+    NativeError,
     NativeOpenHISPort,
     NativeRejected,
     digest,
@@ -46,6 +47,13 @@ def require_test_project(project):
         raise ValueError(
             "A matching explicitly configured fictional or refusal smoke instance and dedicated port are required"
         )
+
+
+def native_refusal(exc):
+    """A definite OpenHIS refusal: a success=false body, or an HTTP 4xx status other than 401."""
+    return isinstance(exc, NativeRejected) or (
+        type(exc) is NativeError and re.match(r"HTTP 4\d\d on ", str(exc)) is not None
+    )
 
 
 def row(action, expected, observed, layer, message):
@@ -148,7 +156,9 @@ class BusinessProbes:
         write_private(self.path, state)
         try:
             response = submit()
-        except NativeRejected as exc:
+        except NativeError as exc:
+            if not native_refusal(exc):
+                raise
             after = snapshot()
             require(after == before, "Refusal did not preserve the native record")
             observed, message = "refused", str(exc)

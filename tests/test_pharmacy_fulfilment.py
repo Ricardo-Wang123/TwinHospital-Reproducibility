@@ -27,6 +27,7 @@ from twinhospital.linked.native_his import (
     NativeOpenHISPort,
     NativeRejected,
     NativeTransportError,
+    NativeUnauthorized,
 )
 from twinhospital.linked.native_pharmacy import OPERATORS
 from twinhospital.linked.native_readback import verify_dispensing
@@ -288,6 +289,29 @@ def test_refusal_table_distinguishes_native_evidence_from_bridge_decisions(tmp_p
     source["observations"][1]["readback_verified"] = False
     with pytest.raises(ValueError, match="evidence"):
         refusals.observed_account_rows(source, project)
+
+
+def test_refusal_probe_records_an_http_400_refusal(tmp_path, monkeypatch):
+    from tests.support import pharmacy as support
+
+    original = support.Client.post
+
+    def post(self, path, payload):
+        try:
+            return original(self, path, payload)
+        except NativeRejected:
+            raise NativeError("HTTP 400 on " + path) from None
+
+    monkeypatch.setattr(support.Client, "post", post)
+    pharmacy = Pharmacy(tmp_path / "native")
+    run, _, _ = visit(tmp_path, pharmacy, enabled=False)
+    probe = refusals.BusinessProbes(pharmacy.native, run, emergency.receipt(run, "order.attest")["readback"], "admin")
+    execution = _Execution.for_closed_pharmacy(run, probe)
+    result = execution.perform("refusal.probe", {"action": "pharmacist_names_self"}, "pharmacy_npc")
+    assert result["observed"] == "refused" and result["message"].startswith("HTTP 400")
+    assert not pharmacy.writes
+    assert not refusals.native_refusal(NativeError("HTTP 500 on /x"))
+    assert not refusals.native_refusal(NativeUnauthorized("/x"))
 
 
 def test_split_lots_match_the_original_signed_quantity_before_payment(tmp_path):
