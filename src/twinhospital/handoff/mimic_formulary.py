@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 from collections import defaultdict
 from pathlib import Path
+from typing import BinaryIO, cast
 
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.formulary_search import CODE_SYSTEM, FILENAME, NAME_SYSTEM, SOURCE_FIELDS
@@ -60,7 +61,7 @@ def official_terms(archive):
     with tarfile.open(archive, "r:gz") as package:
 
         def resource(name):
-            return json.load(package.extractfile("package/" + name))
+            return json.load(cast(BinaryIO, package.extractfile("package/" + name)))
 
         info = resource("package.json")
         if (info["name"], info["version"], info["fhirVersions"]) != ("kindlab.fhir.mimic", "1.3.0", ["4.0.1"]):

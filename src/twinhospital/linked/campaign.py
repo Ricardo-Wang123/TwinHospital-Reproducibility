@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import UTC, datetime
+from typing import Any, cast
 
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.outcomes import AttemptStatus
@@ -11,9 +12,15 @@ from twinhospital.linked.workflow_analysis import validate_policy
 def validate_window(policy, *, workers=None, now=None, scenario_design=None):
     now = now or datetime.now(UTC)
     run = {"started_at": now.isoformat(), "workflow_policy_hash": digest(policy)}
-    valid, errors = validate_policy(
-        {"workflow_observation_policy": policy, "scenario_design": scenario_design or policy.get("scenario_design")},
-        run,
+    valid, errors = cast(
+        tuple[dict[str, Any], list[str]],
+        validate_policy(
+            {
+                "workflow_observation_policy": policy,
+                "scenario_design": scenario_design or policy.get("scenario_design"),
+            },
+            run,
+        ),
     )
     if errors:
         raise ValueError("invalid prospective workflow policy: " + ", ".join(errors))

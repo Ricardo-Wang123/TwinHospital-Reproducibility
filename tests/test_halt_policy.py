@@ -7,6 +7,7 @@ from fractions import Fraction
 from math import comb, isclose
 from threading import Event
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -95,7 +96,8 @@ def dispatch(tmp_path, monkeypatch, outcomes, execution_policy, *, plan=None):
         args=SimpleNamespace(workers=1, workflow_policy_data=None),
         config={},
         mapping={},
-        ledger=None,
+        # The patched worker does not consult the ledger.
+        ledger=None,  # pyright: ignore[reportArgumentType]
         batch_root=tmp_path,
         stop_event=Event(),
         specification=spec,
@@ -171,6 +173,7 @@ def test_an_openhis_anomaly_still_halts_at_its_first_occurrence(tmp_path, monkey
     code, category = "openhis_readback_mismatch", "openhis_write_or_readback"
     outcomes = {("first", BASELINE_LABEL): [code], ("next", BASELINE_LABEL): [], ("last", BASELINE_LABEL): []}
     records, stop, calls, events, (halts, anomalies) = dispatch(tmp_path, monkeypatch, outcomes, NEW)
+    stop = cast(dict[str, Any], stop)
     assert calls == [("first", BASELINE_LABEL, 1)]
     assert (stop["category"], stop["reason_code"], stop["case_id"]) == (category, code, "first")
     last = last_records(records)
@@ -224,6 +227,7 @@ def test_any_other_failed_model_call_is_a_model_service_interruption(tmp_path, m
     # An empty reason stands for a run whose code did not record the reason code.
     outcomes = {("first", BASELINE_LABEL): [f"model:{reason}"], ("next", BASELINE_LABEL): []}
     records, stop, calls, events, (halts, _) = dispatch(tmp_path, monkeypatch, outcomes, NEW)
+    stop = cast(dict[str, Any], stop)
     assert calls == [("first", BASELINE_LABEL, 1)] and not recorded(events)
     assert (stop["category"], stop["reason_code"], stop["case_id"]) == (
         "model_service_interruption",
@@ -238,6 +242,7 @@ def test_any_other_failed_model_call_is_a_model_service_interruption(tmp_path, m
 def test_the_first_anomaly_policy_counts_every_failed_model_call_as_a_service_interruption(tmp_path, monkeypatch):
     outcomes = {("first", BASELINE_LABEL): ["model:completion_length_limit"], ("next", BASELINE_LABEL): []}
     records, stop, calls, events, _ = dispatch(tmp_path, monkeypatch, outcomes, OLD)
+    stop = cast(dict[str, Any], stop)
     assert calls == [("first", BASELINE_LABEL, 1)] and not recorded(events)
     assert (stop["category"], stop["reason_code"]) == ("model_service_interruption", "model_service_interruption")
     assert last_records(records)["next"]["status"] == "not_run_workflow_halt"
@@ -252,15 +257,18 @@ def test_a_stopped_model_service_is_an_interruption_under_both_policies():
         "events": [],
     }
     for failures in (None, HaltPolicy(halt_policy()).model_call_failures):
-        assert terminal_anomaly(run, failures)["reason_code"] == "model_service_interruption"
-        assert terminal_anomaly(
-            {
-                **run,
-                "status": "failed",
-                "error_type": "ModelCallError",
-                "model_call_failure_code": "completion_length_limit",
-            },
-            failures,
+        assert cast(dict[str, Any], terminal_anomaly(run, failures))["reason_code"] == "model_service_interruption"
+        assert cast(
+            dict[str, Any],
+            terminal_anomaly(
+                {
+                    **run,
+                    "status": "failed",
+                    "error_type": "ModelCallError",
+                    "model_call_failure_code": "completion_length_limit",
+                },
+                failures,
+            ),
         )["reason_code"] == ("model_service_interruption" if failures is None else "model_output_length_limit")
     assert HaltPolicy({"app_iii_halt_logging": FIRST_ANOMALY}).model_call_failures is None
 
@@ -312,7 +320,10 @@ def test_the_provider_reason_code_tells_an_unusable_response_from_a_failed_servi
         "model_call_failure_code": failure.value.reason_code,
         "events": [],
     }
-    assert terminal_anomaly(run, HaltPolicy(halt_policy()).model_call_failures)["reason_code"] == code
+    assert (
+        cast(dict[str, Any], terminal_anomaly(run, HaltPolicy(halt_policy()).model_call_failures))["reason_code"]
+        == code
+    )
 
 
 def test_a_run_records_the_reason_code_of_the_model_call_that_ended_it(tmp_path):
@@ -332,7 +343,8 @@ def test_a_run_records_the_reason_code_of_the_model_call_that_ended_it(tmp_path)
     from test_soap_visit import SoapActors, SoapHIS, soap_case
 
     class Actors(SoapActors):
-        def session(self, scope, role, family):
+        # The fixture binds the role session used in this halt case.
+        def session(self, scope, role, family):  # pyright: ignore[reportIncompatibleMethodOverride]
             return Truncated(role, family)
 
     directory = FormularyDirectory(catalogue())
@@ -352,15 +364,16 @@ def test_a_run_records_the_reason_code_of_the_model_call_that_ended_it(tmp_path)
         "ModelCallError",
         "completion_length_limit",
     )
-    assert terminal_anomaly(result, HaltPolicy(halt_policy()).model_call_failures)["reason_code"] == (
-        "model_output_length_limit"
-    )
-    assert terminal_anomaly(result)["reason_code"] == "model_service_interruption"
+    assert cast(dict[str, Any], terminal_anomaly(result, HaltPolicy(halt_policy()).model_call_failures))[
+        "reason_code"
+    ] == ("model_output_length_limit")
+    assert cast(dict[str, Any], terminal_anomaly(result))["reason_code"] == "model_service_interruption"
 
 
 def test_a_same_encounter_resume_at_its_limit_still_halts(tmp_path, monkeypatch):
     outcomes = {("paused", BASELINE_LABEL): ["waiting"], ("other", BASELINE_LABEL): []}
     records, stop, calls, events, _ = dispatch(tmp_path, monkeypatch, outcomes, NEW)
+    stop = cast(dict[str, Any], stop)
     limit = technical_attempts.POLICY["maximum_same_encounter_resumes_per_attempt"]
     assert calls.count(("paused", BASELINE_LABEL, 1)) == limit + 1
     assert (stop["category"], stop["reason_code"], stop["dispatch_number"]) == (
@@ -376,6 +389,7 @@ def test_the_rate_breaker_halts_when_one_reason_code_recurs(tmp_path, monkeypatc
     code = "prescription_validation_failed"
     outcomes = {(f"case-{n}", BASELINE_LABEL): [code] if n < 3 else [] for n in range(6)}
     records, stop, calls, events, (halts, anomalies) = dispatch(tmp_path, monkeypatch, outcomes, NEW)
+    stop = cast(dict[str, Any], stop)
     assert calls == [(f"case-{n}", BASELINE_LABEL, 1) for n in range(3)]
     assert {
         key: stop[key]
@@ -444,6 +458,7 @@ def test_the_rate_breaker_halts_when_encounter_anomalies_recur_together(tmp_path
     outcomes.update({(f"case-{n}", BASELINE_LABEL): [code] for n, code in enumerate(SIX_CODES[:4], start=1)})
     outcomes["case-5", BASELINE_LABEL] = []
     records, stop, calls, events, (_, anomalies) = dispatch(tmp_path, monkeypatch, outcomes, NEW)
+    stop = cast(dict[str, Any], stop)
     assert len(calls) == 5 and len(recorded(events)) == 4
     assert (
         stop["breaker_rule"],
@@ -591,13 +606,17 @@ def test_the_rate_breaker_halts_where_the_exact_tail_falls_below_its_bound(codes
             assert first is None, completed
             continue
         index, name, count, settled, tail = expected
-        assert first[0] == index, completed
-        assert (first[1]["breaker_rule"], first[1]["anomaly_attempts"], first[1]["settled_attempts"]) == (
+        assert cast(tuple[int, dict[str, Any]], first)[0] == index, completed
+        assert (
+            cast(tuple[int, dict[str, Any]], first)[1]["breaker_rule"],
+            cast(tuple[int, dict[str, Any]], first)[1]["anomaly_attempts"],
+            cast(tuple[int, dict[str, Any]], first)[1]["settled_attempts"],
+        ) == (
             name,
             count,
             settled,
         )
-        assert isclose(first[1]["tail_probability"], float(tail), rel_tol=1e-9)
+        assert isclose(cast(tuple[int, dict[str, Any]], first)[1]["tail_probability"], float(tail), rel_tol=1e-9)
         halted += 1
     # The sweep crosses the boundary: some sessions halt and some do not.
     assert 0 < halted < 40
@@ -636,6 +655,7 @@ def test_the_halt_policies_classify_anomalies():
 def test_a_batch_frozen_under_the_first_anomaly_policy_halts_as_before(tmp_path, monkeypatch):
     outcomes = {("first", BASELINE_LABEL): ["prescription_validation_failed"], ("next", BASELINE_LABEL): []}
     records, stop, calls, events, (halts, anomalies) = dispatch(tmp_path, monkeypatch, outcomes, OLD)
+    stop = cast(dict[str, Any], stop)
     assert calls == [("first", BASELINE_LABEL, 1)]
     assert (stop["category"], stop["reason_code"]) == (
         "prescription_encoding_or_validation",

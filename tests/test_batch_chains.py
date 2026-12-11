@@ -10,6 +10,7 @@ import threading
 from datetime import UTC
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -533,13 +534,16 @@ def test_a_pause_stops_running_batches_now_or_once_their_runner_starts(tmp_path)
     ended(tmp_path, "fict_p3")  # Ended before the pause and not handled yet.
     chains.pause("implementation_repair")
     request = operator_stop_request(running)
-    assert request["version"] == "operator_stop_v1" and request["reason_code"] == "implementation_repair"
+    assert (
+        cast(dict[str, Any], request)["version"] == "operator_stop_v1"
+        and cast(dict[str, Any], request)["reason_code"] == "implementation_repair"
+    )
     starting = tmp_path / "fict_p2" / "batches" / "fict_p2"
     assert part(chains, "p2")["pause"]["delivered_at"] is None and not starting.exists()
     assert not (tmp_path / "fict_p3" / "batches" / "fict_p3" / "operator_stop.json").exists()
     starting.mkdir(parents=True)
     chains.deliver_pending()
-    assert operator_stop_request(starting)["reason_code"] == "implementation_repair"
+    assert cast(dict[str, Any], operator_stop_request(starting))["reason_code"] == "implementation_repair"
     assert part(chains, "p2")["pause"]["delivered_at"] is not None
     chains.tick()
     third = part(chains, "p3")
@@ -784,7 +788,8 @@ def test_the_endpoint_is_the_vllm_api_or_the_provider_endpoint_and_answers_200_o
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def log_message(self, *args):
+        # The handler intentionally discards all log arguments.
+        def log_message(self, *args):  # pyright: ignore[reportIncompatibleMethodOverride]
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

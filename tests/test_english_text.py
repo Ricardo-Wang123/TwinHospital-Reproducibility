@@ -2,6 +2,9 @@
 
 import importlib.util
 import re
+from importlib.abc import Loader
+from importlib.machinery import ModuleSpec
+from typing import cast
 
 from twinhospital.linked import ed_allergy_review as allergies
 from twinhospital.linked.intake import UNKNOWN_REPLY, intake_summary, patient_answer
@@ -20,9 +23,9 @@ ALLERGY = {
 
 def preparation_script(name):
     path = REPOSITORY_ROOT / "data" / "preparation" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(name, path)
+    spec = cast(ModuleSpec, importlib.util.spec_from_file_location(name, path))
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    cast(Loader, spec.loader).exec_module(module)
     return module
 
 

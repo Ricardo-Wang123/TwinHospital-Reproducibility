@@ -6,6 +6,8 @@ An interrupted ED comparison is closed, its OpenHIS instance reconciled if the b
 result (linked/batch_recovery.py).
 """
 
+from __future__ import annotations
+
 import argparse
 import fcntl
 import json
@@ -20,6 +22,7 @@ from datetime import UTC, datetime
 from getpass import GetPassWarning, getpass
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
@@ -29,12 +32,12 @@ from twinhospital.linked.scenario_design import EMERGENCY_DESIGNS as ED_DESIGNS
 from twinhospital.paths import DEPLOY_DIR, REPOSITORY_ROOT
 
 
-def read(path):
+def read(path: Path) -> Any:
     return json.loads(path.read_bytes())
 
 
 class RunConfig:
-    def __init__(self, path):
+    def __init__(self, path: Path) -> None:
         self.base = path.resolve().parent
         self.fields = read(path)
         self.mode = self.fields["mode"]
@@ -65,29 +68,29 @@ class RunConfig:
         ):
             raise ValueError(f"The HIS URL must be http://127.0.0.1:{port}/api/app.")
 
-    def path(self, key, default=None):
+    def path(self, key: str, default: Path | str | None = None) -> Path:
         value = self.fields.get(key, default)
         if value is None:
             raise ValueError(f"Missing private configuration field: {key}")
         return (self.base / Path(value).expanduser()).resolve()
 
     @property
-    def batch(self):
+    def batch(self) -> Path:
         return self.path("batches") / self.name
 
     @property
-    def deploy(self):
+    def deploy(self) -> Path:
         return self.path("deploy", DEPLOY_DIR / "openhis-experiment")
 
     @property
-    def runtime(self):
+    def runtime(self) -> Path:
         return REPOSITORY_ROOT
 
     @property
-    def credentials(self):
+    def credentials(self) -> Path:
         return self.path("his_credentials", self.deploy / "runtime/accounts/credentials.json")
 
-    def command(self, provider):
+    def command(self, provider: Any) -> list[str]:
         command = [
             sys.executable,
             "-m",
@@ -161,7 +164,7 @@ class RunConfig:
         return [str(x) for x in command]
 
 
-def require_private_location(path, message):
+def require_private_location(path: Path, message: str) -> None:
     """Accept a path outside the repository checkout, or inside it only where Git ignores it."""
     path = Path(path).resolve()
     if not path.is_relative_to(REPOSITORY_ROOT):
@@ -174,7 +177,7 @@ def require_private_location(path, message):
         raise ValueError(message)
 
 
-def save_key(path):
+def save_key(path: Path) -> None:
     require_private_location(path, "Store the API key outside the checkout or in a Git-ignored path.")
     with warnings.catch_warnings():
         warnings.simplefilter("error", GetPassWarning)
@@ -192,12 +195,12 @@ def save_key(path):
     print("API key saved locally with mode 0600.")
 
 
-def require_private_file(path):
+def require_private_file(path: Path) -> None:
     if not path.is_file() or path.stat().st_mode & 0o077:
         raise ValueError(f"A local file with mode 0600 is required: {path.name}")
 
 
-def preflight(config, command, log_path):
+def preflight(config: RunConfig, command: list[str], log_path: Path) -> dict[str, Any]:
     output = subprocess.run([*command, "--dry-run"], cwd=config.runtime, text=True, capture_output=True)
     if output.returncode:
         log_path.write_text(output.stderr, encoding="utf-8")
@@ -220,7 +223,7 @@ def preflight(config, command, log_path):
     return spec
 
 
-def verify_his(config):
+def verify_his(config: RunConfig) -> None:
     require_private_file(config.credentials)
     origin = config.his_url.removesuffix("/api/app")
     for path in ("/api/health", "/actuator/health"):
@@ -235,7 +238,7 @@ def verify_his(config):
     raise ValueError("The isolated OpenHIS health check did not return UP.")
 
 
-def provision_his(config):
+def provision_his(config: RunConfig) -> None:
     manage = config.deploy / "manage.py"
     fixtures = [config.base / path for path in config.fields.get("native_fixtures", [])]
     if any(not path.is_file() for path in fixtures):
@@ -254,7 +257,9 @@ def provision_his(config):
     verify_his(config)
 
 
-def verify_routes(config, provider, provider_file, receipt, *, recover=True):
+def verify_routes(
+    config: RunConfig, provider: Any, provider_file: Path, receipt: Path, *, recover: bool = True
+) -> None:
     from twinhospital.linked.provider import BudgetLedger
 
     models = list(dict.fromkeys([provider["role_model"], *provider["tool_models"].values()]))
@@ -312,7 +317,7 @@ def verify_routes(config, provider, provider_file, receipt, *, recover=True):
         )
 
 
-def status(config):
+def status(config: RunConfig) -> None:
     path = config.batch / "batch_summary.json"
     if not path.is_file():
         print(json.dumps({"batch": config.name, "status": "no_closed_summary"}))
@@ -688,7 +693,7 @@ def _run():
         print(f"Batch summary: {cfg.batch / 'batch_summary.json'}", flush=True)
 
 
-def main():
+def main() -> Any:
     """Return the command result to Python callers and an exit status to console launchers."""
     if __name__ != "__main__" and Path(sys.argv[0]).stem != "twinhospital-run":
         return _run()

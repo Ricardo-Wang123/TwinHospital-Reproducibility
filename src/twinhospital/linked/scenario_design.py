@@ -1,22 +1,28 @@
 """Three clinical tasks crossed within one encounter."""
 
+from __future__ import annotations
+
 from collections import Counter
 from math import isfinite
+from typing import TYPE_CHECKING, Any, cast
 
 from twinhospital.linked.emergency import DESIGN_V3 as EMERGENCY_V3
 from twinhospital.linked.emergency import DESIGNS, SOAP_DESIGNS, named_prescribing_checks
+
+if TYPE_CHECKING:
+    from twinhospital.linked.contracts import TaskCondition
 
 EMERGENCY_DESIGNS = DESIGNS
 INTAKE_DIALOGUE_VERSION = "first_targeted_followup_v1"
 
 
-def design_for(case, requested=None):
+def design_for(case: dict[str, Any], requested: str | None = None) -> str:
     if case.get("encounter_setting") != "emergency" or requested not in (None, EMERGENCY_V3):
         raise ValueError("Expected an emergency-v3 ED case")
     return EMERGENCY_V3
 
 
-def is_emergency(design):
+def is_emergency(design: str | None) -> bool:
     return design in EMERGENCY_DESIGNS
 
 
@@ -29,7 +35,7 @@ WORKFLOWS = {
 BASELINES = {"direct_consultation", "physician_prescribing", "manual_documentation"}
 
 
-def conditions(tool_models, task=None):
+def conditions(tool_models: dict[str, str], task: str | None = None) -> list[TaskCondition]:
     from twinhospital.linked.contracts import TaskCondition
 
     if len(tool_models) != 1 or not next(iter(tool_models.values())):
@@ -43,13 +49,13 @@ def conditions(tool_models, task=None):
     ]
 
 
-def baselines():
+def baselines() -> dict[str, TaskCondition]:
     from twinhospital.linked.contracts import TaskCondition
 
     return {task: TaskCondition(task, flows[0]) for task, flows in WORKFLOWS.items()}
 
 
-def validate_conditions(selected):
+def validate_conditions(selected: dict[str, TaskCondition]) -> None:
     if set(selected) != set(WORKFLOWS) or any(
         condition.task != task or condition.workflow not in WORKFLOWS[task] for task, condition in selected.items()
     ):
@@ -59,13 +65,13 @@ def validate_conditions(selected):
         raise ValueError("Keep one AI tool model fixed across the encounter.")
 
 
-def effort_plan():
+def effort_plan() -> dict[str, Any]:
     from twinhospital.results.summarize_paid_runs import heldout_effort_plan
 
     return heldout_effort_plan()
 
 
-def completed_calls(run):
+def completed_calls(run: dict[str, Any]) -> list[dict[str, Any]]:
     normalized = {
         e["call_sequence"]
         for e in run.get("events", [])
@@ -83,7 +89,7 @@ def completed_calls(run):
     ]
 
 
-def lookup_superseded_calls(calls, events):
+def lookup_superseded_calls(calls: list[dict[str, Any]], events: list[dict[str, Any]]) -> set[int] | None:
     """The prescribing calls that an emergency-v2 catalogue lookup superseded, or None when a lookup record fails.
 
     medication_names.choose writes one medication_names_looked_up event per lookup. The event supersedes the call
@@ -140,7 +146,7 @@ def lookup_superseded_calls(calls, events):
     return superseded
 
 
-def deferred_ed_proposal(attempt):
+def deferred_ed_proposal(attempt: Any) -> dict[str, Any] | None:
     if attempt.get("physician_finalization", {}).get("decision") == "defer":
         suggestion = attempt.get("ai_response", {})
         for proposal in (
@@ -153,7 +159,7 @@ def deferred_ed_proposal(attempt):
     return None
 
 
-def physician_selected_prescription(response, candidate):
+def physician_selected_prescription(response: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any] | None:
     """An explicit acceptance refers to the exact candidate shown on that turn."""
     if (
         response.get("decision") == "accept"
@@ -362,7 +368,7 @@ V3_EXECUTION_CHECKS = {
 }
 
 
-def execution_checks(run, profile, models):
+def execution_checks(run: dict[str, Any], profile: dict[str, Any], models: dict[str, Any]) -> dict[str, bool]:
     from twinhospital.linked.actors import TOOL_ROLES
     from twinhospital.linked.contracts import WorkflowFailure
     from twinhospital.linked.medication_names import decision_names, verified_medication_names
@@ -562,7 +568,7 @@ def execution_checks(run, profile, models):
     return checks
 
 
-def elapsed_seconds(run, start, end):
+def elapsed_seconds(run: dict[str, Any], start: dict[str, Any] | None, end: dict[str, Any] | None) -> float | None:
     if not (
         start
         and end
@@ -579,12 +585,14 @@ def elapsed_seconds(run, start, end):
     if type(seq) is not int or type(last) is not int or seq >= last:
         return None
     x, y = start.get("elapsed_seconds"), end.get("elapsed_seconds")
-    if all(type(v) in (int, float) and isfinite(v) for v in (x, y)) and 0 <= x <= y:
-        return y - x
+    if all(type(v) in (int, float) and isfinite(cast(float, v)) for v in (x, y)) and 0 <= cast(float, x) <= cast(
+        float, y
+    ):
+        return cast(float, y) - cast(float, x)
     return None
 
 
-def first_review_submission(run):
+def first_review_submission(run: dict[str, Any]) -> dict[str, Any] | None:
     events = run.get("events", [])
     for index, event in enumerate(events):
         if event["event"] == "prescription_submitted_for_review":
@@ -621,7 +629,7 @@ def first_review_submission(run):
     return None
 
 
-def elapsed_intervals(run, *, actual_submission=False):
+def elapsed_intervals(run: dict[str, Any], *, actual_submission: bool = False) -> dict[str, Any]:
     from twinhospital.linked.contracts import digest
 
     events = run.get("events", [])
@@ -695,7 +703,7 @@ def elapsed_intervals(run, *, actual_submission=False):
     return intervals
 
 
-def ed_review_work(run):
+def ed_review_work(run: dict[str, Any]) -> dict[str, Any]:
     from twinhospital.linked.contracts import digest
 
     events = run.get("events", [])
@@ -770,7 +778,7 @@ def ed_review_work(run):
     )
 
 
-def measurements(run, *, version=None):
+def measurements(run: dict[str, Any], *, version: int | None = None) -> dict[str, Any]:
     if version is None:
         version = 3 if is_emergency(run.get("scenario_design")) else 2
     activities = run.get("activities", [])

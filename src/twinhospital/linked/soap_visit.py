@@ -10,6 +10,16 @@ and the note lock. This module holds what is new in emergency-v2. The stages reu
 encounter engine in clinical.py and the name-based prescribing in medication_names.py.
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any, cast
+
+from twinhospital.linked.contracts import TaskCondition
+
+if TYPE_CHECKING:
+    from twinhospital.linked.clinical import _Execution
+
 import json
 from collections import Counter
 from copy import deepcopy
@@ -239,7 +249,7 @@ def _row_refs(rows):
     return sorted(refs)
 
 
-def physician_chart(case, chart):
+def physician_chart(case: Any, chart: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return the chart that OpenHIS imports in emergency-v2, and a record of what it leaves out.
 
     A chart row of kind ed_collateral_history that shares a source with a patient fact repeats the
@@ -294,7 +304,7 @@ def physician_chart(case, chart):
     }
 
 
-def problem_list(diagnoses):
+def problem_list(diagnoses: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Number the physician's diagnoses p1..pn, primary first, otherwise in the recorded order."""
     ordered = sorted(diagnoses, key=lambda row: row.get("primary") is not True)
     return [
@@ -310,7 +320,7 @@ def problem_list(diagnoses):
     ]
 
 
-def assigned_problem(target):
+def assigned_problem(target: dict[str, Any]) -> dict[str, Any]:
     return {
         "problem_id": ASSIGNED_PROBLEM_ID,
         "code": target["code"],
@@ -320,7 +330,7 @@ def assigned_problem(target):
     }
 
 
-def problem_line(problem):
+def problem_line(problem: Any) -> str:
     parts = [problem["problem_id"], problem["code"], problem["display"]]
     if "certainty" in problem:
         parts.append(problem["certainty"])
@@ -329,18 +339,18 @@ def problem_line(problem):
     return " | ".join(" ".join(str(part).split()) for part in parts)
 
 
-def record_hashes(artifacts):
+def record_hashes(artifacts: dict[str, Any]) -> dict[str, Any]:
     return {
         "diagnoses": digest(artifacts["recorded_problems"]),
         "note": digest(artifacts["confirmed_soa_note"]["content"]),
     }
 
 
-def prescribing_inputs(execution):
+def prescribing_inputs(execution: _Execution) -> dict[str, Any]:
     """The record each prescribing input carries: diagnoses, the confirmed note, and their hashes."""
     artifacts = execution.result["artifacts"]
     note = artifacts["confirmed_soa_note"]
-    inputs = {
+    inputs: dict[str, Any] = {
         "prescribing_record": {
             "recorded_problems": deepcopy(artifacts["recorded_problems"]),
             "confirmed_note": {"version": note["version"], "text": note["content"]["text"]},
@@ -363,7 +373,7 @@ def prescribing_inputs(execution):
     return inputs
 
 
-def finish_role_input(base, role, contract, setting):
+def finish_role_input(base: dict[str, Any], role: str, contract: dict[str, Any], setting: str) -> None:
     """Apply the emergency-v2 texts to a role input that the emergency-v1 engine has built.
 
     The engine appends instructions to the contract text, so the contract is replaced in place.
@@ -459,19 +469,25 @@ def _block(text):
     return "\n".join(line.rstrip() for line in text.strip().splitlines())
 
 
-def render_note(sections, problems):
+def render_note(sections: Any, problems: list[dict[str, Any]]) -> str:
     lines = ["Subjective:"]
     for heading in SUBJECTIVE:
-        lines += [heading + ":", *(f"- {item}" for item in _clean_items(sections["Subjective"][heading]))]
+        lines += [
+            heading + ":",
+            *(f"- {item}" for item in cast(list[str], _clean_items(sections["Subjective"][heading]))),
+        ]
     lines.append("Objective:")
     for heading in OBJECTIVE:
-        lines += [heading + ":", *(f"- {item}" for item in _clean_items(sections["Objective"][heading]))]
+        lines += [
+            heading + ":",
+            *(f"- {item}" for item in cast(list[str], _clean_items(sections["Objective"][heading]))),
+        ]
     lines += ["Assessment:", *(problem_line(problem) for problem in problems), _block(sections["Assessment"])]
     lines += ["Plan:", PLAN_PENDING]
     return "\n".join(lines)
 
 
-def normalized_note_content(content, problems):
+def normalized_note_content(content: dict[str, Any], problems: list[dict[str, Any]]) -> dict[str, Any]:
     """Render the structured sections into the note text. A supplied text must equal the rendering."""
     if (
         set(content) - {"sections", "source_sequences", "text"}
@@ -490,7 +506,7 @@ def normalized_note_content(content, problems):
     }
 
 
-def note_errors(content, problems):
+def note_errors(content: dict[str, Any], problems: list[dict[str, Any]]) -> list[str]:
     if (
         not isinstance(content, dict)
         or not _valid_sections(content.get("sections"))
@@ -499,7 +515,10 @@ def note_errors(content, problems):
         return [NOTE_SECTIONS_ERROR]
     for block_name, headings in (("Subjective", SUBJECTIVE), ("Objective", OBJECTIVE)):
         for heading in headings:
-            if any(_item_has_soap_heading(item) for item in _clean_items(content["sections"][block_name][heading])):
+            if any(
+                _item_has_soap_heading(item)
+                for item in cast(list[str], _clean_items(content["sections"][block_name][heading]))
+            ):
                 return [NOTE_TEXT_ERROR]
     sections = emergency.soap_sections(content["text"], preserve_text=True)
     if (
@@ -511,7 +530,7 @@ def note_errors(content, problems):
     return []
 
 
-def note_fact_input(facts):
+def note_fact_input(facts: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "documentation_facts": facts,
         "documentation_fact_instruction": (
@@ -524,7 +543,7 @@ def note_fact_input(facts):
     }
 
 
-def plan_text(problems, rationales, disposition):
+def plan_text(problems: list[dict[str, Any]], rationales: list[dict[str, Any]], disposition: dict[str, Any]) -> str:
     names = {}
     for row in rationales:
         names.setdefault(row["problem_id"], []).append(row["name"])
@@ -539,7 +558,13 @@ def plan_text(problems, rationales, disposition):
     return "\n".join(lines)
 
 
-def locked_content(confirmed, problems, rationales, order, disposition):
+def locked_content(
+    confirmed: Any,
+    problems: list[dict[str, Any]],
+    rationales: list[dict[str, Any]],
+    order: dict[str, Any],
+    disposition: dict[str, Any],
+) -> dict[str, Any]:
     """The locked note: the confirmed S, O and A text and the Plan written from the approved decisions."""
     pending = "\nPlan:\n" + PLAN_PENDING
     if not confirmed["text"].endswith(pending):
@@ -555,7 +580,7 @@ def locked_content(confirmed, problems, rationales, order, disposition):
 # Visit -----------------------------------------------------------------------------------------------
 
 
-def run_visit(execution, conditions):
+def run_visit(execution: _Execution, conditions: dict[str, TaskCondition]) -> None:
     """Steps 2-8 of the emergency-v2 visit, after registration and intake."""
     from twinhospital.linked.medication_names import sign_and_review
 
@@ -571,12 +596,14 @@ def run_visit(execution, conditions):
         "recorded_problems": deepcopy(execution.result["artifacts"]["recorded_problems"]),
     }
     document_soa(execution, conditions["documentation"], transcript, consultation)
-    sign_and_review(execution, deepcopy(execution.consultation_record), conditions["prescription"])
+    sign_and_review(
+        execution, deepcopy(cast(dict[str, Any], execution.consultation_record)), conditions["prescription"]
+    )
     lock_note(execution)
     execution.close_ed_encounter()
 
 
-def _without_source_refs(value):
+def _without_source_refs(value: Any) -> Any:
     """A record as chart pages show it: source references stay in the trace."""
     if isinstance(value, dict):
         return {
@@ -589,7 +616,7 @@ def _without_source_refs(value):
     return value
 
 
-def release_results(execution, stage):
+def release_results(execution: _Execution, stage: str) -> None:
     """Show the ED results of a release with their values in every later clinical input.
 
     The rows are read back from OpenHIS. The chart copies of the patient's story and the closing results
@@ -628,19 +655,20 @@ def release_results(execution, stage):
     )
 
 
-def result_records(block):
+def result_records(block: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
     """Expand the tables of a released block into (section, record) pairs, one per row."""
     for table in block.get("tables", []):
         for record in emergency.table_records(table):
             yield table["section"], record
 
 
-def end_interview(execution, reason):
+def end_interview(execution: _Execution, reason: str) -> None:
     """Close the patient interview, then release the reassessment results (step 2 to step 3)."""
     if (
         execution.longitudinal_allergy
         and "consultation" not in execution.allergy_disclosed
-        and execution.scenario_conditions["preconsult"].workflow == "direct_consultation"
+        and cast(dict[str, TaskCondition], execution.scenario_conditions)["preconsult"].workflow
+        == "direct_consultation"
     ):
         execution.ask_patient(
             "doctor", "The consultation is ending. Add your allergy history.", "consultation", volunteer_allergy=True
@@ -654,12 +682,14 @@ def end_interview(execution, reason):
     execution.release_reassessment_wave()
 
 
-def consult(execution):
+def consult(execution: _Execution) -> dict[str, Any]:
     """Step 2, the interview, and step 3, the diagnosis recorded by the physician alone."""
     from twinhospital.linked.medication_names import lookup_key
 
     execution.open_consultation()
-    if "ed_diagnostic_reports" in execution.case["his_initial"] and "ed_diagnostic_directory" not in execution.history:
+    if "ed_diagnostic_reports" in execution.case["his_initial"] and "ed_diagnostic_directory" not in cast(
+        dict[str, Any], execution.history
+    ):
         execution.open_ed_diagnostic_directory()
     interviewing, require_diagnosis = True, False
     turn = execution.consultation_interactions_used
@@ -697,15 +727,15 @@ def consult(execution):
                 execution.event("ed_history_source_exhausted", query_hash=key, physician_call=call)
                 stop = "no_new_information"
             else:
-                before = len(execution.history["queried_pages"])
+                before = len(cast(dict[str, Any], execution.history)["queried_pages"])
                 execution.read_history(response, phase)
-                status = (execution.history.get("last_query_feedback") or {}).get("status")
+                status = (cast(dict[str, Any], execution.history).get("last_query_feedback") or {}).get("status")
                 if status in {"already_visible", "no_recorded_result", "invalid_request"}:
                     exhausted.add(key)
                 found = (
                     status == "visible"
-                    and len(execution.history["queried_pages"]) > before
-                    and bool(execution.history["queried_pages"][-1]["page"]["records"])
+                    and len(cast(dict[str, Any], execution.history)["queried_pages"]) > before
+                    and bool(cast(dict[str, Any], execution.history)["queried_pages"][-1]["page"]["records"])
                 )
                 no_progress = 0 if found else no_progress + 1
                 if no_progress >= 4:
@@ -744,7 +774,7 @@ def consult(execution):
             require_diagnosis = True
 
 
-def record_diagnosis(execution, response):
+def record_diagnosis(execution: _Execution, response: dict[str, Any]) -> dict[str, Any]:
     """Save the physician's diagnoses through the existing consultation record and number the problems.
 
     Only the diagnoses that OpenHIS records become problems that a medication can cite. A names-only run
@@ -761,7 +791,7 @@ def record_diagnosis(execution, response):
         for e in execution.events
     ):
         raise WorkflowFailure("OpenHIS holds no record of the physician diagnosis.")
-    diagnoses = execution.consultation_record.get("diagnoses") or []
+    diagnoses = cast(dict[str, Any], execution.consultation_record).get("diagnoses") or []
     if execution.diagnosis_catalogue:
         diagnoses = [row for row in diagnoses if all_mapped([row], execution.diagnosis_catalogue)]
     problems = problem_list(diagnoses)
@@ -799,7 +829,9 @@ def _with_allergy_history(execution, content):
     return content
 
 
-def document_soa(execution, condition, transcript, consultation):
+def document_soa(
+    execution: _Execution, condition: TaskCondition, transcript: list[dict[str, Any]], consultation: dict[str, Any]
+) -> None:
     """Step 4: draft the S, O and A sections under the documentation condition; the physician confirms them."""
     from twinhospital.linked.clinical import NOTE_FINALIZATION_POLICY
     from twinhospital.linked.scenario_design import DOCUMENTATION_SOURCE_VERSION
@@ -810,7 +842,7 @@ def document_soa(execution, condition, transcript, consultation):
     transcript = deepcopy(transcript)
     ex.verify_physician_transcript(transcript)
     sequences = [row.get("sequence") for row in transcript]
-    if any(type(n) is not int for n in sequences) or sequences != sorted(set(sequences)):
+    if any(type(n) is not int for n in sequences) or sequences != sorted(cast(set[int], set(sequences))):
         raise WorkflowFailure("transcript sequences must be unique and increasing")
     problems = artifacts["recorded_problems"]
     note_id = ex.prefix + ":note"
@@ -1077,7 +1109,7 @@ def document_soa(execution, condition, transcript, consultation):
         }
 
 
-def lock_note(execution):
+def lock_note(execution: _Execution) -> None:
     """Step 7: the system writes the Plan from the approved order and the signed disposition; the note is locked."""
     from twinhospital.linked.medication_names import verified_medication_names
 
@@ -1097,7 +1129,7 @@ def lock_note(execution):
             artifacts["ed_disposition"],
         ),
     )
-    version = ex.note_state["version"]
+    version = cast(dict[str, Any], ex.note_state)["version"]
     if version != confirmed["version"]:
         raise WorkflowFailure("The note changed after its confirmation.")
     state = ex.perform(
@@ -1159,7 +1191,7 @@ def lock_note(execution):
 # Closure -----------------------------------------------------------------------------------------------
 
 
-def verified_disposition(run, order, patient, encounter):
+def verified_disposition(run: dict[str, Any], order: dict[str, Any], patient: str, encounter: str) -> dict[str, Any]:
     """The disposition signed with the approved names, stored as its own locked OpenHIS record."""
     artifacts = run["artifacts"]
     approved = artifacts["medication_name_versions"][-1]
@@ -1211,7 +1243,7 @@ def verified_disposition(run, order, patient, encounter):
     }
 
 
-def locked_note_check(run, order=None):
+def locked_note_check(run: dict[str, Any], order: dict[str, Any] | None = None) -> dict[str, Any]:
     """Compare the locked note with the recorded diagnoses, the confirmed note and the signed plan."""
     artifacts = run["artifacts"]
     body = emergency.stored_note_body(receipt(run, "note.attest")["readback"])
@@ -1221,7 +1253,7 @@ def locked_note_check(run, order=None):
         artifacts["confirmed_soa_note"]["content"],
         artifacts["prescribing_problems"],
         artifacts["approved_medication_rationales"],
-        order,
+        cast(dict[str, Any], order),
         artifacts["ed_disposition"],
     )
     locked = emergency.soap_sections(body.get("text"), preserve_text=True)
@@ -1248,7 +1280,7 @@ def locked_note_check(run, order=None):
     }
 
 
-def verified_closure(run):
+def verified_closure(run: dict[str, Any]) -> dict[str, Any]:
     from twinhospital.linked.medication_names import ENDPOINT, verified_medication_names
 
     patient, encounter = emergency.registered_encounter(run)
@@ -1294,7 +1326,7 @@ def _mentions(items, needles):
     return False
 
 
-def execution_checks(run):
+def execution_checks(run: dict[str, Any]) -> dict[str, bool]:
     """Checks 1-6 and 8-11 of study/SOAP_WORKFLOW.md. Missing evidence fails a check.
 
     Every call is scanned, including calls whose response failed validation: their inputs reached a model.
@@ -1629,7 +1661,7 @@ def execution_checks(run):
     return results
 
 
-def documentation_observed(run, doc, calls):
+def documentation_observed(run: dict[str, Any], doc: dict[str, Any], calls: list[dict[str, Any]]) -> bool:
     """The documentation condition, observed in the order of emergency-v2: S, O and A before prescribing."""
     events = run.get("events", [])
     artifacts = run.get("artifacts", {})
@@ -1655,7 +1687,7 @@ def documentation_observed(run, doc, calls):
             and writers[0].get("model_family") == doc["model_family"]
             and writers[0]["observation"].get("recorded_problems") == problems
         )
-        writer = writers[0] if ok else None
+        writer = cast(dict[str, Any], writers[0] if ok else None)
         if ok and doc["workflow"] == "brief_to_note":
             brief = briefs[0]["response"].get("content") if len(briefs) == 1 else None
             ok = (

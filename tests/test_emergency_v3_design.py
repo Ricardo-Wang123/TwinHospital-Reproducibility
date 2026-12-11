@@ -7,6 +7,7 @@ import re
 from copy import deepcopy
 from itertools import product
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -140,7 +141,7 @@ def golden_parts(run):
 
 def check_golden(name, parts):
     """Compare with the recorded digests. TH_WRITE_GOLDEN=1 records them instead, after an intended change."""
-    data = json.loads(GOLDEN.read_text(encoding="utf-8")) if GOLDEN.exists() else {"digests": {}}
+    data: dict[str, Any] = json.loads(GOLDEN.read_text(encoding="utf-8")) if GOLDEN.exists() else {"digests": {}}
     if os.environ.get("TH_WRITE_GOLDEN") == "1":
         data["note"] = (
             "SHA-256 digests of the emergency-v3 encounters on the fictional ED case and of the role "

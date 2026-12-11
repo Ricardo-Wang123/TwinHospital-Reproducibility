@@ -4,7 +4,10 @@ import importlib.util
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from importlib.abc import Loader
+from importlib.machinery import ModuleSpec
 from threading import Event
+from typing import Any, cast
 
 import pytest
 
@@ -15,9 +18,9 @@ from twinhospital.paths import DEPLOY_DIR
 def manage(tmp_path, monkeypatch):
     file = DEPLOY_DIR / "openhis-experiment/manage.py"
     monkeypatch.setenv("TH_OPENHIS_PROJECT", "twinhospital-exp-smoke-fixture")
-    spec = importlib.util.spec_from_file_location("fixture_manage", file)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    spec = cast(ModuleSpec, importlib.util.spec_from_file_location("fixture_manage", file))
+    module: Any = importlib.util.module_from_spec(spec)
+    cast(Loader, spec.loader).exec_module(module)
     module.HERE = tmp_path
     return module
 

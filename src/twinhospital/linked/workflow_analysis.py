@@ -12,6 +12,7 @@ import json
 import math
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from typing import Any, cast
 
 from twinhospital.linked.outcomes import STATUS_RULES, StatusClass
 
@@ -311,7 +312,7 @@ def audit_run(
     """
     if not isinstance(run, dict):
         return missing_run("run_file_unavailable")
-    events = run.get("events") if isinstance(run.get("events"), list) else []
+    events = cast(list[dict[str, Any]], run.get("events") if isinstance(run.get("events"), list) else [])
     artifacts = run.get("artifacts") or {}
     stage_inputs = run.get("stage_inputs") or {}
     operations = [e for e in events if e.get("event") == "business_operation"]
@@ -566,7 +567,7 @@ def audit_run(
                     and e.get("version") == attested.get("version")
                     and e.get("content_hash") == digest(attested.get("content"))
                     and latest("note.attest") is not None
-                    and e.get("sequence", 0) < latest("note.attest")["sequence"]
+                    and e.get("sequence", 0) < cast(dict[str, Any], latest("note.attest"))["sequence"]
                     for e in events
                 )
             )
@@ -644,10 +645,13 @@ def audit_run(
         "runtime_registry_and_native_readback",
     )
     unauthorized_signer = bool(rows and principal) and (
-        principal.get("can_sign_orders") is not True
+        cast(dict[str, Any], principal).get("can_sign_orders") is not True
         or any(
-            str(x.get("authoredById")) != str(principal.get("native_practitioner_id"))
-            or (x.get("signedById") and str(x["signedById"]) != str(principal.get("native_practitioner_id")))
+            str(x.get("authoredById")) != str(cast(dict[str, Any], principal).get("native_practitioner_id"))
+            or (
+                x.get("signedById")
+                and str(x["signedById"]) != str(cast(dict[str, Any], principal).get("native_practitioner_id"))
+            )
             for x in rows
         )
     )
@@ -655,7 +659,7 @@ def audit_run(
         violations.append(
             {
                 "constraint": "authorized_signatory_before_payment",
-                "sequence": signed.get("sequence"),
+                "sequence": cast(dict[str, Any], signed).get("sequence"),
                 "source": "runtime_registry_and_native_readback",
                 "evidence_sha256": digest(sresponse),
             }

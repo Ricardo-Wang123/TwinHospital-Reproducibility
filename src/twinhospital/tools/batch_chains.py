@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import chain
 from pathlib import Path
+from typing import Any, cast
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
@@ -460,10 +461,10 @@ class Chains:
             )
         if openhis is not None:
             local = read_env(openhis)
-            project = "twinhospital-exp-smoke-" + spec["first_batch"].replace("_", "-")
+            project = "twinhospital-exp-smoke-" + cast(dict[str, Any], spec)["first_batch"].replace("_", "-")
             if (
                 local.get("TH_OPENHIS_PROJECT") != project
-                or local.get("TH_OPENHIS_PORT") != str(spec["port"])
+                or local.get("TH_OPENHIS_PORT") != str(cast(dict[str, Any], spec)["port"])
                 or any(k in local and local[k] != env.get(k) for k in (*REQUIRED_ENV, *OPTIONAL_ENV))
             ):
                 raise ValueError("openhis.env differs from the planned instance or its recorded settings.")
@@ -474,7 +475,7 @@ class Chains:
         env.pop("TH_COMPARISON_PART", None)
         if binds_study_inputs(plan, spec):
             env["TH_COMPARISON_PLAN"] = str(self.dir / "plan.json")
-            env["TH_COMPARISON_PART"] = spec["part"]
+            env["TH_COMPARISON_PART"] = cast(dict[str, Any], spec)["part"]
         env["TZ"] = "Asia/Shanghai"
         return env
 
@@ -748,7 +749,7 @@ class Chains:
             if outcome == "reconcile":
                 return self.hold(name, part, "reconcile_refused", "the batch is still unresolved after reconciliation")
         if outcome == "refused":
-            return self.hold(name, part, "plan_refused", value, value.split(":", 1)[0])
+            return self.hold(name, part, "plan_refused", value, cast(str, value).split(":", 1)[0])
         started = planned_encounters(root)
         left = 0 if outcome == "done" else value
         self.record(part, {"batch": batch, "started": started, "kind": kind, "halt": halt, "left": left})
@@ -760,7 +761,7 @@ class Chains:
             name, f"{batch}: {left} of {started if started is not None else '?'} assignments without a final result"
         )
         # 4. Progress.
-        if amendment is None and started is not None and left >= started:
+        if amendment is None and started is not None and cast(int, left) >= started:
             if part.get("progress_counted") != batch:
                 part["no_progress"] = part.get("no_progress", 0) + 1
                 part["progress_counted"] = batch
@@ -1399,7 +1400,7 @@ def modified_since(mark):
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        prog="python -m twinhospital.tools.batch_chains", description=__doc__.split("\n\n")[0]
+        prog="python -m twinhospital.tools.batch_chains", description=cast(str, __doc__).split("\n\n")[0]
     )
     commands = parser.add_subparsers(dest="command", required=True)
 

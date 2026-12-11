@@ -9,6 +9,7 @@ from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from typing import TYPE_CHECKING, Any, cast
 
 import requests
 
@@ -277,8 +278,23 @@ def outcome(code, message, *, native_path=None):
     return {"resourceType": "OperationOutcome", "issue": [issue]}
 
 
+if TYPE_CHECKING:
+
+    class _BridgeServer(ThreadingHTTPServer):
+        authorization: bytes
+        assignment: tuple[str, str]
+        port: Any
+        base_url: str
+        definitions: dict[str, Any]
+        routes: dict[str, str]
+
+
 class _Handler(BaseHTTPRequestHandler):
-    def log_message(self, *_args):
+    # The bridge installs its handler only on its configured HTTP server.
+    server: "_BridgeServer"  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    # The handler intentionally discards all log arguments.
+    def log_message(self, *_args):  # pyright: ignore[reportIncompatibleMethodOverride]
         pass  # The experiment journals evidence without HTTP credentials.
 
     def reply(self, status, body):
@@ -451,7 +467,7 @@ class _FhirPort:
 @contextmanager
 def fhir_workflow(port, *, case_id, run_id):
     """Scope an actual loopback HTTP bridge to one execution assignment."""
-    with ThreadingHTTPServer(("127.0.0.1", 0), _Handler) as server:
+    with cast("_BridgeServer", ThreadingHTTPServer(("127.0.0.1", 0), _Handler)) as server:
         authorization = "Bearer " + secrets.token_urlsafe(32)
         server.authorization = authorization.encode()
         server.assignment = (case_id, run_id)

@@ -17,6 +17,7 @@ import os
 import zipfile
 from collections import Counter
 from pathlib import Path
+from typing import cast
 
 VERSION = "note_extract_arrival_v1"
 PREFIX = "mimic-iv-ext-note-extract-1.0/"
@@ -147,7 +148,7 @@ def trim(archive_path, cohort, output):
             field, kept_values = row_filter or (None, None)
             for row in table_rows(archive, name, columns + ((field,) if field else ())):
                 case_id = linked.get(row["hadm_id"])
-                if case_id and (field is None or row[field] in kept_values):
+                if case_id and (field is None or row[field] in cast(set[str], kept_values)):
                     cases[case_id][section].append(
                         {column: row[column] for column in columns if row[column] not in ("", None)}
                     )
@@ -184,7 +185,7 @@ def trim(archive_path, cohort, output):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=cast(str, __doc__).splitlines()[0])
     parser.add_argument("--archive", type=Path, required=True, help="mimic-iv-ext-note-extract-1.0.zip")
     parser.add_argument("--cohort", type=Path, required=True, help="Cohort folder with reference.private.json")
     parser.add_argument("--output", type=Path, required=True, help="Evaluator-only JSON to write")

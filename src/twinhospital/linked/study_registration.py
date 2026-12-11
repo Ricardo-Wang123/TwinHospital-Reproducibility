@@ -8,6 +8,7 @@ import shutil
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 
 from twinhospital.linked import batch_recovery, provider_profile
 from twinhospital.linked.linked_acceptance import GROUPS, READER_DESIGN_VERSION, linked_profiles
@@ -288,11 +289,11 @@ def register_amendment(plan_path, amendment):
     native = NativePartitionPlan(path)
     registration = pin(path, None)
     require(registration is not None, "Register the study before an amendment.")
-    declaration = read(registration["declaration"])
+    declaration = read(cast(dict[str, Any], registration)["declaration"])
     require(plan["release_root"] != str(REPOSITORY_ROOT), "Run the amendment registration from the amendment release.")
     registered = release_evidence(chain.dir, plan, native.sha256, root=Path(plan["release_root"]))
     require(all(declaration.get(k) == v for k, v in registered.items()), "Registered release or receipts changed.")
-    rule = batch_recovery.AMENDMENTS.get(amendment)
+    rule = cast(dict[str, Any], batch_recovery.AMENDMENTS.get(amendment))
     require(rule is not None, f"Unknown code amendment: {amendment}")
     folder = amendment_folder(path, amendment)
     release = amendment_release_evidence(folder, native.sha256)
@@ -309,7 +310,7 @@ def register_amendment(plan_path, amendment):
         "version": AMENDMENT_VERSION,
         "plan_tag": plan["tag"],
         "plan_sha256": native.sha256,
-        "registration_sha256": registration["sha256"],
+        "registration_sha256": cast(dict[str, Any], registration)["sha256"],
         "amendment": amendment,
         "change": rule["change"],
         "rerun": rule["rerun"],
@@ -323,7 +324,8 @@ def register_amendment(plan_path, amendment):
     target = folder / AMENDMENT_DECLARATION
     with chain.locked_state() as state:
         require(
-            state.get("study_registration_sha256") == registration["sha256"], "Registered declaration hash changed."
+            state.get("study_registration_sha256") == cast(dict[str, Any], registration)["sha256"],
+            "Registered declaration hash changed.",
         )
         pinned = state.setdefault("study_amendments", {})
         if target.exists():
@@ -376,7 +378,9 @@ def amendment_binding(plan_path, plan, spec):
     recovery batch runs from its amendment release."""
     if plan["release_root"] == str(REPOSITORY_ROOT):
         return None
-    declared = ((spec.get("linked_acceptance") or {}).get("assignment_plan") or {}).get("code_amendment") or {}
+    declared = cast(
+        dict[str, Any], ((spec.get("linked_acceptance") or {}).get("assignment_plan") or {}).get("code_amendment") or {}
+    )
     require(
         batch_recovery.is_recovery(spec) and declared.get("id"),
         "Outside the registered release only a recovery batch under a registered code amendment may run.",
@@ -406,12 +410,12 @@ def check_amendment(plan_path, spec):
         declared is not None and named is not None,
         "A code amendment in the registered study requires its registered amendment record.",
     )
-    record, checksum = pinned_amendment(plan_path, declared["id"])
+    record, checksum = pinned_amendment(plan_path, cast(dict[str, Any], declared)["id"])
     release = record["amendment_release"]
     require(
         named
         == {
-            "id": declared["id"],
+            "id": cast(dict[str, Any], declared)["id"],
             "sha256": checksum,
             **{key: release[key] for key in ("git_commit", "archive_sha256", "code_manifest_sha256")},
         }
@@ -548,7 +552,7 @@ def bind(spec, args, config):
         and config.get("data_policy") == read(route["data_policy"]),
         "Configured provider or data policy changed.",
     )
-    spec["study_comparison"] = {**evidence, "registration_sha256": binding["sha256"]}
+    spec["study_comparison"] = {**evidence, "registration_sha256": cast(dict[str, Any], binding)["sha256"]}
     if amendment:
         design["study_amendment"] = amendment
     spec["formal_experiment"] = design["counts_as_formal_experiment"] = True

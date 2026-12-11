@@ -3,6 +3,7 @@
 import json
 from copy import deepcopy
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 import requests
@@ -130,7 +131,8 @@ def test_cached_page_enables_explicit_choices_without_another_identical_lookup(r
     extra = {"choose_visible": [], "next_page": [query("alpha", offset=1)], "new_query": [query("beta")]}[route]
     decision = {"action": action, "medication_names": [selected], "reason": "fixture choice"}
     ex = SearchExecution([query("alpha", "absent"), query(" ABSENT ", "ALPHA"), *extra, decision])
-    result = medication_names.choose(ex, role, {"action": action}, phase="fixture")
+    # The fixture implements the prescribing operations exercised here.
+    result = medication_names.choose(ex, role, {"action": action}, phase="fixture")  # pyright: ignore[reportArgumentType]
     assert result == decision and len(ex.reads) == 2 + len(extra)
     (reuse,) = (e for e in ex.events if e["event"] == "medication_name_search_reused")
     assert reuse["role"] == role and reuse["call_sequence"] == 2 and reuse["available_count"] == 1
@@ -146,7 +148,8 @@ def test_cached_page_enables_explicit_choices_without_another_identical_lookup(r
 def test_stubborn_query_fails_without_fabricating_a_decision(design, reads, reuse):
     ex = SearchExecution([query("absent")] * 3, design)
     with pytest.raises(TechnicalWorkflowFailure) as error:
-        medication_names.choose(ex, "rx_ai", {"action": "propose_medication_names"}, phase="fixture")
+        # The fixture implements the prescribing operations exercised here.
+        medication_names.choose(ex, "rx_ai", {"action": "propose_medication_names"}, phase="fixture")  # pyright: ignore[reportArgumentType]
     assert error.value.reason_code == "repeated_formulary_lookup"
     assert len(ex.reads) == reads and len(ex.calls) == 3
     assert sum(e["event"] == "medication_name_search_reused" for e in ex.events) == reuse
@@ -155,7 +158,8 @@ def test_stubborn_query_fails_without_fabricating_a_decision(design, reads, reus
 def test_distinct_searches_have_a_finite_budget():
     ex = SearchExecution([query(f"unknown{i}") for i in range(medication_names.V3_FORMULARY_REQUEST_LIMIT + 1)])
     with pytest.raises(clinical.WorkflowFailure, match="limit"):
-        medication_names.choose(ex, "rx_ai", {"action": "propose_medication_names"}, phase="fixture")
+        # The fixture implements the prescribing operations exercised here.
+        medication_names.choose(ex, "rx_ai", {"action": "propose_medication_names"}, phase="fixture")  # pyright: ignore[reportArgumentType]
     assert len(ex.reads) == 12 and ex.events[-1]["event"] == "medication_name_search_limit_reached"
 
 
@@ -180,10 +184,10 @@ def test_binding_repair_requires_an_explicit_original_row_and_preserves_other_me
     }
     assert medication_names.response_errors(obs, original) == []  # proposal pending independent confirmation
     patch = medication_names.v3_binding_correction(obs, original)
-    assert patch["candidate_problem_ids"] == {"Alpha": ["p1", "p2"]}
-    assert patch["preserve_problem_ids"] == {"Beta": "p3"}
+    assert cast(dict[str, Any], patch)["candidate_problem_ids"] == {"Alpha": ["p1", "p2"]}
+    assert cast(dict[str, Any], patch)["preserve_problem_ids"] == {"Beta": "p3"}
     prompted = {**obs, "primary_binding_confirmation": patch}
-    schema = vllm.response_format(messages(prompted))
+    schema = cast(dict[str, Any], vllm.response_format(messages(prompted)))
     for chosen in rows[:2]:
         explicit = {**original, "medications": [chosen, rows[2]]}
         validate(explicit, schema)
@@ -262,7 +266,7 @@ def test_patient_responds_with_only_released_facts_or_unknown(ids):
         "patient_memory": {"patient_facts": [{"fact_id": i} for i in ids]},
     }
     messages = [{"role": "user", "content": json.dumps(observation)}]
-    schema = Draft202012Validator(vllm.response_format(messages))
+    schema = Draft202012Validator(cast(dict[str, Any], vllm.response_format(messages)))
 
     def answer(selected, unknown):
         return {"action": "answer", "expressed_fact_ids": selected, "unanswered": unknown}
@@ -285,7 +289,7 @@ def test_medication_history_and_catalogue_have_distinct_v3_actions():
         "medication_rationale_sources": {"fact": "Fixture evidence"},
         "available_chart_sections": ["historical_orders"],
     }
-    schema = Draft202012Validator(vllm.response_format(messages(observation)))
+    schema = Draft202012Validator(cast(dict[str, Any], vllm.response_format(messages(observation))))
     lookup = {"action": "read_history", "section": "formulary", "term": "ExampleMed", "offset": 0, "limit": 5}
     assert not schema.is_valid(lookup)
     assert schema.is_valid({**lookup, "section": "historical_orders"})

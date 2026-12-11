@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from typing import cast
 
 from test_medication_names import MODELS
 from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, profile_for, soap_runner, visit_order_holds
@@ -10,7 +11,7 @@ from twinhospital.handoff.prescription_reference import PrescriptionReference, c
 from twinhospital.linked import soap_visit
 from twinhospital.linked.chart import HistoryChart
 from twinhospital.linked.contracts import digest
-from twinhospital.linked.formulary_search import directory_for_case
+from twinhospital.linked.formulary_search import FormularyDirectory, directory_for_case
 from twinhospital.linked.linked_acceptance import linked_profiles
 from twinhospital.linked.run_batch import validate_diagnosis_mapping
 from twinhospital.linked.scenario_design import EMERGENCY_V3, execution_checks
@@ -23,7 +24,7 @@ def read(path):
 def test_the_written_files_agree(tmp_path):
     case = fictional.write(tmp_path)
     path = tmp_path / "cases" / f"{fictional.CASE_ID}.json"
-    directory = directory_for_case(read(path), path)
+    directory = cast(FormularyDirectory, directory_for_case(read(path), path))
     catalog = read(tmp_path / "catalog.json")
     assert digest(catalog) == directory.mapping_hash and set(catalog) == set(directory.products)
     assert read(tmp_path / "manifest.json")["cases"][0]["case_hash"] == digest(case)
@@ -102,7 +103,7 @@ class FictionalActors(SoapActors):
 def test_the_case_completes_the_three_diagonal_workflows(tmp_path):
     case = fictional.write(tmp_path / "case")
     path = tmp_path / "case" / "cases" / f"{fictional.CASE_ID}.json"
-    directory = directory_for_case(read(path), path)
+    directory = cast(FormularyDirectory, directory_for_case(read(path), path))
     profiles, _ = linked_profiles(MODELS["tool_models"], factorial=True, scenario_design=EMERGENCY_V3)
     for label, conditions in (diagonal(profiles, level) for level in range(3)):
         runner = soap_runner(tmp_path / label, directory=directory)

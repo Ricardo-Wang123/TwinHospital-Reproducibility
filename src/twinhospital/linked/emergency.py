@@ -2,6 +2,8 @@
 
 import json
 import re
+from collections.abc import Callable
+from typing import Any, Literal, Never, cast, overload
 
 DESIGN_V3 = "emergency-v3"
 DESIGNS = SOAP_DESIGNS = (DESIGN_V3,)
@@ -387,7 +389,7 @@ def chart_citation_candidates(tables, quote):
             for field in ("display", "lab_comment_raw"):
                 if isinstance(value := row.get(field), str):
                     candidates.extend(re.split(r"(?<=[.!?。！？;])\s+", value))
-    ranked = {}
+    ranked: dict[str, tuple[bool, int]] = {}
     for candidate in [*fragments, *candidates]:
         candidate = " ".join(candidate.split())
         if 4 <= len(candidate) <= 420:
@@ -395,7 +397,7 @@ def chart_citation_candidates(tables, quote):
             shared = keywords.intersection(re.findall(r"\w+", normalized))
             if normalized in attempted or len(shared) > 1:
                 ranked[candidate] = (normalized in attempted, len(shared))
-    return sorted(ranked, key=ranked.get, reverse=True)
+    return sorted(ranked, key=cast(Callable[[str], tuple[bool, int]], ranked.get), reverse=True)
 
 
 def check_findings(required, findings, sources, sources_consulted, *, allow_question_limits=False):
@@ -894,14 +896,22 @@ def note_order_disposition_check(text, codes, disposition, *, exact_medication_n
     }
 
 
-def require(condition, message):
+@overload
+def require(condition: Literal[False], message: str) -> Never: ...
+
+
+@overload
+def require(condition: object, message: str) -> None: ...
+
+
+def require(condition: object, message: str) -> None:
     if not condition:
         from twinhospital.linked.contracts import WorkflowFailure
 
         raise WorkflowFailure("ED closure: " + message)
 
 
-def receipt(run, operation, field=None, identity=None):
+def receipt(run, operation, field=None, identity=None) -> dict[str, Any]:
     for event in reversed(run["events"]):
         if event.get("event") != "business_operation" or event.get("operation") != operation:
             continue

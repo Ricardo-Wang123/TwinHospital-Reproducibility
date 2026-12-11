@@ -1,6 +1,7 @@
 """Project source-note facts into the ED intake and prescribing views."""
 
 import re
+from typing import Any
 
 from twinhospital.handoff.ed_workup import source_ref
 
@@ -213,7 +214,7 @@ def attach_index_note(case, note):
             "verbatim": quote,
             "kind": kind,
         }
-        row = {
+        row: dict[str, Any] = {
             "kind": "ed_collateral_history" if kind in ("patient", "prior_history") else "ed_diagnostic_finding",
             "display": value if kind == "patient" else labels[kind] + " " + value,
             "status": "documented",

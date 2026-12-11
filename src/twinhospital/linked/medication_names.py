@@ -1,5 +1,15 @@
 """Select and attest exact formulary names in the ED medication-list pilot."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, cast
+
+from twinhospital.linked.contracts import TaskCondition
+from twinhospital.linked.formulary_search import FormularyDirectory
+
+if TYPE_CHECKING:
+    from twinhospital.linked.clinical import _Execution
+
 from copy import deepcopy
 
 from twinhospital.linked import ed_destination, medication_rationale, soap_visit
@@ -29,7 +39,7 @@ LOOKUP_INSTRUCTION = (
 )
 
 
-def decision_names(response):
+def decision_names(response: dict[str, Any]) -> list[str] | None:
     if "medications" not in response:
         return response.get("medication_names")
     rows = response["medications"]
@@ -40,7 +50,7 @@ def decision_names(response):
     )
 
 
-def available_decision_names(response, observation):
+def available_decision_names(response: dict[str, Any], observation: dict[str, Any]) -> list[str] | None:
     names = decision_names(response)
     if (
         isinstance(names, list)
@@ -53,13 +63,13 @@ def available_decision_names(response, observation):
     return None
 
 
-def preserved_choices(response, observation):
+def preserved_choices(response: dict[str, Any], observation: dict[str, Any]) -> Any:
     """emergency-v2 format corrections keep each valid problem binding and a valid signed disposition."""
     problems = observation["allowed_problem_ids"]
     rows = response.get("medications") if isinstance(response.get("medications"), list) else []
     bindings = {
         row["name"]: row["problem_id"]
-        for row in rows
+        for row in cast(list[dict[str, Any]], rows)
         if isinstance(row, dict)
         and isinstance(row.get("name"), str)
         and isinstance(row.get("problem_id"), str)
@@ -78,7 +88,7 @@ def preserved_choices(response, observation):
     return choices
 
 
-def v3_binding_correction(observation, response):
+def v3_binding_correction(observation: dict[str, Any], response: dict[str, Any]) -> dict[str, Any] | None:
     """Offer the physician all original rows for each repeated name, without choosing a binding."""
     if (
         observation.get("scenario_design") != EMERGENCY_V3
@@ -125,7 +135,7 @@ def v3_binding_correction(observation, response):
     }
 
 
-def lookup_key(request):
+def lookup_key(request: dict[str, Any]) -> tuple[Any, ...] | None:
     def text(key):
         return " ".join(str(request.get(key) or "").casefold().split())
 
@@ -143,7 +153,9 @@ def lookup_key(request):
     return None
 
 
-def bound_response_errors(observation, response, problems):
+def bound_response_errors(
+    observation: dict[str, Any], response: dict[str, Any], problems: list[dict[str, Any]]
+) -> list[str]:
     """emergency-v2 proposals and signatures: each name cites a recorded problem; the signature adds the disposition."""
     action = observation["action"]
     signing = action == "sign_medication_names"
@@ -199,7 +211,7 @@ def bound_response_errors(observation, response, problems):
     return []
 
 
-def response_errors(observation, response):
+def response_errors(observation: dict[str, Any], response: dict[str, Any]) -> list[str]:
     action = observation["action"]
     answer = response.get("action")
     binding = (
@@ -227,7 +239,11 @@ def response_errors(observation, response):
     kept = correction.get("preserve_problem_ids") or {}
     rebound = [
         row["name"]
-        for row in (response.get("medications") if isinstance(response.get("medications"), list) else [])
+        for row in (
+            cast(list[dict[str, Any]], response.get("medications"))
+            if isinstance(response.get("medications"), list)
+            else []
+        )
         if isinstance(row, dict)
         and isinstance(row.get("name"), str)
         and row["name"] in kept
@@ -402,9 +418,11 @@ def _v3_formulary_page(execution, response, role, phase, cache, reused, availabl
     return pages, feedback
 
 
-def choose(execution, role, observation, *, phase, family=None):
+def choose(
+    execution: _Execution, role: str, observation: dict[str, Any], *, phase: str, family: str | None = None
+) -> dict[str, Any]:
     """Keep lookup candidates local to the current prescribing decision."""
-    directory = execution.medication_directory
+    directory = cast(FormularyDirectory, execution.medication_directory)
     page_cache, reused_pages, search_requests = {}, set(), 0
     binding_requested = False
     available = set(observation.get("available_medication_names", ()))
@@ -538,7 +556,7 @@ def choose(execution, role, observation, *, phase, family=None):
             return response
 
 
-def lookup_page(directory, name):
+def lookup_page(directory: Any, name: str) -> dict[str, Any]:
     """The catalogue page for a name the prescriber wrote; its first word is the fallback query."""
     for query in dict.fromkeys((name, *terms(name)[:1])):
         try:
@@ -550,10 +568,10 @@ def lookup_page(directory, name):
     return {"query": name, "offset": 0, "page_size": PAGE_SIZE, "total": 0, "names": []}
 
 
-def issue_names(execution, version_id, names):
+def issue_names(execution: _Execution, version_id: str, names: list[str]) -> None:
     # Use the first exact match in the frozen directory when a name labels multiple products.
     codes = {}
-    for code, product in execution.medication_directory.products.items():
+    for code, product in cast(FormularyDirectory, execution.medication_directory).products.items():
         if product["name"] in names:
             codes.setdefault(product["name"], code)
     execution.perform(
@@ -563,7 +581,9 @@ def issue_names(execution, version_id, names):
     execution.perform("order.attest", {"order_id": version_id, "signatory_id": registry["signatory_id"]})
 
 
-def prescribing_context(execution, consultation, condition):
+def prescribing_context(
+    execution: _Execution, consultation: dict[str, Any], condition: TaskCondition
+) -> dict[str, Any]:
     execution.verify_prescribing_coverage()
     execution.activity_stage = "prescription"
     context = {"consultation": deepcopy(consultation), **soap_visit.prescribing_inputs(execution)}
@@ -598,7 +618,7 @@ def prescribing_context(execution, consultation, condition):
     return context
 
 
-def sign_and_review(execution, consultation, condition):
+def sign_and_review(execution: _Execution, consultation: dict[str, Any], condition: TaskCondition) -> dict[str, Any]:
     context = prescribing_context(execution, consultation, condition)
     versions = execution.result["artifacts"].setdefault("medication_name_versions", [])
     execution.result["artifacts"]["medication_name_review_protocol"] = medication_rationale.PROTOCOL
@@ -621,7 +641,7 @@ def sign_and_review(execution, consultation, condition):
         if (
             not names
             or len(set(names)) != len(names)
-            or not set(names) <= execution.medication_directory.orderable_names
+            or not set(names) <= cast(FormularyDirectory, execution.medication_directory).orderable_names
         ):
             raise TechnicalWorkflowFailure(
                 "prescription_validation_failed",
@@ -743,7 +763,7 @@ def sign_and_review(execution, consultation, condition):
     raise WorkflowFailure("The medication-name list has no final pharmacist approval")
 
 
-def verified_medication_names(run, patient, encounter):
+def verified_medication_names(run: dict[str, Any], patient: str, encounter: str) -> dict[str, Any]:
     """Verify that native signed orders match the final physician and pharmacist decisions."""
     versions = run["artifacts"]["medication_name_versions"]
     calls = {call["sequence"]: call for call in run["calls"]}
@@ -814,8 +834,10 @@ def verified_medication_names(run, patient, encounter):
             )
         previous = vid
     require(
-        run["artifacts"]["approved_medication_names"] == names
-        and run["artifacts"]["final_prescription"] == {"items": [{"name": n} for n in names]},
+        # The review check requires a nonempty signed version list.
+        run["artifacts"]["approved_medication_names"] == names  # pyright: ignore[reportUnboundVariable]
+        # The review check requires a nonempty signed version list.
+        and run["artifacts"]["final_prescription"] == {"items": [{"name": n} for n in names]},  # pyright: ignore[reportUnboundVariable]
         "final medication names differ from the approved version",
     )
     if protocol == medication_rationale.PROTOCOL:
@@ -823,10 +845,13 @@ def verified_medication_names(run, patient, encounter):
             run["artifacts"].get("approved_medication_rationales") == versions[-1]["medication_rationales"],
             "final medication rationales differ from the approved version",
         )
-    return verified_native_names(run, patient, encounter, previous, names)
+    # The review check requires a nonempty signed version list.
+    return verified_native_names(run, patient, encounter, previous, names)  # pyright: ignore[reportUnboundVariable]
 
 
-def verified_native_names(run, patient, encounter, previous, names):
+def verified_native_names(
+    run: dict[str, Any], patient: str, encounter: str, previous: Any, names: list[str]
+) -> dict[str, Any]:
     """Bind signed names to issued OpenHIS product rows for this patient and encounter."""
     draft = receipt(run, "order.save", "order_id", previous)
     issued = receipt(run, "order.attest", "order_id", previous)

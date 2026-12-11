@@ -114,5 +114,6 @@ def matched_stage_effort(runs, task, baseline, *, analysis_plan=None):
             "max_history_difference_minutes": max(history_means, default=None),
         }
         if analysis_plan is not None:
-            result[assisted]["bootstrap"] = matched_effort_interval(means_by_history, groups, analysis_plan)
+            # The grouped bootstrap branch builds the group map.
+            result[assisted]["bootstrap"] = matched_effort_interval(means_by_history, groups, analysis_plan)  # pyright: ignore[reportPossiblyUnboundVariable]
     return result

@@ -8,6 +8,7 @@ JSON embedded in a string is inspected without changing its representation.
 import json
 import math
 import re
+from typing import Any
 
 FORBIDDEN_VISIBLE = frozenset(
     {
@@ -53,7 +54,7 @@ def _reject_constant(value):
     raise ValueError("non-finite number in serialized visible input")
 
 
-def assert_visible(value):
+def assert_visible(value: Any) -> None:
     """Reject hidden/reference fields and non-JSON values; never mutate inputs."""
     if isinstance(value, dict):
         for key, item in value.items():

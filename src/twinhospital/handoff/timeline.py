@@ -32,6 +32,7 @@ import re
 import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
+from typing import cast
 
 from twinhospital.linked.emergency import NOTE_HEADINGS, table_records
 from twinhospital.linked.scenario_design import BASELINES, WORKFLOWS
@@ -1187,7 +1188,7 @@ def run_files(paths):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(description=cast(str, __doc__).split("\n\n")[0])
     parser.add_argument(
         "runs", nargs="+", help="run.json files or folders, or terminal batch directories with --final-batches"
     )
@@ -1255,8 +1256,9 @@ def main(argv=None):
     if calibration:
         result["calibration"] = calibration
     if args.final_batches:
-        result["final_batch_coverage"] = dict(coverage)
-    args.output.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        # The final-batches branch creates the coverage counter.
+        result["final_batch_coverage"] = dict(coverage)  # pyright: ignore[reportPossiblyUnboundVariable]
+    cast(Path, args.output).write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     unclassified = sorted({k for s in summaries for k in s["unclassified"]["keys"]})
     print(
         json.dumps(

@@ -12,6 +12,7 @@ import fcntl
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 
 from twinhospital.linked.batch_observation import capture_summary, deployment_metadata
 from twinhospital.linked.native_his import digest, write_private
@@ -125,7 +126,7 @@ def reconcile_batch(batch_root, specification, db, *, now=None):
         write_private(meta_path, {**closed, "reconciliation": record})
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
         summary["native_observation"] = {
-            **capture_summary(root),
+            **cast(dict[str, Any], capture_summary(root)),
             "reconciliation": {key: value for key, value in record.items() if key != "requests"}
             | {"requests": len(evidence)},
         }

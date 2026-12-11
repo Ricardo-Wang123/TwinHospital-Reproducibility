@@ -9,9 +9,11 @@ import os
 import sqlite3
 import time
 import uuid
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import requests
@@ -42,7 +44,7 @@ PROXY_AUTH_RETRY_POLICY = {
 }
 
 
-def transient_proxy_auth(status, error):
+def transient_proxy_auth(status: int, error: Any) -> bool:
     return (
         status == PROXY_AUTH_RETRY_POLICY["http_status"]
         and isinstance(error, dict)
@@ -130,7 +132,7 @@ GENERATION_POLICY_V12["model_parameter_overrides"]["kimi-k2.6"] = {
 GENERATION_POLICY_V12["model_parameter_overrides"]["qwen3-30b-a3b"].update(thinking=False, temperature=0.6)
 
 
-def validate_generation_policy(config):
+def validate_generation_policy(config: dict[str, Any]) -> dict[str, Any]:
     if provider_profile.is_explicit(config):
         return provider_profile.validate(config)
     if config.get("generation_policy") not in (
@@ -152,7 +154,7 @@ def validate_generation_policy(config):
     return deepcopy(config["generation_policy"])
 
 
-def generation_settings(config, role, model):
+def generation_settings(config: dict[str, Any], role: str, model: str) -> dict[str, Any]:
     if provider_profile.is_explicit(config):
         return provider_profile.settings(config, role, model, TOOLS)
     policy = validate_generation_policy(config)
@@ -213,7 +215,7 @@ def generation_settings(config, role, model):
     return result
 
 
-def configured_prices(config):
+def configured_prices(config: dict[str, Any]) -> dict[str, Any]:
     if provider_profile.is_explicit(config):
         provider_profile.validate(config)
         return deepcopy(config["pricing_cny_per_million_tokens"])
@@ -229,7 +231,9 @@ class DataPolicyError(RuntimeError):
 
 
 class ModelCallError(RuntimeError):
-    def __init__(self, message, *, request_id=None, retryable=False, reason_code=None):
+    def __init__(
+        self, message: str, *, request_id: str | None = None, retryable: bool = False, reason_code: str | None = None
+    ) -> None:
         super().__init__(message)
         self.request_id = request_id
         self.retryable = retryable
@@ -239,7 +243,7 @@ class ModelCallError(RuntimeError):
 class ProviderUnavailable(ModelCallError):
     """Required model service unavailable; not proof of an account-wide outage."""
 
-    def __init__(self, message, *, request_id=None):
+    def __init__(self, message: str, *, request_id: str | None = None) -> None:
         super().__init__(message, request_id=request_id, retryable=True, reason_code="provider_unavailable")
 
 
@@ -247,7 +251,7 @@ PROVIDER_FROZEN_CODE = "ModelArts.81006"
 PROVIDER_FROZEN_REASON = "provider_resource_frozen_" + PROVIDER_FROZEN_CODE
 
 
-def private_json(path, value):
+def private_json(path: Path | str, value: Any) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -263,7 +267,7 @@ class BudgetLedger:
     discounted cache/night prices; the vendor invoice remains authoritative.
     """
 
-    def __init__(self, path, cap_cny=1000):
+    def __init__(self, path: Path | str, cap_cny: float | None = 1000) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         cap = 0 if cap_cny is None else int(round(float(cap_cny) * 1_000_000))
@@ -299,7 +303,7 @@ class BudgetLedger:
     def _db(self):
         return sqlite3.connect(self.path, timeout=30)
 
-    def authorize_cap(self, cap_cny, *, authorization):
+    def authorize_cap(self, cap_cny: float, *, authorization: dict[str, Any]) -> dict[str, Any]:
         """Explicit, audited user change; preserve every past call and charge."""
         if (
             not isinstance(authorization, dict)
@@ -336,7 +340,9 @@ class BudgetLedger:
                 db.execute("UPDATE ledger_metadata SET value='' WHERE key='halt_reason'")
         return self.summary()
 
-    def reserve(self, request_id, amount, *, case_id, role, model, health_probe=False):
+    def reserve(
+        self, request_id: str, amount: float, *, case_id: str, role: str, model: str, health_probe: bool = False
+    ) -> None:
         if health_probe and (case_id != "provider_health_probe" or role != "provider_probe"):
             raise ValueError("recovery probes cannot contain clinical work")
         units = math.ceil(amount * 1_000_000)
@@ -375,7 +381,7 @@ class BudgetLedger:
                 raise ProviderUnavailable("provider resource frozen; no request sent")
             raise BudgetExceeded(denied)
 
-    def halt_provider(self, request_id, error_code):
+    def halt_provider(self, request_id: str, error_code: str) -> None:
         """Stop the current multi-model protocol when a required service freezes.
 
         This shared dispatch gate does not assert that other models on the same
@@ -398,7 +404,15 @@ class BudgetLedger:
                 db.execute("UPDATE ledger_metadata SET value='true' WHERE key='halted'")
                 db.execute("UPDATE ledger_metadata SET value=? WHERE key='halt_reason'", (PROVIDER_FROZEN_REASON,))
 
-    def recover_provider(self, *, recovery_id, config_sha256, probes_by_model, evidence, config=None):
+    def recover_provider(
+        self,
+        *,
+        recovery_id: str,
+        config_sha256: str,
+        probes_by_model: dict[str, str],
+        evidence: dict[str, Any],
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Resume a declared configuration after every model has a healthy probe.
 
         Preserve all failures, charges and the budget. This only clears a provider
@@ -469,7 +483,7 @@ class BudgetLedger:
             db.execute("UPDATE ledger_metadata SET value='' WHERE key='halt_reason'")
         return self.summary()
 
-    def dispatch_delay(self, *, scope, minimum_interval):
+    def dispatch_delay(self, *, scope: str, minimum_interval: float) -> float:
         """Atomically grant one start or return a delay, shared by all workers.
 
         Future slots are not prebooked: delayed workers must recheck, preventing
@@ -489,7 +503,9 @@ class BudgetLedger:
             db.execute("INSERT OR REPLACE INTO provider_dispatch VALUES(?,?,?)", (scope, now + interval, interval))
         return 0.0
 
-    def settle(self, request_id, *, amount=None, status, usage=None):
+    def settle(
+        self, request_id: str, *, amount: float | None = None, status: Any, usage: dict[str, Any] | None = None
+    ) -> None:
         over_reservation = False
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -515,12 +531,12 @@ class BudgetLedger:
         if over_reservation:
             raise BudgetExceeded("provider usage exceeded reserved upper bound; stop for investigation")
 
-    def identity(self):
+    def identity(self) -> dict[str, Any]:
         with self._db() as db:
             ledger_id = db.execute("SELECT value FROM ledger_metadata WHERE key='ledger_id'").fetchone()[0]
         return {"ledger_id": ledger_id, "resolved_path": str(self.path.resolve())}
 
-    def summary(self):
+    def summary(self) -> dict[str, Any]:
         with self._db() as db:
             cap = db.execute("SELECT cap FROM settings").fetchone()[0]
             charged, reserved, count = db.execute(
@@ -545,7 +561,7 @@ class BudgetLedger:
         }
 
 
-def check_data_policy(data_kind, policy, endpoint, *, formal=False):
+def check_data_policy(data_kind: str, policy: dict[str, Any], endpoint: str, *, formal: bool = False) -> dict[str, Any]:
     if data_kind == "synthetic_independent":
         return {
             "authorization_basis": "independent_synthetic_material",
@@ -625,7 +641,15 @@ def check_data_policy(data_kind, policy, endpoint, *, formal=False):
 
 
 class BudgetedTransport:
-    def __init__(self, config, ledger, evidence_dir, *, key=None, http_session=None):
+    def __init__(
+        self,
+        config: dict[str, Any],
+        ledger: BudgetLedger,
+        evidence_dir: Path,
+        *,
+        key: str | None = None,
+        http_session: Any = None,
+    ) -> None:
         self.config = deepcopy(config)
         self.ledger = ledger
         self.evidence_dir = Path(evidence_dir)
@@ -734,17 +758,17 @@ class BudgetedTransport:
 
     def complete(
         self,
-        messages,
+        messages: Sequence[Mapping[str, Any]],
         *,
-        model,
-        case_id,
-        role,
-        data_kind,
-        config_id=None,
-        run_id=None,
-        max_completion_tokens=None,
-        provider_probe=False,
-    ):
+        model: str,
+        case_id: str,
+        role: str,
+        data_kind: str,
+        config_id: str | None = None,
+        run_id: str | None = None,
+        max_completion_tokens: int | None = None,
+        provider_probe: bool = False,
+    ) -> tuple[dict[str, Any], str]:
         if provider_probe and (
             data_kind != "synthetic_independent"
             or case_id != "provider_health_probe"
@@ -856,7 +880,7 @@ class BudgetedTransport:
                     timeout=(self.connect_timeout, self.timeout) if self.connect_timeout is not None else self.timeout,
                     verify=True,
                     allow_redirects=False,
-                    **({"stream": True} if self.stream else {}),
+                    **cast(dict[str, Any], {"stream": True} if self.stream else {}),
                 )
                 record["http_status"] = response.status_code
                 if self.stream and response.status_code == 200:

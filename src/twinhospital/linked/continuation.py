@@ -7,14 +7,14 @@ import os
 import time
 import zlib
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Never, Self, cast
 
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.file_lock import acquire_exclusive
@@ -34,16 +34,21 @@ POLICY = {
 
 
 class EncounterDeferred(RuntimeError):
-    def __init__(self, issue):
+    def __init__(self, issue: dict[str, Any]) -> None:
         super().__init__("Encounter is waiting for retry")
         self.issue = deepcopy(issue)
 
 
 class _EncounterReplay:
-    def __init__(self, path, identity, *, retry_output_limit=False):
+    if TYPE_CHECKING:
+
+        def _load(self) -> dict[str, Any]: ...
+        def _save_step(self) -> None: ...
+
+    def __init__(self, path: Path | str, identity: dict[str, Any], *, retry_output_limit: bool = False) -> None:
         self.path = Path(path)
         self.resuming = self.path.exists()
-        self.data = (
+        self.data: dict[str, Any] = (
             self._load()
             if self.resuming
             else {
@@ -78,7 +83,7 @@ class _EncounterReplay:
         self.data["segments"] += 1
         self._save_step()
 
-    def invoke(self, kind, request, function, metadata=None):
+    def invoke(self, kind: str, request: Any, function: Callable[..., Any], metadata: Any = None) -> Any:
         self.last_entry = None
         request_hash = digest(request)
         if self.position < len(self.data["entries"]):
@@ -144,8 +149,8 @@ class _EncounterReplay:
                 "role": request["role"],
                 "name": request["observation"]["action"],
                 "execution_segment": self.data["segments"],
-                "elapsed_start_seconds": started - self.clock_origin,
-                "elapsed_end_seconds": time.monotonic() - self.clock_origin,
+                "elapsed_start_seconds": started - cast(float, self.clock_origin),
+                "elapsed_end_seconds": time.monotonic() - cast(float, self.clock_origin),
             }
             self.data["interruptions"].append(issue)
             self._save_step()
@@ -169,8 +174,8 @@ class _EncounterReplay:
                 "role": request["context"]["role"],
                 "name": request["operation"],
                 "execution_segment": self.data["segments"],
-                "elapsed_start_seconds": started - self.clock_origin,
-                "elapsed_end_seconds": time.monotonic() - self.clock_origin,
+                "elapsed_start_seconds": started - cast(float, self.clock_origin),
+                "elapsed_end_seconds": time.monotonic() - cast(float, self.clock_origin),
             }
             self.data["interruptions"].append(issue)
             self._save_step()
@@ -199,7 +204,7 @@ class _EncounterReplay:
                 self._save_step()
         return deepcopy(value)
 
-    def observe_event(self, row):
+    def observe_event(self, row: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         transient = row["event"] in {"provider_retry_queued", "native_registration_retry_queued", "run_failed"} or (
             row["event"] == "role_call" and row.get("status") == "waiting_retry"
         )
@@ -217,7 +222,7 @@ class _EncounterReplay:
         return row, False
 
     @staticmethod
-    def record_error(exc):
+    def record_error(exc: Any) -> dict[str, Any]:
         row = {"type": type(exc).__name__, "parse_metadata": deepcopy(getattr(exc, "parse_metadata", None))}
         if isinstance(exc, json.JSONDecodeError):
             row.update(msg=exc.msg, doc=exc.doc, pos=exc.pos)
@@ -228,17 +233,18 @@ class _EncounterReplay:
         return row
 
     @staticmethod
-    def raise_recorded(row):
+    def raise_recorded(row: dict[str, Any]) -> Never:
         if row["type"] == "JSONDecodeError":
             exc = json.JSONDecodeError(row["msg"], row["doc"], row["pos"])
         elif row["type"] == "DuplicateJSONKeyError":
             exc = DuplicateJSONKeyError(row["doc"])
         else:
             exc = ResponseBoundaryError(row["response"], row["reason"])
-        exc.parse_metadata = deepcopy(row.get("parse_metadata"))
+        # Replay restores the parse metadata attached by the transport.
+        exc.parse_metadata = deepcopy(row.get("parse_metadata"))  # pyright: ignore[reportAttributeAccessIssue]
         raise exc
 
-    def factory(self, original):
+    def factory(self, original: Any) -> Any:
         continuation = self
 
         class Factory:
@@ -295,7 +301,7 @@ class _EncounterReplay:
 
         return Factory()
 
-    def backend(self, original):
+    def backend(self, original: Any) -> Any:
         continuation = self
 
         class Backend:
@@ -312,7 +318,7 @@ class _EncounterReplay:
 
         return Backend()
 
-    def timestamp(self, key):
+    def timestamp(self, key: str) -> str:
         return self.invoke("timestamp", key, lambda: datetime.now(UTC).isoformat())
 
 
@@ -474,14 +480,14 @@ class JournaledEncounterContinuation(_EncounterReplay):
         self._entries, self._events = len(state["entries"]), len(state["events"])
         return state
 
-    def invoke(self, kind, request, function, metadata=None):
+    def invoke(self, kind: str, request: Any, function: Callable[..., Any], metadata: Any = None) -> Any:
         with self._exclusive_dispatch(self.path.parent):
             inflight = self.data.get("inflight")
             if self._failed or (inflight and inflight.get("operation") != "registration.create"):
                 raise ValueError("Unresolved external request or storage failure; reopen for recovery before dispatch")
             return super().invoke(kind, request, function, metadata)
 
-    def observe_event(self, row):
+    def observe_event(self, row: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         with self._exclusive_dispatch(self.path.parent):
             return super().observe_event(row)
 
@@ -498,7 +504,7 @@ class JournaledEncounterContinuation(_EncounterReplay):
             }
         )
 
-    def save(self):
+    def save(self) -> None:
         # An explicit save may include an edit to an older entry or a caller-defined field.
         with self._exclusive_dispatch(self.path.parent):
             self._append({"snapshot": self.data})
@@ -539,15 +545,15 @@ class JournaledEncounterContinuation(_EncounterReplay):
 
 
 def run_retry_queue(
-    units,
-    execute,
+    units: Any,
+    execute: Callable[..., Any],
     *,
-    workers=1,
-    stopped=lambda: False,
-    on_requeue=lambda unit, dispatch, delay: None,
-    retry_seconds=30,
-    retry_target=None,
-):
+    workers: int = 1,
+    stopped: Callable[..., Any] = lambda: False,
+    on_requeue: Callable[..., Any] = lambda unit, dispatch, delay: None,
+    retry_seconds: float = 30,
+    retry_target: Callable[..., Any] | None = None,
+) -> tuple[list[Any], list[Any]]:
     """Release a worker on interruption; dispatch other units before retrying."""
     ready = deque((unit, 0, 1) for unit in units)
     active = {}

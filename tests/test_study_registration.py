@@ -7,6 +7,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -198,7 +199,11 @@ def test_registration_flags_only_verified_native_full_crossing_and_pins_reportin
     assert "--engineering-only" in RunConfig(cfg).command("fictional-provider")
     put(cfg, {**fields, "study_comparison": link})
     args = RunConfig(cfg).command("fictional-provider")
-    assert "--study-comparison" in args and "--engineering-only" not in args and link["sha256"] in args
+    assert (
+        "--study-comparison" in args
+        and "--engineering-only" not in args
+        and cast(dict[str, Any], link)["sha256"] in args
+    )
     study.bind(s.spec, s.args, s.config)
     assert study.validated_scope(s.spec)
     assert s.args.formal_experiment is True

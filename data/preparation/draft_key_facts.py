@@ -40,12 +40,14 @@ import statistics
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
+from typing import cast
 
 import openpyxl
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.worksheet.worksheet import Worksheet
 
 from twinhospital.linked import clinical_text as ctext
 from twinhospital.linked import ed_allergy_review as allergies
@@ -799,7 +801,7 @@ def _fact_columns(proposed):
 
 def write_sheet(payload, path):
     workbook = openpyxl.Workbook()
-    guide = workbook.active
+    guide = cast(Worksheet, workbook.active)
     guide.title = GUIDE
     guide.column_dimensions["A"].width = 90
     guide.column_dimensions["B"].width = 70
@@ -813,7 +815,7 @@ def write_sheet(payload, path):
     for proposed, name in (("keep", FACTS), ("not_released", NOT_RELEASED)):
         listed = range(2, len(rows[proposed]) + 2)
         allowed = KEEP_VERDICTS if proposed == "keep" else VERDICTS
-        choices = {"verdict": (allowed, listed)}
+        choices: dict[str, tuple[tuple[str, ...], range]] = {"verdict": (allowed, listed)}
         if proposed == "not_released":
             choices["actually_released"] = (("yes",), listed)
         _table(workbook.create_sheet(name), _fact_columns(proposed), rows[proposed], choices)
@@ -978,7 +980,7 @@ def read_review(payload, sheet_path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=cast(str, __doc__).splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     first = commands.add_parser("draft", help="Draft the lists and write the review sheet")
     first.add_argument("--cohort", type=Path, required=True, help="Cohort folder with manifest.json")

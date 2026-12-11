@@ -6,6 +6,9 @@ import importlib.util
 import io
 import json
 import zipfile
+from importlib.abc import Loader
+from importlib.machinery import ModuleSpec
+from typing import cast
 
 import pytest
 
@@ -14,9 +17,9 @@ from twinhospital.paths import REPOSITORY_ROOT
 
 def preparation_script(name):
     path = REPOSITORY_ROOT / "data" / "preparation" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(name, path)
+    spec = cast(ModuleSpec, importlib.util.spec_from_file_location(name, path))
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    cast(Loader, spec.loader).exec_module(module)
     return module
 
 

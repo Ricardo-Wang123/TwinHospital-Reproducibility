@@ -474,7 +474,8 @@ def test_execute_case_opens_the_v3_journal_before_creating_backend(tmp_path, mon
             config={"tool_models": {"tool_a": "fixture"}},
             acceptance_profile=run_batch.BASELINE_LABEL,
             mapping={},
-            ledger=None,
+            # The patched worker does not consult the ledger.
+            ledger=None,  # pyright: ignore[reportArgumentType]
             batch_root=tmp_path,
         )
     assert [p.name for p in tmp_path.rglob("continuation.*")] == [filename]
@@ -520,7 +521,7 @@ def test_failed_dispatch_holds_one_lock_through_index_publication(
                 helpers.enter_context(idle_fork())
             raise RuntimeError("fixture operation failed")
 
-        def worker(ref: dict, **kwargs) -> dict:
+        def worker(ref: dict, **kwargs) -> None:
             journal = Journal.open_for_ed(directory / "continuation.json", {}, dispatch=kwargs["dispatch_scope"])
             try:
                 journal.invoke("role", {}, fail)
@@ -539,7 +540,8 @@ def test_failed_dispatch_holds_one_lock_through_index_publication(
             args=SimpleNamespace(workers=1),
             config={},
             mapping={},
-            ledger=None,
+            # The patched worker does not consult the ledger.
+            ledger=None,  # pyright: ignore[reportArgumentType]
             batch_root=tmp_path,
             stop_event=Event(),
             specification={"execution_policy": {}},

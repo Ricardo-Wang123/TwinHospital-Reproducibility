@@ -1,6 +1,7 @@
 """Post-hoc timeline reconstruction. Fictional fixtures only."""
 
 import json
+from typing import Any, cast
 
 import pytest
 
@@ -569,7 +570,7 @@ def test_documentation_with_dictation_adds_dictation_beside_the_audit_log_catego
     assert priced["documentation_with_dictation_seconds"] == pytest.approx(dictated)
     summaries = [timeline.summarize(load, PARAMETERS) for load in (manual, postvisit)]
     assert summaries[0]["documentation_with_dictation_seconds"] == pytest.approx(written)
-    baseline = timeline.baseline_calibration(summaries)
+    baseline = cast(dict[str, Any], timeline.baseline_calibration(summaries))
     assert baseline["runs"] == 1 and baseline["documentation_with_dictation_median_minutes"] == pytest.approx(
         baseline["reconstructed_median_minutes"]["documentation"]
     )
@@ -634,7 +635,7 @@ def test_calibrate_meets_the_target_medians_on_the_baseline_and_flags_clipping(t
         )
     ]
     targets = {"documentation": 2.0, "record_review": 0.1, "order_entry": 0.5}
-    fit = timeline.calibrate(loads, PARAMETERS, targets)
+    fit = cast(dict[str, Any], timeline.calibrate(loads, PARAMETERS, targets))
     assert fit["runs"] == 3 and fit["median_minutes"] == pytest.approx(targets, abs=1e-4)
     # 200 words in 2 min; 20 rows in 6 s; 2 entries in 30 s.
     values = {name: item["value"] for name, item in fit["fitted"].items()}
@@ -652,7 +653,7 @@ def test_calibrate_meets_the_target_medians_on_the_baseline_and_flags_clipping(t
     fitted.write_text(json.dumps(timeline.fitted_parameters(PARAMETERS, fit)), encoding="utf-8")
     assert timeline.central(timeline.load_parameters(fitted))["entry_seconds"] == pytest.approx(15)
 
-    clipped = timeline.calibrate(loads, PARAMETERS, {**targets, "documentation": 100.0})
+    clipped = cast(dict[str, Any], timeline.calibrate(loads, PARAMETERS, {**targets, "documentation": 100.0}))
     writing = clipped["fitted"]["writing_words_per_minute"]
     assert writing == {
         "value": PARAMETERS["parameters"]["writing_words_per_minute"]["low"],

@@ -24,6 +24,7 @@ import json
 import re
 import statistics
 from pathlib import Path
+from typing import cast
 
 INTERVAL = re.compile(r'intervals \[\d+\]:\s*xmin = ([\d.eE+-]+)\s*xmax = ([\d.eE+-]+)\s*text = "((?:[^"]|"")*)"', re.S)
 TAG = re.compile(r"</?[A-Za-z]+/?>")
@@ -252,7 +253,7 @@ def bootstrap(records, model="words_and_turns", resamples=2000, seed=0):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(description=cast(str, __doc__).split("\n\n")[0])
     parser.add_argument("transcripts", type=Path, help="PriMock57 transcripts folder")
     parser.add_argument("--output", type=Path, help="Write the full result as JSON")
     args = parser.parse_args(argv)

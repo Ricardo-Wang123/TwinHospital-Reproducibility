@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache, reduce
 from hashlib import sha256
 from pathlib import Path
+from typing import Any, cast
 
 from twinhospital.handoff.ed_metrics import (
     coherence_measures,
@@ -505,7 +506,7 @@ def _assignment_rows(
             row["coherence"] = coherence
             row["primary_problem_comparison"] = primary_comparison
             row["primary_problem_ingredient_comparison"] = ingredient_comparison(
-                coherence["primary_problem_medication_names"],
+                cast(dict[str, Any], coherence)["primary_problem_medication_names"],
                 scored_reference,
                 directory.orderable_names,
                 identities,

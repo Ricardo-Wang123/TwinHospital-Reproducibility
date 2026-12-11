@@ -7,6 +7,9 @@ import multiprocessing
 import os
 import sys
 import time
+from importlib.abc import Loader
+from importlib.machinery import ModuleSpec
+from typing import Any, cast
 
 import pytest
 
@@ -77,9 +80,9 @@ def worker(tmp, project, action="normal", gate=None, started=None):
         ACCOUNT_TEST_PROJECT=project,
         ACCOUNT_TEST_ACTION=action,
     )
-    module = importlib.util.spec_from_file_location("fixture_account_manager", MANAGER)
-    manage = importlib.util.module_from_spec(module)
-    module.loader.exec_module(manage)
+    module = cast(ModuleSpec, importlib.util.spec_from_file_location("fixture_account_manager", MANAGER))
+    manage: Any = importlib.util.module_from_spec(module)
+    cast(Loader, module.loader).exec_module(manage)
     manage.HERE = root
 
     def fixture_sql(*, text):

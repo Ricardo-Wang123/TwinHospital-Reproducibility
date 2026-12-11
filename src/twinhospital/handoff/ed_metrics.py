@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from itertools import combinations
 from math import isfinite
 from statistics import fmean, median, quantiles
+from typing import Any, cast
 
 from twinhospital.linked import scenario_design
 from twinhospital.linked.contracts import digest
@@ -132,7 +133,9 @@ def score_primary_diagnosis(diagnoses, reference, *, assessed=True):
         "reference": {"code": ref_code, "system": ref_system},
         "initial_primary": {"code": code, "system": system},
         "group_match": group_match,
-        "exact_code_match": (code.strip().upper().replace(".", "") == ref_code.strip().upper().replace(".", ""))
+        "exact_code_match": (
+            cast(str, code).strip().upper().replace(".", "") == cast(str, ref_code).strip().upper().replace(".", "")
+        )
         if same_system
         else None,
     }
@@ -343,8 +346,8 @@ def measured_operations(run):
         seconds = (
             end - start
             if event.get("clock_id") == run.get("workflow_clock_id")
-            and all(type(value) in (int, float) and isfinite(value) for value in (start, end))
-            and 0 <= start <= end
+            and all(type(value) in (int, float) and isfinite(cast(float, value)) for value in (start, end))
+            and 0 <= cast(float, start) <= cast(float, end)
             else None
         )
         operations.append(
@@ -643,7 +646,9 @@ def medication_name_process_summary(rows):
 def artifact_measures(run, stages, reference, group, *, note_checks=None):
     artifacts = run.get("artifacts", {})
     attempts = artifacts.get("prescribing_attempts", [])
-    result = dict.fromkeys((*ARTIFACT_RATES, "physician_turns_before_first_decision", "physician_turns_after_report"))
+    result: dict[str, Any] = dict.fromkeys(
+        (*ARTIFACT_RATES, "physician_turns_before_first_decision", "physician_turns_after_report")
+    )
     source_code = (reference or {}).get("ed_primary_icd")
     if source_code and attempts and isinstance(attempts[0].get("assessment"), dict):
         source_group = diagnosis_group(source_code["code"], "ICD-" + str(source_code["icd_version"]) + "-CM")
@@ -902,7 +907,7 @@ def paired_contrasts(rows, settings, *, with_reference):
                         for k in sorted(set(ACTIVITY_TYPES.values()))
                     }
                     margin = SENSITIVITY_FRACTION * sum(abs(v) for v in mean_components.values())
-                    low, high = estimate - margin, estimate + margin
+                    low, high = cast(float, estimate) - margin, cast(float, estimate) + margin
                     estimates[metric]["weight_sensitivity"] = {
                         "multipliers": [1 - SENSITIVITY_FRACTION, 1 + SENSITIVITY_FRACTION],
                         "mean_difference_range_seconds": [low, high],

@@ -375,4 +375,5 @@ def test_replicates_refuse_a_repeat_batch_with_another_workflow(tmp_path):
     rows[0]["config_id"] = other
     repeats[0][0].write_text(json.dumps(rows))
     with pytest.raises(ValueError, match="other than A1-B1-C1"):
-        pra.replicates(*factorial, repeats, tmp_path / "out.json")
+        # The fixture supplies the three factorial input paths.
+        pra.replicates(*factorial, repeats, tmp_path / "out.json")  # pyright: ignore[reportCallIssue]

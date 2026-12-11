@@ -6,7 +6,10 @@ import os
 import shutil
 import subprocess
 import sys
+from importlib.abc import Loader
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -22,9 +25,12 @@ SMOKE = "twinhospital-exp-smoke-test"
 @pytest.fixture
 def shim(tmp_path, monkeypatch):
     monkeypatch.setenv("TH_NATIVE_STATE", str(tmp_path / "state"))
-    spec = importlib.util.spec_from_file_location("native_docker_shim", DEPLOY / "openhis-native" / "docker_shim.py")
+    spec = cast(
+        ModuleSpec,
+        importlib.util.spec_from_file_location("native_docker_shim", DEPLOY / "openhis-native" / "docker_shim.py"),
+    )
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    cast(Loader, spec.loader).exec_module(module)
     return module
 
 

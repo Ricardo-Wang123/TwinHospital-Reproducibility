@@ -40,6 +40,11 @@ def _intermediate_context(evidence):
 
 
 class BoundInterfaceAdapter(HTTPAdapter):
+    hostname: str
+    address: str
+    interface_index: int
+    ssl_context: ssl.SSLContext | None
+
     def __init__(self, endpoint, route):
         parsed = urlsplit(endpoint)
         if sys.platform != "darwin":
@@ -81,7 +86,8 @@ class BoundInterfaceAdapter(HTTPAdapter):
             pool["ssl_context"] = self.ssl_context
         return host, pool
 
-    def send(self, request, **kwargs):
+    # Keep the adapter keyword interface used by Requests.
+    def send(self, request, **kwargs):  # pyright: ignore[reportIncompatibleMethodOverride]
         original = urlsplit(request.url)
         if (
             original.scheme != "https"

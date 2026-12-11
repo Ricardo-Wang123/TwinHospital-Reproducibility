@@ -69,7 +69,8 @@ class BudgetedCamelFactory:
             def encode(self, text):
                 return list(text.encode("utf-8"))
 
-            def decode(self, ids):
+            # Keep the installed CAMEL callback signature.
+            def decode(self, ids):  # pyright: ignore[reportIncompatibleMethodOverride]
                 return bytes(ids).decode("utf-8", errors="replace")
 
         class Backend(BaseModelBackend):

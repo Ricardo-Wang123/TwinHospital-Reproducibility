@@ -17,6 +17,7 @@ import os
 import secrets
 import threading
 from pathlib import Path
+from typing import Any, cast
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -70,7 +71,7 @@ def digest(value):
     ).hexdigest()
 
 
-def write_private(path, value, *, indent=2):
+def write_private(path, value, *, indent: int | None = 2):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     # indent=None writes one line through the C encoder, about 4x faster: the state files are rewritten after every operation.  # noqa: E501
@@ -189,8 +190,8 @@ class OpenHISClient:
     def login(self, username, password, *, tenant="1", hospital="322663105141149696", organization=None):
         with _AUTH_CONTEXT_LOCK:
             data = self.post("/auth/login", {"userName": username, "password": password})
-            self.token = data["accessToken"]
-            self.identity = data.get("user", {})
+            self.token = cast(dict[str, Any], data)["accessToken"]
+            self.identity = cast(dict[str, Any], data).get("user", {})
             self.post("/auth/selectTenant", {"tenantId": str(tenant)})
             self.post("/auth/selectHospital", {"hospitalId": str(hospital)})
             if organization:
@@ -375,7 +376,7 @@ class NativeOpenHISPort:
                     raise NativeBlocked("History import is restricted to the encounter runtime")
                 if op != "registration.create":
                     self._binding(ctx)
-                pending = {"state": "in_flight", "fingerprint": finger, "operation": op}
+                pending: dict[str, Any] = {"state": "in_flight", "fingerprint": finger, "operation": op}
                 if op == "registration.create" and (old is None or old.get("registration_v2")):
                     pending["registration_v2"] = True
                 self.state["idempotency"][key] = pending

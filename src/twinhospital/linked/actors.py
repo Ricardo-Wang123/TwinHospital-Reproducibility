@@ -64,7 +64,8 @@ class CamelRoleFactory:
                     )
                 )
                 self.last_usage = deepcopy((getattr(response, "info", None) or {}).get("usage"))
-                text = response.msg.content
+                # Keep the existing failure if CAMEL returns no message.
+                text = response.msg.content  # pyright: ignore[reportOptionalMemberAccess]
                 value = json.loads(text)
                 if not isinstance(value, dict):
                     raise ValueError("CAMEL response is not a JSON object")

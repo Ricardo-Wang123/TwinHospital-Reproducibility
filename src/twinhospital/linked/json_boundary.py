@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from copy import deepcopy
+from typing import Any, Never
 
 POLICY = {
     "version": "terminal_json_delimiters_and_string_whitespace_v2",
@@ -35,7 +36,7 @@ LEGACY_POLICY["allowed_operations"] = ["append_missing_terminal_closers", "remov
 class DuplicateJSONKeyError(ValueError):
     """A completed object is ambiguous; no duplicate value is selected."""
 
-    def __init__(self, doc):
+    def __init__(self, doc: str) -> None:
         self.msg = "duplicate JSON object key"
         self.doc = doc
         super().__init__(self.msg)
@@ -81,7 +82,9 @@ def _escape_string_whitespace(text):
     return "".join(output), count
 
 
-def parse_json_response(raw_text, *, finish_reason, policy):
+def parse_json_response(
+    raw_text: str, *, finish_reason: str | None, policy: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Parse one object, optionally fixing only 1–2 terminal brackets.
 
     Every other malformed response stays a failure. The returned metadata has no
@@ -99,7 +102,7 @@ def parse_json_response(raw_text, *, finish_reason, policy):
         "normalization_performed": False,
     }
 
-    def fail(error):
+    def fail(error: Any) -> Never:
         error.parse_metadata = deepcopy(meta)
         raise error
 

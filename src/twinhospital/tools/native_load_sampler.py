@@ -16,6 +16,7 @@ import subprocess
 import time
 import urllib.request
 from pathlib import Path
+from typing import cast
 
 STATE = Path(os.environ.get("TH_NATIVE_STATE", "/srv/twinhospital-native/projects"))
 TICK = os.sysconf("SC_CLK_TCK")
@@ -112,7 +113,7 @@ def gpu_load(gpus):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(description=cast(str, __doc__).splitlines()[0])
     p.add_argument("output", type=Path)
     p.add_argument("--vllm", action="append", default=[], help="vLLM base URL; repeat for several servers")
     p.add_argument("--gpus", default="", help="GPU indices for nvidia-smi, for example 4,5,6,7")

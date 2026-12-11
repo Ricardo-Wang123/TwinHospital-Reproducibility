@@ -19,6 +19,7 @@ import json
 import os
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 from twinhospital.handoff.mimic_formulary import LOCATION, sql_values, stable_number, unit_code
 from twinhospital.linked.cases import VERSION, validate_case
@@ -197,7 +198,7 @@ def build_case(directory):
     demographics = {"age": 67, "sex": "F", "age_status": "fictional", "source_kind": SOURCE}
     facts, story = [], []
     for fact_id, topic, words, status, charted in FACTS:
-        fact = {
+        fact: dict[str, Any] = {
             "fact_id": fact_id,
             "topic": topic,
             "value": words,

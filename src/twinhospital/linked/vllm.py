@@ -2,6 +2,7 @@
 
 import json
 from json import dumps
+from typing import Any
 from urllib.parse import urlsplit
 
 import requests
@@ -17,7 +18,7 @@ from twinhospital.linked.response_contracts import (
 from twinhospital.linked.scenario_design import EMERGENCY_V3
 
 
-def closed_object(fields, required=None):
+def closed_object(fields: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
     return {
         "type": "object",
         "properties": fields,
@@ -26,7 +27,7 @@ def closed_object(fields, required=None):
     }
 
 
-def formulary_lookup_format():
+def formulary_lookup_format() -> dict[str, Any]:
     return closed_object(
         {
             "action": {"enum": ["search_formulary"]},
@@ -42,7 +43,7 @@ def formulary_lookup_format():
     )
 
 
-def history_query_format(observation):
+def history_query_format(observation: dict[str, Any]) -> dict[str, Any]:
     fields = {
         "action": {"enum": ["read_history"]},
         "section": {"type": "string", "minLength": 1},
@@ -59,19 +60,19 @@ def history_query_format(observation):
     return closed_object(fields, required)
 
 
-def documentation_content_format(action, references, correction):
+def documentation_content_format(action: str, references: dict[str, Any], correction: dict[str, Any]) -> dict[str, Any]:
     if correction.get("ed_note_sections_required"):
         section = {"type": "string", "minLength": 1, "maxLength": 3000}
         return closed_object(
             {"sections": closed_object(dict.fromkeys(emergency.NOTE_HEADINGS, section)), "source_sequences": references}
         )
-    text = {"type": "string"}
+    text: dict[str, Any] = {"type": "string"}
     if action in {"document", "finalize_note"}:
         text["maxLength"] = 12000
     return closed_object({"text": text, "source_sequences": references})
 
 
-def soa_content_format(references, bounds=None):
+def soa_content_format(references: dict[str, Any], bounds: dict[str, Any] | None = None) -> dict[str, Any]:
     """emergency-v2 note drafts: itemized S and O lists and Assessment prose rendered by the application."""
     from twinhospital.linked.soap_visit import OBJECTIVE, SUBJECTIVE
 
@@ -106,7 +107,7 @@ def soa_content_format(references, bounds=None):
     return closed_object({"sections": sections, "source_sequences": references})
 
 
-def chart_receipt_format(observation):
+def chart_receipt_format(observation: dict[str, Any]) -> dict[str, Any] | str:
     quotes = []
     for table in observation["tables"]:
         for row in emergency.table_records(table):
@@ -131,7 +132,7 @@ def chart_receipt_format(observation):
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
-def response_format(messages):
+def response_format(messages: list[dict[str, Any]]) -> dict[str, Any] | str:
     user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
     if not user.startswith("{"):
         return "json"
@@ -363,7 +364,7 @@ def response_format(messages):
     return "json"
 
 
-def vllm_schema(schema):
+def vllm_schema(schema: Any) -> Any:
     """Return the decoding schema without uniqueItems, which vLLM's grammar backends reject.
 
     xgrammar marks uniqueItems unsupported, and llguidance, the backend vLLM falls back to, refuses it
@@ -381,7 +382,7 @@ def vllm_schema(schema):
 class VLLMChat(requests.Session):
     """Attach the per-action JSON schema to a loopback vLLM OpenAI-compatible Chat Completions endpoint."""
 
-    def __init__(self, endpoint, models):
+    def __init__(self, endpoint: str, models: Any) -> None:
         super().__init__()
         self.endpoint = endpoint.rstrip("/")
         parsed = urlsplit(self.endpoint)
@@ -398,7 +399,8 @@ class VLLMChat(requests.Session):
         self.trust_env = False
         self.models = models
 
-    def post(self, url, *, json, headers=None, **kwargs):
+    # This session accepts the JSON-only call made by the provider.
+    def post(self, url: str, *, json: Any, headers: Any = None, **kwargs: Any) -> requests.Response:  # pyright: ignore[reportIncompatibleMethodOverride]
         if url != self.endpoint + "/chat/completions" or json["model"] not in self.models or json.get("stream"):
             raise ValueError("Unexpected request for the configured local vLLM models")
         limit = json.get("max_tokens") or json.get("max_completion_tokens")
@@ -442,7 +444,7 @@ class VLLMChat(requests.Session):
         return response
 
 
-def json_loads(text):
+def json_loads(text: str) -> dict[str, Any] | None:
     try:
         value = json.loads(text)
     except ValueError:

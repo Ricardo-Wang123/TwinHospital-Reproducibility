@@ -1,7 +1,9 @@
 """emergency-v3 runs: the record and the S, O and A note before the medicines. Fictional fixtures only."""
 
 import json
+from collections.abc import Set
 from copy import deepcopy
+from typing import Any, cast
 
 import pytest
 
@@ -142,7 +144,7 @@ class SoapRole(RecordedRole):
         self.interview_turns = self.diagnosis_turns = 0
         self.revise_note = revise_note
 
-    def respond(self, observation):
+    def respond(self, observation: dict[str, Any]) -> dict[str, Any]:
         action = observation["action"]
         if action == "interview":
             self.interview_turns += 1
@@ -261,7 +263,7 @@ def positions(run):
     return {e["call_sequence"]: e["sequence"] for e in run["events"] if e.get("event") == "role_call"}
 
 
-def observations_with(run, needle, roles=soap_visit.VIEWER_ROLES):
+def observations_with(run, needle, roles: Set[str] = soap_visit.VIEWER_ROLES):
     return [
         c
         for c in run["calls"]
@@ -717,7 +719,9 @@ def test_structured_output_schemas_accept_the_soap_responses(completed_run):
         }:
             continue
         raw = call.get("submitted_response", call["response"])
-        schema = vllm.response_format([{"role": "user", "content": json.dumps(call["observation"])}])
+        schema = cast(
+            dict[str, Any], vllm.response_format([{"role": "user", "content": json.dumps(call["observation"])}])
+        )
         errors = sorted(Draft202012Validator(schema).iter_errors(raw), key=lambda error: error.path)
         assert not errors, (action, raw, errors[0].message)
         seen.add((call["role"], action, raw.get("action") or raw.get("decision")))
@@ -772,7 +776,7 @@ def test_name_report_measures_read_the_soap_diagnosis_advice_and_plan(completed_
     assert measures["returned_prescription_names_changed"] is True
     assert note_comparisons(run, closure=closure) == {}
     work, _ = paper_work_measures(run, closure)
-    assert work["physician_actions"] > 0 and work["registration_to_note_lock_seconds"] is not None
+    assert cast(int, work["physician_actions"]) > 0 and work["registration_to_note_lock_seconds"] is not None
 
 
 def test_a_malformed_locked_readback_is_a_technical_failure(tmp_path, monkeypatch):
@@ -848,10 +852,12 @@ def test_only_diagnoses_that_openhis_recorded_become_problems():
     }
     response = {**ASSESSMENT, "diagnoses": [*ASSESSMENT["diagnoses"], uncoded]}
     execution = Execution(saved=True)
-    soap_visit.record_diagnosis(execution, deepcopy(response))
+    # The fixture implements the diagnosis operations exercised here.
+    soap_visit.record_diagnosis(execution, deepcopy(response))  # pyright: ignore[reportArgumentType]
     assert [p["code"] for p in execution.result["artifacts"]["recorded_problems"]] == ["R69", "R68.89"]
     with pytest.raises(WorkflowFailure, match="no record"):
-        soap_visit.record_diagnosis(Execution(saved=False), deepcopy(response))
+        # The fixture implements the diagnosis operations exercised here.
+        soap_visit.record_diagnosis(Execution(saved=False), deepcopy(response))  # pyright: ignore[reportArgumentType]
 
 
 def test_a_recorded_diagnosis_needs_its_code_display_and_system():
@@ -926,7 +932,9 @@ def test_a_format_correction_keeps_the_problem_bindings_and_the_disposition():
     assert response_errors(correction, signed) == []
     assert "problem_id" in response_errors(correction, rebound)[0]
     assert "disposition" in response_errors(correction, redisposed)[0]
-    validator = Draft202012Validator(vllm.response_format([{"role": "user", "content": json.dumps(correction)}]))
+    validator = Draft202012Validator(
+        cast(dict[str, Any], vllm.response_format([{"role": "user", "content": json.dumps(correction)}]))
+    )
     assert validator.is_valid(signed)
     assert not validator.is_valid(rebound) and not validator.is_valid(redisposed)
 
@@ -941,7 +949,9 @@ def test_the_soap_note_review_schema_requires_the_sections_of_a_revision():
         "soa_note_template": soap_visit.NOTE_TEMPLATE,
         "allowed_source_scope": {"source_sequences": [2]},
     }
-    validator = Draft202012Validator(vllm.response_format([{"role": "user", "content": json.dumps(observation)}]))
+    validator = Draft202012Validator(
+        cast(dict[str, Any], vllm.response_format([{"role": "user", "content": json.dumps(observation)}]))
+    )
     content = {"sections": note_sections({}), "source_sequences": [2]}
     revision = {"decision": "revise", "reason": "Fixture correction", "content": content, "finalized": True}
     assert validator.is_valid({"decision": "accept", "reason": "Fixture confirmed"}) and validator.is_valid(revision)
@@ -1292,7 +1302,7 @@ def test_the_note_facts_index_the_released_results(tmp_path):
 class LookupRole(SoapRole):
     """Signs a drug name that the catalogue does not list, then signs from the returned entries."""
 
-    def respond(self, observation):
+    def respond(self, observation: dict[str, Any]) -> dict[str, Any]:
         if (
             observation["action"] == "sign_medication_names"
             and "catalogue_lookup" not in observation
@@ -1389,7 +1399,7 @@ class UnlistedNameRole(SoapRole):
 
     name = "ExampleMed oral tablet"
 
-    def respond(self, observation):
+    def respond(self, observation: dict[str, Any]) -> dict[str, Any]:
         if (
             observation["action"] in {"propose_medication_names", "sign_medication_names"}
             and "catalogue_lookup" not in observation
@@ -1407,7 +1417,7 @@ class ExactNameRole(UnlistedNameRole):
 class InheritingBriefRole(SoapRole):
     """The brief cites the first dialogue turn, and the scribe copies the brief's citations, as fict_q2 did."""
 
-    def respond(self, observation):
+    def respond(self, observation: dict[str, Any]) -> dict[str, Any]:
         response = super().respond(observation)
         if observation["action"] == "write_brief":
             response["content"]["source_sequences"] = observation["allowed_source_scope"]["source_sequences"][:1]

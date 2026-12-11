@@ -1,6 +1,7 @@
 """Role/action JSON contracts and a bounded, format-only correction policy."""
 
 from copy import deepcopy
+from typing import Any, cast
 
 from twinhospital.linked.scenario_design import EMERGENCY_V3
 from twinhospital.visibility import assert_visible
@@ -33,13 +34,13 @@ POLICY = {
 class ResponseBoundaryError(ValueError):
     """A parsed model output failed the unchanged visible-data boundary."""
 
-    def __init__(self, response, reason):
+    def __init__(self, response: Any, reason: str) -> None:
         super().__init__("model output violates visible-data schema: " + reason)
         self.response = deepcopy(response)
         self.boundary_reason = reason
 
 
-def assert_response_visible(value):
+def assert_response_visible(value: Any) -> None:
     try:
         assert_visible(value)
     except ValueError as exc:
@@ -81,10 +82,12 @@ ROLE_ACTIONS["rx_ai"] += ("propose_medication_names",)
 ROLE_ACTIONS["pharmacist"] += ("review_medication_names",)
 # emergency-v2 splits the ED consultation into the interview and the diagnosis (soap_visit.py). Only the
 # SOAP-ordered ED role sessions list these actions.
-DESIGN_ROLE_ACTIONS = {EMERGENCY_V3: {"doctor": ("interview", "record_diagnosis")}}
+DESIGN_ROLE_ACTIONS: dict[str | None, dict[str, tuple[str, ...]]] = {
+    EMERGENCY_V3: {"doctor": ("interview", "record_diagnosis")}
+}
 
 
-def role_actions(role, design=EMERGENCY_V3):
+def role_actions(role: str, design: str | None = EMERGENCY_V3) -> tuple[str, ...]:
     return ROLE_ACTIONS[role] + DESIGN_ROLE_ACTIONS.get(design, {}).get(role, ())
 
 
@@ -312,7 +315,7 @@ CONTRACTS.update(
 )
 
 
-def contract_for(role, action):
+def contract_for(role: str, action: str) -> dict[str, Any]:
     if role not in ROLE_ACTIONS or not any(
         action in role_actions(role, design) for design in (None, *DESIGN_ROLE_ACTIONS)
     ):
@@ -334,7 +337,7 @@ V3_OUTPUT_LIMITS = {
 }
 
 
-def v3_output_limits(observation):
+def v3_output_limits(observation: dict[str, Any]) -> dict[str, Any] | None:
     if observation.get("scenario_design") != EMERGENCY_V3:
         return None
     action = observation.get("action")
@@ -348,7 +351,7 @@ def v3_output_limits(observation):
     return None
 
 
-def v3_output_errors(observation, response):
+def v3_output_errors(observation: dict[str, Any], response: Any) -> list[str]:
     """Validate provider-independent bounds on authored fields, excluding the application's rendered copy."""
     if observation.get("scenario_design") != EMERGENCY_V3 or not isinstance(response, dict):
         return []
@@ -419,14 +422,14 @@ def v3_output_errors(observation, response):
     return []
 
 
-def documentation_sequences(observation):
+def documentation_sequences(observation: dict[str, Any]) -> list[int]:
     scope = observation.get("allowed_source_scope", {})
     if "source_sequences" in scope:
         return scope["source_sequences"]
     return [turn["sequence"] for turn in observation.get("transcript", [])]
 
 
-def shape_errors(role, action, response, *, fixed_allergy_history=False):
+def shape_errors(role: str, action: str, response: Any, *, fixed_allergy_history: bool = False) -> list[str]:
     contract = contract_for(role, action)
     if not isinstance(response, dict):
         return ["response must be a JSON object"]
@@ -613,7 +616,8 @@ def shape_errors(role, action, response, *, fixed_allergy_history=False):
             )
         if not text_field(response, "reason"):
             errors.append(
-                ("prescription finalization" if finalization_result else response_action) + " requires a reason"
+                ("prescription finalization" if finalization_result else cast(str, response_action))
+                + " requires a reason"
             )
         if finalization_result and isinstance(rx, dict):
             if response.get("decision") in {"no_prescription", "defer"} and rx.get("items") != []:
@@ -625,10 +629,10 @@ def shape_errors(role, action, response, *, fixed_allergy_history=False):
         ):
             errors.append("prescription advice requires issues as a list of strings")
     note_content = response.get("content") if isinstance(response.get("content"), dict) else {}
-    if action == "dictate_addendum" and not isinstance(note_content.get("text"), str):
+    if action == "dictate_addendum" and not isinstance(cast(dict[str, Any], note_content).get("text"), str):
         errors.append("clinical_addendum.content.text must be a string; empty means no supplement needed")
     if action in {"write_brief", "dictate_addendum"}:
-        sequences = note_content.get("source_sequences")
+        sequences = cast(dict[str, Any], note_content).get("source_sequences")
         if not isinstance(sequences, list) or any(type(n) is not int for n in sequences):
             errors.append(action + ".content.source_sequences must be a list of integers")
     if action == "finalize_care_plan":
@@ -659,7 +663,7 @@ def shape_errors(role, action, response, *, fixed_allergy_history=False):
         ):
             errors.append("reconciled_medications requires names, evidence and current/historical/uncertain status")
         allergy = response.get("allergy_assessment")
-        if not text_field(allergy, "basis") or allergy.get("status") not in {
+        if not text_field(allergy, "basis") or cast(dict[str, Any], allergy).get("status") not in {
             "none_known",
             "allergy_reported",
             "unable_to_ascertain",
@@ -703,7 +707,7 @@ def shape_errors(role, action, response, *, fixed_allergy_history=False):
     return errors
 
 
-def empty_prescription_format_error(response, action):
+def empty_prescription_format_error(response: Any, action: str | None) -> bool:
     if not isinstance(response, dict) or not isinstance(response.get("prescription"), dict):
         return False
     if response["prescription"].get("items") != []:
@@ -718,7 +722,7 @@ def empty_prescription_format_error(response, action):
     )
 
 
-def schema_correction_allowed(response, action=None):
+def schema_correction_allowed(response: Any, action: str | None = None) -> bool:
     if not isinstance(response, dict):
         return False
     if empty_prescription_format_error(response, action):
@@ -731,7 +735,7 @@ def schema_correction_allowed(response, action=None):
     return True
 
 
-def normalize_structure(role, action, response):
+def normalize_structure(role: str, action: str, response: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Normalize explicit role fields without choosing a clinical decision."""
     if (
         role == "doctor"

@@ -8,11 +8,14 @@ appropriateness is not assessed.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 
 from twinhospital.linked.mimic_fhir import CASE_VERSION as FHIR_CASE_VERSION
 from twinhospital.linked.mimic_fhir import indexed
+from twinhospital.linked.records import RuntimeCase
 
 GROUPS = ("type2_diabetes", "heart_failure", "copd", "pneumonia", "uti")
 VERSION = "twinhospital.linked.case/1"
@@ -32,13 +35,13 @@ RUNTIME_KEYS = (
 )
 
 
-def runtime_visible_case(case):
+def runtime_visible_case(case: Mapping[str, Any]) -> dict[str, Any]:
     """Separate actor inputs from assessment/source provenance at the boundary."""
     validate_case(case)
     return {key: deepcopy(case[key]) for key in RUNTIME_KEYS if key in case}
 
 
-def validate_case(case):
+def validate_case(case: Any) -> bool:
     if not isinstance(case, dict) or not case.get("case_id") or not case.get("patient_key"):
         raise ValueError("case identity is required")
     if case.get("group") not in GROUPS:
@@ -79,7 +82,7 @@ def validate_case(case):
     return True
 
 
-def validate_patient_splits(cases):
+def validate_patient_splits(cases: Iterable[Mapping[str, Any]]) -> bool:
     owners = {}
     seen = set()
     for case in cases:
@@ -95,7 +98,7 @@ def validate_patient_splits(cases):
     return True
 
 
-def write_case(path, case):
+def write_case(path: Path | str, case: Mapping[str, Any]) -> None:
     validate_case(case)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -103,7 +106,7 @@ def write_case(path, case):
     path.chmod(0o600)
 
 
-def load_case(path):
+def load_case(path: Path | str) -> RuntimeCase:
     case = json.loads(Path(path).read_text())
     validate_case(case)
     return case

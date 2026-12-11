@@ -7,6 +7,7 @@ import shutil
 from datetime import UTC, datetime, timedelta
 from hashlib import file_digest
 from pathlib import Path
+from typing import cast
 
 from twinhospital.handoff.run import RunConfig, read, require_private_location
 from twinhospital.linked.campaign import validate_window
@@ -247,13 +248,15 @@ def configure(args):
         from twinhospital.linked.assignment_repeat import from_file
         from twinhospital.linked.linked_acceptance import freeze_design, linked_profiles
 
-        profiles, _ = linked_profiles(provider["tool_models"], factorial=True, scenario_design=scenario_design)
+        profiles, _ = linked_profiles(
+            provider["tool_models"], factorial=True, scenario_design=cast(str, scenario_design)
+        )
         design = freeze_design(
             manifest["cases"],
             provider["tool_models"],
             patients_per_group=args.patients_per_disease,
             workers=args.workers or 1,
-            scenario_design=scenario_design,
+            scenario_design=cast(str, scenario_design),
         )
         from_file(design, assignment_plan, manifest["cases"], profiles)
     target = args.output.resolve()

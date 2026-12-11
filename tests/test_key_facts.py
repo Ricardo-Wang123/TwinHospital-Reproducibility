@@ -6,9 +6,13 @@ import json
 import os
 import stat
 from copy import deepcopy
+from importlib.abc import Loader
+from importlib.machinery import ModuleSpec
+from typing import cast
 
 import openpyxl
 import pytest
+from openpyxl.cell.cell import Cell
 
 from twinhospital.handoff import prepare_synthetic_ed as fictional
 from twinhospital.linked import soap_visit
@@ -17,9 +21,9 @@ from twinhospital.paths import REPOSITORY_ROOT
 
 def preparation_script(name):
     path = REPOSITORY_ROOT / "data" / "preparation" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(name, path)
+    spec = cast(ModuleSpec, importlib.util.spec_from_file_location(name, path))
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    cast(Loader, spec.loader).exec_module(module)
     return module
 
 
@@ -398,7 +402,7 @@ def test_the_sheet_lists_both_proposals_with_choices(cohort, tmp_path):
     assert list(rows) == [CASE, MISSING_CASE, NKA_CASE] and rows[MISSING_CASE][2].value == "无抽取 no extract"
     assert validations(cases) == {'"yes"': "K2 K4"}
     row = next(row for row in facts.iter_rows(min_row=2) if row[5].value == "Shortness of breath")
-    assert row[6].value.splitlines() == [
+    assert cast(str, row[6].value).splitlines() == [
         "[分诊原因 triage reason] Shortness of breath",
         "[病人陈述 patient] I've been more and more short of breath for three days.",
     ]
@@ -416,10 +420,10 @@ def fill(path, verdicts, reviewed, actually_released=()):
             if text in verdicts:
                 row[column["verdict 判定"]].value = verdicts[text]
             if text in actually_released and "actually released 其实已放出" in column:
-                row[column["actually released 其实已放出"]].value = "yes"
+                cast(Cell, row[column["actually released 其实已放出"]]).value = "yes"
     for row in book[keys.CASES].iter_rows(min_row=2):
         if row[0].value in reviewed:
-            row[10].value = "yes"
+            cast(Cell, row[10]).value = "yes"
     book.save(path)
 
 
@@ -520,7 +524,7 @@ def test_the_reader_names_the_row_of_an_invalid_answer(cohort, tmp_path, answers
                 row[column["actually released 其实已放出"]].value = answers["actually_released"][text]
     for row in book[keys.CASES].iter_rows(min_row=2):
         if row[0].value in answers.get("reviewed", ()):
-            row[10].value = "yes"
+            cast(Cell, row[10]).value = "yes"
     book.save(sheet)
     with pytest.raises(ValueError, match=message):
         keys.read_review(payload, sheet)

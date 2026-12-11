@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -14,6 +15,7 @@ from twinhospital.linked.provider import GENERATION_POLICY_V3, ModelCallError, P
 
 
 class FakeTransport:
+    evidence_dir: Path
     endpoint = "https://api.modelarts-maas.com/openai/v1"
 
     def __init__(self):
@@ -97,7 +99,7 @@ class CamelProviderTests(unittest.TestCase):
             self.assertNotIn("FIRST_ONLY_MARKER", str(transport.calls[1]))
             self.assertIn("Retained patient answer", str(transport.calls[1]))
             self.assertEqual(session.last_request_id, "request-2")
-            self.assertEqual(session.last_usage["completion_tokens"], 10)
+            self.assertEqual(cast(dict[str, Any], session.last_usage)["completion_tokens"], 10)
             transport.fail_next = True
             with self.assertRaises(Exception):  # noqa: B017
                 session.respond({"action": "verify_handoff", "handoff": "CURRENT_VIEW", "conversation": []})
@@ -126,8 +128,8 @@ class CamelProviderTests(unittest.TestCase):
             result = session.respond({"action": "review_prescription", "prescription": {"items": []}})
             self.assertEqual(result["decision"], "flag")
             self.assertEqual(len(transport.calls), 1)
-            self.assertTrue(session.last_parse_metadata["normalization_performed"])
-            self.assertEqual(session.last_usage["completion_tokens"], 10)
+            self.assertTrue(cast(dict[str, Any], session.last_parse_metadata)["normalization_performed"])
+            self.assertEqual(cast(dict[str, Any], session.last_usage)["completion_tokens"], 10)
             log = json.loads((Path(root) / "response_parsing/request-1.json").read_text())
             self.assertEqual(log["response_parse"], session.last_parse_metadata)
             self.assertNotIn("Synthetic uncertainty", json.dumps(log))
@@ -135,7 +137,7 @@ class CamelProviderTests(unittest.TestCase):
             with self.assertRaises(json.JSONDecodeError):
                 session.respond({"action": "review_prescription", "prescription": {"items": []}})
             self.assertEqual(len(transport.calls), 2)
-            self.assertFalse(session.last_parse_metadata["normalization_performed"])
+            self.assertFalse(cast(dict[str, Any], session.last_parse_metadata)["normalization_performed"])
             self.assertTrue((Path(root) / "response_parsing/request-2.json").exists())
             transport.fail_next = True
             with self.assertRaises(Exception):  # noqa: B017

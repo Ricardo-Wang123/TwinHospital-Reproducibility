@@ -17,9 +17,12 @@ import os
 import re
 from contextlib import ExitStack
 from datetime import UTC, datetime
+from importlib.abc import Loader
+from importlib.machinery import ModuleSpec
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryFile
+from typing import TextIO, cast
 
 from twinhospital.linked.linked_acceptance import (
     READER_DESIGN_VERSION,
@@ -136,9 +139,11 @@ class ReadOnlyObserver:
             if not re.fullmatch(r"[0-9]{1,19}", str(eid)):
                 raise ValueError("Non-numeric scoped identifier")
             location = self.deployment_dir / "manage.py"
-            module_spec = importlib.util.spec_from_file_location("workflow_read_only_manage", location)
+            module_spec = cast(
+                ModuleSpec, importlib.util.spec_from_file_location("workflow_read_only_manage", location)
+            )
             manage = importlib.util.module_from_spec(module_spec)
-            module_spec.loader.exec_module(manage)
+            cast(Loader, module_spec.loader).exec_module(manage)
             # Fixed experiment project from manage.py; no user-controlled SQL.
             query = (
                 """BEGIN READ ONLY;
@@ -164,7 +169,8 @@ SELECT coalesce(jsonb_agg(jsonb_build_object('id',p.id::text,'patient_id',p.pati
                     + str(document_id)
                     + " AND NOT is_deleted; COMMIT;"
                 )
-                out["document_versions"] = json.loads(manage.sql(args=["-A", "-t"], text=query).stdout.strip())
+                # The fixture namespace supplies the dispatch options used here.
+                out["document_versions"] = json.loads(manage.sql(args=["-A", "-t"], text=query).stdout.strip())  # pyright: ignore[reportPossiblyUnboundVariable]
             except Exception as exc:
                 out["errors"]["document_versions"] = type(exc).__name__
         return out
@@ -444,7 +450,7 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
                 if observation:
                     body = json.dumps(observation, ensure_ascii=False, allow_nan=False)
                     prefix = "," if observation_count else ""
-                    observations.write(prefix + json.dumps(study) + ":" + body)
+                    cast(TextIO, observations).write(prefix + json.dumps(study) + ":" + body)
                     observation_count += 1
                 row = audit_run(
                     run,
@@ -556,7 +562,8 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
     }
     if design:
         report["linked_acceptance_gate"] = summarize_gate(design, rows)
-        report["linked_acceptance_gate"]["reused_native_identity_runs"] = len(reused)
+        # This audit branch uses the values collected in its matching readback branch.
+        report["linked_acceptance_gate"]["reused_native_identity_runs"] = len(reused)  # pyright: ignore[reportPossiblyUnboundVariable]
     if observations is not None:
         observations.write("}")
     private_json(

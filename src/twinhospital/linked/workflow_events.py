@@ -3,6 +3,7 @@
 import math
 from collections import Counter
 from copy import deepcopy
+from typing import Any, cast
 
 from twinhospital.linked.contracts import digest
 
@@ -200,7 +201,7 @@ class HaltPolicy:
             ("per_reason_code", self.counts[code]),
             ("all_recorded_categories", sum(self.counts.values())),
         ):
-            test = self.tests[name]
+            test = cast(dict[str, Any], self.tests)[name]
             tail = binomial_tail(count, self.settled, test["tolerated_rate"])
             if tail < test["false_alarm_probability"] * (1 - TIE_MARGIN):
                 return trigger, {

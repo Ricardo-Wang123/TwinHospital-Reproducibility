@@ -29,8 +29,14 @@ import os
 import re
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
+from typing import Any, cast
+
+from openpyxl.worksheet.worksheet import Worksheet
+
+from twinhospital.linked.records import SelectionEntry
 
 ALPHA = 0.05
 PRIMARY_FAMILY = 6
@@ -125,7 +131,7 @@ def select(tips, output, partition_plan=None):
 
     coverage = Counter()
     plan = NativePartitionPlan(partition_plan) if partition_plan else None
-    final = [
+    final: list[SelectionEntry] = [
         {
             "case_id": run["case_id"],
             "config_id": run["config_id"],
@@ -192,7 +198,7 @@ def _sentences(text):
     return [s for s in re.split(r"(?<=[.!?])\s+|\n+", str(text)) if s.strip()]
 
 
-def score_note(entry):
+def score_note(entry: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     """Verifier labels of one signed note's statements, and whether each copies a visible evidence sentence."""
     from twinhospital.linked import note_verifier as nv
 
@@ -312,7 +318,7 @@ def assignment_values(rows, selection, note_scores, corrected_reference=None):
             corrected = float(_group_of(primary) == target) if target else None
         values[key] = {
             **measures,
-            **note_measures(note),
+            **cast(dict[str, Any], note_measures(note)),
             "diagnosis_group_any_problem": any_problem,
             "diagnosis_group_match_corrected_reference": corrected,
         }
@@ -782,7 +788,7 @@ def review(selection_path, notes_path, notes_v31_path, rows_path, output_dir, si
     cases = misses_by_case(assignment_values(rows, selection, None))["majority_miss_cases"]
 
     workbook = Workbook()
-    sheet = workbook.active
+    sheet = cast(Worksheet, workbook.active)
     sheet.title = "Statements 陈述"
     sheet.append(
         [
@@ -1014,7 +1020,7 @@ def replicates(rows_path, selection_path, notes_path, repeat_inputs, output):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(description=cast(str, __doc__).split("\n\n")[0])
     steps = parser.add_subparsers(dest="step", required=True)
     p = steps.add_parser("select", help="final attempts of the final batch tips")
     p.add_argument("tips", nargs="+", type=Path)

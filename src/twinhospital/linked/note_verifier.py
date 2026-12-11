@@ -29,9 +29,11 @@ import os
 import re
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Set as AbstractSet
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
+from typing import Any, cast
 
 from twinhospital.linked import chart_projection, emergency, medication_catalogue, soap_visit
 from twinhospital.linked import clinical_text as ctext
@@ -502,10 +504,10 @@ def _negation_flags(tokens):
     Returns (flags, whether any cue occurred).
     """
     count = len(tokens)
-    negated = [False] * count
+    negated: list[bool | None] = [False] * count
     found = False
 
-    def forward(start, mark=True, governs_list=False):
+    def forward(start, mark: bool | None = True, governs_list=False):
         index = start
         while index < count and tokens[index] not in SCOPE_END:
             if tokens[index] == "," and _asserts_own_finding(tokens, index + 1, governs_list):
@@ -639,7 +641,7 @@ def _term_evidence(target_segments, sources):
     )
 
 
-def content_words(text):  # noqa: F811
+def content_words(text) -> AbstractSet[str]:  # noqa: F811
     return ctext.content_words(text, extra_stopwords=ctext.VERIFIER_EXTRA_STOPWORDS, min_length=2)
 
 
@@ -927,7 +929,7 @@ MEDICATION_LIST_NAME = re.compile(
 COMPLAINT_NAME = re.compile(r"chief complaint|reason for (?:visit|presentation)|presenting complaint", re.IGNORECASE)
 
 
-def _sing(word):
+def _sing(word: str) -> str:
     return word[:-1] if len(word) > 4 and word.endswith("s") and not word.endswith(("ss", "us", "is")) else word
 
 
@@ -1039,7 +1041,7 @@ def _drug_keys_in(text, lexicon):
     return list(dict.fromkeys(canonical for _, canonical in _drug_matches(text, lexicon)))
 
 
-def _allergen_token(token):
+def _allergen_token(token: str) -> str:
     token = ALLERGEN_SYNONYMS.get(token, token)
     token = _sing(token)
     return ALLERGEN_SYNONYMS.get(token, token)
@@ -1342,7 +1344,7 @@ def extract_statements(note_content, *, version_label="signed"):
         for soap, headings in (("Subjective", soap_visit.SUBJECTIVE), ("Objective", soap_visit.OBJECTIVE)):
             block = sections.get(soap) if isinstance(sections.get(soap), dict) else {}
             for heading in headings:
-                raw_items = block.get(heading)
+                raw_items = cast(dict[str, Any], block).get(heading)
                 if isinstance(raw_items, str):
                     items = raw_items.splitlines()
                 elif isinstance(raw_items, list):
@@ -1773,12 +1775,12 @@ def _ingest_chart_record(pools, rec, ref, section):
             if isinstance(row, dict):
                 pools["home_medications"].append(_medication_item(f"{ref}:{index}", row, section))
         report = rec.get("patient_report") if isinstance(rec.get("patient_report"), dict) else {}
-        if isinstance(report.get("value") or rec.get("patient_report.value"), str):
+        if isinstance(cast(dict[str, Any], report).get("value") or rec.get("patient_report.value"), str):
             pools["other"].append(
                 {
                     "id": f"{ref}:patient_report",
                     "source": section,
-                    "text": _norm(report.get("value") or rec.get("patient_report.value")),
+                    "text": _norm(cast(dict[str, Any], report).get("value") or rec.get("patient_report.value")),
                 }
             )
         for index, dx in enumerate((rec.get("prior_visit") or {}).get("diagnoses") or ()):

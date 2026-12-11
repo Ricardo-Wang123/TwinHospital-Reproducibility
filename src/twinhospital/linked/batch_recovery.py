@@ -23,10 +23,11 @@ import os
 import re
 import shutil
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from twinhospital.linked.attempt_view import Assignment, AssignmentAttempts, IndexedAttempt, histories
 from twinhospital.linked.outcomes import AttemptStatus, classify
@@ -61,7 +62,7 @@ QUARANTINE_BLOCK = "Instance observation unresolved; no new native write dispatc
 OPENHIS_REFUSAL = re.compile(r"HTTP \d{3} on /\S+")
 
 
-def blocked_by_quarantine(record):
+def blocked_by_quarantine(record: dict[str, Any]) -> bool:
     """True when the attempt failed only because another request had quarantined OpenHIS."""
     return (
         record.get("status") == "failed"
@@ -266,7 +267,7 @@ AMENDMENTS = {
 }
 
 
-def file_sha256(path):
+def file_sha256(path: Path | str) -> str:
     digest = sha256()
     with open(path, "rb") as stream:
         for block in iter(lambda: stream.read(1 << 20), b""):
@@ -316,7 +317,7 @@ def _technical_failure(attempt: dict[str, Any]) -> bool:
     return classify(attempt).technical_failure
 
 
-def lineage(batch):
+def lineage(batch: Path | str) -> list[Path]:
     """The batch directories of a recovery lineage, from its first batch to this one."""
     chain = [Path(batch).resolve()]
     while True:
@@ -340,7 +341,7 @@ def lineage_attempts(batches: list[Path]) -> dict[Assignment, list[tuple[Path, d
     }
 
 
-def technical_attempts_before(spec):
+def technical_attempts_before(spec: dict[str, Any]) -> dict[tuple[str, str], int]:
     """Technical failures of each planned assignment in the batches before this one."""
     plan = (spec.get("linked_acceptance") or {}).get("assignment_plan") or {}
     if plan.get("version") != PLAN_VERSION:
@@ -378,7 +379,13 @@ def _attempt_directories(case_root, label, attempt_label):
     ]
 
 
-def close_records(batch_root, units, config_ids, attempt_label, settle):
+def close_records(
+    batch_root: Path,
+    units: Any,
+    config_ids: dict[str, str],
+    attempt_label: Callable[..., Any],
+    settle: Callable[..., Any],
+) -> dict[str, Any]:
     """Give every planned assignment of an exited runner a final record.
 
     ``units`` lists the planned (case_id, profile) pairs. A pair with no record and no attempt
@@ -442,7 +449,7 @@ def close_records(batch_root, units, config_ids, attempt_label, settle):
     return indices
 
 
-def unfinished_session(journal):
+def unfinished_session(journal: Path) -> str | None:
     """The last dispatcher session that started and never finished, or None."""
     started, finished = [], set()
     if Path(journal).is_file():
@@ -457,7 +464,7 @@ def unfinished_session(journal):
     return open_sessions[-1] if open_sessions else None
 
 
-def planned_pairs(spec):
+def planned_pairs(spec: dict[str, Any]) -> list[tuple[str, str]]:
     design = spec.get("linked_acceptance") or {}
     if not design.get("profiles") or design.get("independent_crossed"):
         raise ValueError("Recovery applies to linked comparisons, not held-out or single-condition batches.")
@@ -605,7 +612,8 @@ def _plan(batch: Path, amendment: str | None, *, allow_empty: bool, release: Pat
             prior = failures_before(key, entries, affected[key])
         else:
             earlier = (
-                before.get(key, 0)
+                # The retry-count branch initializes the prior-attempt map.
+                before.get(key, 0)  # pyright: ignore[reportPossiblyUnboundVariable]
                 if amendment is None
                 else failures_before(
                     key, entries, next(index for index, item in enumerate(entries) if item.batch == latest)
@@ -658,11 +666,11 @@ def _plan(batch: Path, amendment: str | None, *, allow_empty: bool, release: Pat
     }
 
 
-def is_recovery(spec):
+def is_recovery(spec: dict[str, Any]) -> bool:
     return ((spec.get("linked_acceptance") or {}).get("assignment_plan") or {}).get("version") == PLAN_VERSION
 
 
-def source_specification(plan):
+def source_specification(plan: dict[str, Any]) -> dict[str, Any]:
     """The source batch's specification, unchanged since the plan was made."""
     source = Path(plan["source_batch"])
     if (
@@ -673,7 +681,7 @@ def source_specification(plan):
     return _read(source / "specification.json")
 
 
-def planned_code_hashes(spec):
+def planned_code_hashes(spec: dict[str, Any]) -> dict[str, Any]:
     """The code a batch's comparison was planned under: its code hashes, with the files of a declared code
     amendment at their source hashes. Parts of one comparison compare on these when only some parts reran
     assignments under the amendment."""
@@ -696,10 +704,12 @@ def planned_code_hashes(spec):
     return hashes
 
 
-def declared_amendment(source, current):
+def declared_amendment(source: dict[str, Any], current: dict[str, Any]) -> bool:
     """True when the code differs from the source only as the current plan's registered amendment declares."""
-    declared = ((current.get("linked_acceptance") or {}).get("assignment_plan") or {}).get("code_amendment")
-    rule = AMENDMENTS.get((declared or {}).get("id"))
+    declared = cast(
+        dict[str, Any], ((current.get("linked_acceptance") or {}).get("assignment_plan") or {}).get("code_amendment")
+    )
+    rule = AMENDMENTS.get(cast(str, (declared or {}).get("id")))
     if rule is None or declared.get("files") != list(rule["files"]):
         return False
     old, new = source.get("code_hashes") or {}, current.get("code_hashes") or {}
@@ -710,7 +720,7 @@ def declared_amendment(source, current):
     )
 
 
-def require_same_setup(source, current):
+def require_same_setup(source: dict[str, Any], current: dict[str, Any]) -> None:
     """Refuse to pool batches that differ in anything but name, timing window and ledger.
 
     The code may differ only as a registered amendment in the current batch's plan declares.
@@ -732,7 +742,7 @@ def require_same_setup(source, current):
         raise ValueError("A recovery batch must repeat its source setup exactly. Differs in: " + ", ".join(differing))
 
 
-def seed_intake_reports(plan, batch_root):
+def seed_intake_reports(plan: dict[str, Any], batch_root: Path) -> int:
     """Copy the source batch's frozen intake reports, so a case's workflows keep one shared report."""
     reports = plan.get("shared_intake_reports") or {}
     source = Path(plan["source_batch"]) / "intake_reports"
@@ -755,7 +765,12 @@ def seed_intake_reports(plan, batch_root):
     return len(reports)
 
 
-def merge_rows(earlier, current, plan, batch_name):
+def merge_rows(
+    earlier: dict[tuple[str, str], dict[str, Any]],
+    current: dict[tuple[str, str], dict[str, Any]],
+    plan: dict[str, Any],
+    batch_name: str,
+) -> dict[tuple[str, str], dict[str, Any]]:
     """Replace each rerun assignment's source row with its row from the recovery batch."""
     if len(current) != len(plan["assignments"]):
         raise ValueError("The recovery batch rows differ from its plan.")
@@ -770,7 +785,7 @@ def merge_rows(earlier, current, plan, batch_name):
     return merged
 
 
-def merge_halt_counts(earlier, current):
+def merge_halt_counts(earlier: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
     """Sum workflow halts across batches. Each batch keeps its own dispatch counts."""
     batches = [*earlier.get("by_batch", [earlier]), current]
     statuses = {row.get("status") for row in batches}
@@ -789,7 +804,7 @@ def merge_halt_counts(earlier, current):
     return merged
 
 
-def merge_anomaly_counts(earlier, current):
+def merge_anomaly_counts(earlier: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
     """Sum the per-assignment anomalies that batches recorded. A batch under the first-anomaly halt policy
     recorded none: the sum then covers the other batches and names that batch."""
     batches = [*earlier.get("by_batch", [earlier]), current]
@@ -811,7 +826,7 @@ def merge_anomaly_counts(earlier, current):
     return {"status": "partially_recorded" if unrecorded else "observed", **merged}
 
 
-def recovery_summary(earlier, plan, batch_name):
+def recovery_summary(earlier: dict[str, Any] | None, plan: dict[str, Any], batch_name: str) -> dict[str, Any]:
     """Lineage of a merged report: the batches, what each recovery batch reran and any code amendment."""
     chain = earlier or {"version": PLAN_VERSION, "batches": [plan["source_batch_name"]], "recoveries": []}
     amendment = plan.get("code_amendment")

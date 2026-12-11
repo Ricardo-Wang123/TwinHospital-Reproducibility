@@ -22,8 +22,11 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager, nullcontext
+from importlib.abc import Loader
+from importlib.machinery import ModuleSpec
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any, TextIO, cast
 
 from twinhospital.linked.file_lock import acquire_exclusive
 from twinhospital.linked.native_his import (
@@ -102,7 +105,7 @@ READ_AUTH = frozenset(
         "/outpatientCharge/loadPendingChargeItems",
     )
 )
-SCOPE = contextvars.ContextVar("th_observation_scope", default=None)
+SCOPE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("th_observation_scope", default=None)
 
 
 class ObservationUnknown(NativeError):
@@ -218,9 +221,12 @@ class IsolatedObservationDB:
 
     def __init__(self, deployment_dir=None):
         self.deployment_dir = Path(deployment_dir).resolve() if deployment_dir else DEPLOY
-        spec = importlib.util.spec_from_file_location("th_observation_manage", self.deployment_dir / "manage.py")
+        spec = cast(
+            ModuleSpec,
+            importlib.util.spec_from_file_location("th_observation_manage", self.deployment_dir / "manage.py"),
+        )
         self.manage = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.manage)
+        cast(Loader, spec.loader).exec_module(self.manage)
         command = self.manage.COMPOSE
         if (
             command[:3] != ["docker", "compose", "-p"]
@@ -365,7 +371,7 @@ class IsolatedObservationDB:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8") as process:
 
             def rows():
-                for line in process.stdout:
+                for line in cast(TextIO, process.stdout):
                     if line.strip():
                         yield json.loads(line)
                 if process.wait() != 0:
@@ -776,9 +782,9 @@ class ObservedHTTPClient:
         s["targets"] = {}
         for field, key in (("patient_id", "patientId"), ("encounter_id", "encounterId")):
             if (payload or {}).get(key):
-                s.setdefault("requested_" + field, str(payload[key]))
+                s.setdefault("requested_" + field, str(cast(dict[str, Any], payload)[key]))
         if (payload or {}).get("documentId"):
-            s["targets"]["emr_document"] = [str(payload["documentId"])]
+            s["targets"]["emr_document"] = [str(cast(dict[str, Any], payload)["documentId"])]
         try:
             return self.capture.invoke(path, payload or {}, s, lambda: client.post(path, payload))
         except ObservedAuthorizationRejection:

@@ -1,6 +1,10 @@
 """The SOAP-ordered ED design (emergency-v3) on fictional fixtures."""
 
+from pathlib import Path
+from typing import cast
+
 import pytest
+from openpyxl.worksheet.worksheet import Worksheet
 
 from twinhospital.linked import scenario_design
 from twinhospital.linked.scenario_design import EMERGENCY_V3
@@ -289,7 +293,7 @@ def run_two_drug_batch(tmp_path, base_catalogue, *, verify=False):
         attempts[label] = {
             "status": run["status"],
             "config_id": run["config_id"],
-            "result_path": str(next(runner.output_dir.glob("*/run.json"))),
+            "result_path": str(next(cast(Path, runner.output_dir).glob("*/run.json"))),
         }
 
     (batch / "batch_summary.json").write_text(
@@ -350,7 +354,7 @@ def test_emergency_v3_report_scores_dual_references_primary_lines_and_decision_m
 
     # Clinician medication workbook answers DrugPrimary or DrugAlt for the principal disease.
     workbook = openpyxl.Workbook()
-    sheet = workbook.active
+    sheet = cast(Worksheet, workbook.active)
     sheet.title = "最终用药"
     sheet.append(["序号", "病例编号", "疾病分组", "最终用药（填写）", "最终用药（中文对照）"])
     sheet.append([1, "example", "copd", "DrugPrimary or DrugAlt", "主药"])
@@ -521,7 +525,7 @@ def test_explicit_no_drug_and_insufficient_evidence_survive_sheet_import(tmp_pat
     from twinhospital.handoff.prescription_reference import PrescriptionReference
 
     workbook = Workbook()
-    worksheet = workbook.active
+    worksheet = cast(Worksheet, workbook.active)
     worksheet.title = "最终用药"
     worksheet.append(["病例编号", "最终用药（填写）"])
     worksheet.append(["fictional-a", "无需用药"])

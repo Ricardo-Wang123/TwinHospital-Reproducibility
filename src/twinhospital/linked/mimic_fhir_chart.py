@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from hashlib import sha256
+from typing import cast
 
 from twinhospital.linked.mimic_fhir import clinical_window, encounter, indexed, instant, resource_key
 
@@ -58,7 +60,7 @@ def project_history(history):
 
     def offset(date):
         if date and len(date) > 10:
-            return round((instant(date) - cutoff).total_seconds() / 3600, 6)
+            return round((cast(datetime, instant(date)) - cast(datetime, cutoff)).total_seconds() / 3600, 6)
         return None
 
     def timed(event, recorded, basis):

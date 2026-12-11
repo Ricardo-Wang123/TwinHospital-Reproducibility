@@ -5,6 +5,7 @@ import json
 from argparse import Namespace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -217,12 +218,12 @@ def closed_batch(root, name, records, *, plan=None, profiles=PROFILES, code=None
             **({"assignment_plan": plan} if plan else {}),
         },
     }
-    cases = {}
+    cases: dict[str, dict[str, Any]] = {}
     for (case_id, label), record in records.items():
         case = cases.setdefault(case_id, {"case_id": case_id, "attempts": {}})
         case["attempts"][label] = record
         if (case_id, label) in (prior or {}):
-            case.setdefault("prior_attempts", {})[label] = prior[case_id, label]
+            case.setdefault("prior_attempts", {})[label] = cast(dict, prior)[case_id, label]
     batch = root / name
     write(batch / "specification.json", spec)
     write(batch / "batch_summary.json", {"cases": list(cases.values())})
@@ -698,7 +699,7 @@ def test_report_merges_a_recovery_batch_into_its_source(tmp_path, monkeypatch):
         return {
             "status": "completed",
             "config_id": result["config_id"],
-            "result_path": str(next(runner.output_dir.glob("*/run.json"))),
+            "result_path": str(next(cast(Path, runner.output_dir).glob("*/run.json"))),
         }
 
     def close_batch(batch, spec, attempts):

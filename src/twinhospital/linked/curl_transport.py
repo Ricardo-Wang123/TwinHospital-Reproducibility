@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any, BinaryIO, cast
 from urllib.parse import urlsplit
 
 import requests
@@ -60,6 +61,10 @@ class _Body:
 
 class CurlAdapter(BaseAdapter):
     """An opt-in, no-redirect adapter retaining hostname/certificate checking."""
+
+    endpoint: str
+    hostname: str
+    route: dict[str, Any]
 
     def __init__(self, endpoint, route):
         u = urlsplit(endpoint)
@@ -139,10 +144,10 @@ class CurlAdapter(BaseAdapter):
                 request.url,
             ]
             process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            process.stdin.write(config.encode())
-            process.stdin.close()
+            cast(BinaryIO, process.stdin).write(config.encode())
+            cast(BinaryIO, process.stdin).close()
             while True:
-                first = process.stdout.readline()
+                first = cast(BinaryIO, process.stdout).readline()
                 if not first.startswith(b"HTTP/"):
                     code = process.wait()
                     error = requests.ConnectTimeout if code == 28 else requests.ConnectionError
@@ -150,7 +155,7 @@ class CurlAdapter(BaseAdapter):
                 status = int(first.split()[1])
                 fields = CaseInsensitiveDict()
                 while True:
-                    line = process.stdout.readline()
+                    line = cast(BinaryIO, process.stdout).readline()
                     if line in (b"\r\n", b"\n"):
                         break
                     if not line or b":" not in line:
@@ -161,7 +166,8 @@ class CurlAdapter(BaseAdapter):
                     break
             result = requests.Response()
             result.status_code, result.headers = status, fields
-            result.url, result.request, result.connection = request.url, request, self
+            # Requests adapters attach the connection to their returned response.
+            result.url, result.request, result.connection = request.url, request, self  # pyright: ignore[reportAttributeAccessIssue]
             result.raw, result.encoding = _Body(process, directory), "utf-8"
             return result
         except BaseException:

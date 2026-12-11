@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from twinhospital.linked.records import RunRecord
+
 if TYPE_CHECKING:
     from twinhospital.linked.native_partition import NativePartitionPlan
 
@@ -89,7 +91,8 @@ def _selected_rows(tip: Path) -> tuple[Record, dict[Assignment, Record]]:
             if key not in planned or record.get("config_id") != profiles[label]["config_id"]:
                 raise ValueError("An indexed attempt differs from the frozen assignment.")
             planned.remove(key)
-            if batch == tip and batch_recovery.recovery_reason(record, retry_limit, priors.get(key, 0)):
+            # The lineage contains the tip, which supplies these counters and its specification.
+            if batch == tip and batch_recovery.recovery_reason(record, retry_limit, priors.get(key, 0)):  # pyright: ignore[reportPossiblyUnboundVariable]
                 raise ValueError("The supplied batch still has assignments to recover.")
             rows[cid, record["config_id"]] = {
                 "status": record["status"],
@@ -110,7 +113,8 @@ def _selected_rows(tip: Path) -> tuple[Record, dict[Assignment, Record]]:
             merged = batch_recovery.merge_rows(merged, rows, plan, spec["batch"])
         else:
             merged = rows
-    return spec, merged
+    # The lineage contains the tip, which supplies these counters and its specification.
+    return spec, merged  # pyright: ignore[reportPossiblyUnboundVariable]
 
 
 def legacy_row(row: Record) -> Record:
@@ -155,7 +159,7 @@ def selected_assignments(
 
 def selected_traces(
     tips: Iterable[Path], coverage: dict[str, int], partition_plan: NativePartitionPlan | None = None
-) -> Iterator[tuple[Record, Path, Record]]:
+) -> Iterator[tuple[Record, Path, RunRecord]]:
     from twinhospital.linked.linked_acceptance import attempt_label
 
     for selected in selected_assignments(tips, partition_plan):
@@ -186,7 +190,7 @@ def selected_traces(
             "prescribing_diagnosis": row["prescribing_diagnosis"],
             "conditions": row["conditions"],
         }
-        run = json.loads(path.read_bytes())
+        run: RunRecord = json.loads(path.read_bytes())
         if any(run.get(k) != value for k, value in expected.items()):
             raise ValueError("The selected trace differs from its frozen assignment or recorded outcome.")
         coverage["with_trace"] += 1

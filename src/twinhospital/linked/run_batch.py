@@ -21,7 +21,8 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Lock
-from typing import Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from twinhospital.linked import batch_recovery, technical_attempts
 from twinhospital.linked import scenario_design as scenarios
@@ -70,6 +71,7 @@ from twinhospital.linked.provider import (
     validate_generation_policy,
 )
 from twinhospital.linked.provider_profile import is_loopback
+from twinhospital.linked.records import AttemptRecord, RuntimeCase
 from twinhospital.linked.response_contracts import POLICY as RESPONSE_CONTRACT_POLICY
 from twinhospital.linked.soap_visit import DEFAULT_PRESCRIBING_DIAGNOSIS, PRESCRIBING_DIAGNOSES
 from twinhospital.paths import PACKAGE_DIR
@@ -82,7 +84,7 @@ def _read(path):
     return json.loads(Path(path).read_text())
 
 
-def shared_api_pacing(workers, endpoint):
+def shared_api_pacing(workers: int, endpoint: str) -> float:
     """Seconds required between request starts for this worker count and endpoint.
 
     A remote endpoint may be a shared, rate-limited account, so more than five workers
@@ -94,7 +96,7 @@ def shared_api_pacing(workers, endpoint):
     return 0.0
 
 
-def validate_diagnosis_mapping(mapping):
+def validate_diagnosis_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(mapping, dict) or not mapping:
         raise ValueError("diagnosis catalogue must be a nonempty mapping")
     identities = set()
@@ -125,7 +127,7 @@ def _atomic(path, value):
     os.replace(tmp, path)
 
 
-def record_batch_event(path, event, **fields):
+def record_batch_event(path: Path | str, event: Any, **fields: Any) -> None:
     """Persist dispatcher timing without claiming a formal observation window."""
     fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
     os.fchmod(fd, 0o600)
@@ -153,7 +155,7 @@ def code_fingerprint(release_root: Path | None = None) -> dict[str, str]:
     return hashes
 
 
-def select_cases(manifest, limit=None):
+def select_cases(manifest: dict[str, Any], limit: int | None = None) -> list[dict[str, Any]]:
     """Preflight one complete file at a time; retain only immutable references."""
     rows = manifest["cases"] if limit is None else manifest["cases"][:limit]
     if not rows or len({row["case_id"] for row in rows}) != len(rows):
@@ -197,7 +199,7 @@ def select_cases(manifest, limit=None):
     return references
 
 
-def file_sha256(path):
+def file_sha256(path: Path | str) -> str:
     hasher = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -205,7 +207,7 @@ def file_sha256(path):
     return hasher.hexdigest()
 
 
-def load_verified_reference(reference):
+def load_verified_reference(reference: dict[str, Any]) -> RuntimeCase:
     """Validate the frozen file again inside the worker before any side effect."""
     path = Path(reference["path"])
     if file_sha256(path) != reference["file_sha256"]:
@@ -221,12 +223,12 @@ def load_verified_reference(reference):
     return case
 
 
-def execute_case_reference(reference, **kwargs):
+def execute_case_reference(reference: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
     from twinhospital.linked.formulary_search import directory_for_case
 
     case = load_verified_reference(reference)
     directory = directory_for_case(case, reference["path"])
-    return execute_case(case, medication_directory=directory, **kwargs)
+    return execute_case(cast(dict[str, Any], case), medication_directory=directory, **kwargs)
 
 
 def _expected_run(case, run_id, linked_conditions, design=None):
@@ -242,7 +244,7 @@ def _expected_run(case, run_id, linked_conditions, design=None):
     }
 
 
-def validate_saved_result(result, expected):
+def validate_saved_result(result: dict[str, Any], expected: dict[str, Any]) -> None:
     for field, value in expected.items():
         if result.get(field) != value:
             raise ValueError("saved run identity/input mismatch: " + field)
@@ -261,7 +263,7 @@ def _budget_stopped(ledger, stop_event):
     return stop_event.is_set()
 
 
-def operator_stop_request(batch_root):
+def operator_stop_request(batch_root: Path) -> dict[str, Any] | None:
     """A separate operator reason never masquerades as provider/budget failure."""
     path = Path(batch_root) / "operator_stop.json"
     if not path.exists():
@@ -289,7 +291,13 @@ def _batch_stopped(ledger, stop_event, batch_root):
     return operator_stop_request(batch_root) is not None or _budget_stopped(ledger, stop_event)
 
 
-def unstarted_stop_record(ledger, config_id, batch_root=None):
+if TYPE_CHECKING:
+
+    class _BudgetSummary(Protocol):
+        def summary(self) -> dict[str, Any]: ...
+
+
+def unstarted_stop_record(ledger: _BudgetSummary, config_id: str, batch_root: Path | None = None) -> AttemptRecord:
     requested = operator_stop_request(batch_root) if batch_root is not None else None
     if requested:
         return {
@@ -357,7 +365,7 @@ def _settle_attempt(record, ref, profile, specification, recovery_policy, on_ano
 def execute_case(
     case: dict,
     *,
-    args: argparse.Namespace,
+    args: argparse.Namespace | SimpleNamespace,
     config: dict,
     mapping: dict,
     ledger: BudgetLedger,
@@ -417,7 +425,8 @@ def execute_case(
             result = _read(existing[0])
             validate_saved_result(result, expected)
             result_path = existing[0]
-        if not existing or result["status"] == "waiting_retry":
+        # A resumed or newly executed attempt supplies the result and its path.
+        if not existing or result["status"] == "waiting_retry":  # pyright: ignore[reportPossiblyUnboundVariable]
             admission = admission_status(getattr(args, "workflow_policy_data", None))
             if admission != "open":
                 save_attempt(label, unadmitted_record(expected["config_id"], admission))
@@ -495,9 +504,11 @@ def execute_case(
             if len(saved) != 1:
                 raise RuntimeError("run did not create exactly one result")
             result_path = saved[0]
-        if classify(result).service_stop:
+        # A resumed or newly executed attempt supplies the result and its path.
+        if classify(result).service_stop:  # pyright: ignore[reportPossiblyUnboundVariable]
             stop_event.set()
-        record = _result_record(result, result_path)
+        # A resumed or newly executed attempt supplies the result and its path.
+        record = _result_record(result, result_path)  # pyright: ignore[reportPossiblyUnboundVariable]
         save_attempt(label, record)
         print(
             json.dumps(
@@ -512,7 +523,8 @@ def execute_case(
             ),
             flush=True,
         )
-        return result
+        # A resumed or newly executed attempt supplies the result and its path.
+        return result  # pyright: ignore[reportPossiblyUnboundVariable]
 
     profiles, _ = linked_profiles(
         config["tool_models"], factorial=True, scenario_design=getattr(args, "scenario_design", scenarios.EMERGENCY_V3)
@@ -552,8 +564,19 @@ def _scheduled_units(cases, acceptance, profiles, specification):
 
 
 def execute_continuation_schedule(
-    cases, acceptance, *, args, config, mapping, ledger, batch_root, stop_event, specification, session_log, session_id
-):
+    cases: list[dict[str, Any]],
+    acceptance: dict[str, Any],
+    *,
+    args: argparse.Namespace | SimpleNamespace,
+    config: dict[str, Any],
+    mapping: dict[str, Any],
+    ledger: BudgetLedger,
+    batch_root: Path,
+    stop_event: Any,
+    specification: dict[str, Any],
+    session_log: Path,
+    session_id: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     from twinhospital.linked.continuation import run_retry_queue
     from twinhospital.linked.workflow_events import HALT_CODES, HaltPolicy
 
@@ -838,7 +861,13 @@ def _halts_after_exit(execution_policy, events, found, session_log, session_id):
     return halts
 
 
-def close_interrupted_batch(args, specification, acceptance, cases, ledger):
+def close_interrupted_batch(
+    args: argparse.Namespace,
+    specification: dict[str, Any],
+    acceptance: dict[str, Any] | None,
+    cases: list[dict[str, Any]],
+    ledger: _BudgetSummary,
+) -> None:
     """Write the summary of a batch whose runner exited (power loss, crash or kill).
 
     Nothing is dispatched. Saved records stay as they are. An assignment that was in flight is
@@ -974,7 +1003,7 @@ def close_interrupted_batch(args, specification, acceptance, cases, ledger):
         )
 
 
-def main():
+def main() -> Any:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--provider-config", required=True, type=Path)
@@ -1360,7 +1389,7 @@ def main():
                 raise ValueError("The registered study requires its pinned study configuration.")
     if batch_recovery.is_recovery(specification):
         batch_recovery.require_same_setup(
-            batch_recovery.source_specification(acceptance["assignment_plan"]), specification
+            batch_recovery.source_specification(cast(dict[str, Any], acceptance)["assignment_plan"]), specification
         )
     if args.dry_run:
         print(json.dumps({"specification": specification, "budget": ledger.summary()}, ensure_ascii=False, indent=2))
@@ -1380,7 +1409,7 @@ def main():
         else:
             private_json(spec_path, specification)
         if batch_recovery.is_recovery(specification):
-            batch_recovery.seed_intake_reports(acceptance["assignment_plan"], batch_root)
+            batch_recovery.seed_intake_reports(cast(dict[str, Any], acceptance)["assignment_plan"], batch_root)
         started = time.monotonic()
         session_id = datetime.now(UTC).isoformat()
         session_log = batch_root / "batch_sessions.jsonl"
@@ -1398,7 +1427,7 @@ def main():
         with observed_batch(args, batch_root):
             results, progression_stop = execute_continuation_schedule(
                 cases,
-                acceptance,
+                cast(dict[str, Any], acceptance),
                 args=args,
                 config=config,
                 mapping=mapping,

@@ -10,6 +10,7 @@ import json
 from collections import defaultdict
 from datetime import datetime
 from hashlib import sha256
+from typing import cast
 
 from twinhospital.linked.native_his import VALID_SIGNED_REQUEST_STATES, digest
 from twinhospital.linked.native_observation import TABLES, WRITES
@@ -217,7 +218,9 @@ def verify(run, spec, capture, protocol, *, prepared=None):
     coverage = meta.get("coverage") or {}
     start, end = _date(meta.get("started_at")), _date(meta.get("finished_at"))
     rs, re = _date(run.get("started_at")), _date(run.get("ended_at"))
-    if None in (start, end, rs, re) or not start <= rs <= re <= end:
+    if None in (start, end, rs, re) or not cast(datetime, start) <= cast(datetime, rs) <= cast(datetime, re) <= cast(
+        datetime, end
+    ):
         unknown("capture_does_not_cover_entire_run")
     rid = run.get("run_id")
     pair = (str(run.get("patient_id")), str(run.get("encounter_id")))

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -68,6 +69,8 @@ class Response:
 
 
 class HTTP:
+    override_model: str | None
+
     def __init__(self):
         self.calls = []
         self.override_model = None
@@ -303,14 +306,14 @@ class ProfileTests(unittest.TestCase):
             reply.status_code = 200
             content = (
                 "OK"
-                if json["messages"][-1]["content"] == "Return the word OK."
+                if cast(dict[str, Any], json)["messages"][-1]["content"] == "Return the word OK."
                 else '{"action":"review_medication_names","decision":"approve","reason":"ok"}'
             )
             body = {
                 "id": "vllm-1",
                 "object": "chat.completion",
                 "created": 1,
-                "model": json["model"],
+                "model": cast(dict[str, Any], json)["model"],
                 "usage": {"prompt_tokens": 40, "completion_tokens": 12, "total_tokens": 52},
                 "choices": [
                     {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}
@@ -339,7 +342,7 @@ class ProfileTests(unittest.TestCase):
             self.assertTrue(sent["response_format"]["json_schema"]["strict"])
             self.assertEqual(
                 sent["response_format"]["json_schema"]["schema"],
-                vllm.response_format([{"role": "user", "content": json.dumps(obs)}]),
+                cast(dict[str, Any], vllm.response_format([{"role": "user", "content": json.dumps(obs)}])),
             )
 
             # Nonclinical health probe must not attach response_format.
@@ -406,7 +409,7 @@ class ProfileTests(unittest.TestCase):
                 "http://127.0.0.1:8000/v1/chat/completions",
                 json={"model": "local-model", "messages": messages, "max_tokens": 64},
             )
-        intended = vllm.response_format(messages)
+        intended = cast(dict[str, Any], vllm.response_format(messages))
         decoded = sent[-1]["response_format"]["json_schema"]["schema"]
         self.assertTrue(intended["properties"]["expressed_fact_ids"]["uniqueItems"])
         self.assertEqual(

@@ -9,6 +9,7 @@ from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
+from typing import cast
 from uuid import NAMESPACE_OID, uuid5
 
 CANONICAL = "http://mimic.mit.edu/fhir/mimic"
@@ -247,7 +248,9 @@ def clinical_window(resources, anchor_key, supplemental):
     admissions = {
         key
         for key, r in resources.items()
-        if hospital_stay(r) and r.get("period", {}).get("end") and instant(r["period"]["end"]) <= cutoff
+        if hospital_stay(r)
+        and r.get("period", {}).get("end")
+        and cast(datetime, instant(r["period"]["end"])) <= cast(datetime, cutoff)
     }
     by_section = defaultdict(list)
     for key, resource in resources.items():
@@ -288,13 +291,13 @@ def clinical_window(resources, anchor_key, supplemental):
             continue
         if date and len(date) == 10:
             # A date-only event can be placed safely only after the entire day.
-            if datetime.fromisoformat(date).date() >= cutoff.date():
+            if datetime.fromisoformat(date).date() >= cast(datetime, cutoff).date():
                 continue
-        elif not date or instant(date) > cutoff:
+        elif not date or cast(datetime, instant(date)) > cast(datetime, cutoff):
             continue
         if observation_time and (
-            (len(observation_time) == 10 and observation_time >= cutoff.date().isoformat())
-            or (len(observation_time) > 10 and instant(observation_time) > cutoff)
+            (len(observation_time) == 10 and observation_time >= cast(datetime, cutoff).date().isoformat())
+            or (len(observation_time) > 10 and cast(datetime, instant(observation_time)) > cast(datetime, cutoff))
         ):
             continue
         by_section[section].append(resource)

@@ -1,6 +1,7 @@
 import json
 import sys
 from hashlib import sha256
+from typing import Any, cast
 
 import pytest
 
@@ -279,7 +280,8 @@ def test_ed_scheduler_preserves_technical_attempt_and_retries_the_same_assignmen
         args=args,
         config={},
         mapping={},
-        ledger=None,
+        # The patched worker does not consult the ledger.
+        ledger=None,  # pyright: ignore[reportArgumentType]
         batch_root=tmp_path,
         stop_event=Event(),
         specification={"execution_policy": {"technical_attempt_recovery": technical_attempts.POLICY}},
@@ -365,7 +367,8 @@ def test_paper_halt_counts_only_the_dispatch_trigger(tmp_path, monkeypatch, code
         args=args,
         config={},
         mapping={},
-        ledger=None,
+        # The patched worker does not consult the ledger.
+        ledger=None,  # pyright: ignore[reportArgumentType]
         batch_root=tmp_path,
         stop_event=Event(),
         specification=spec,
@@ -373,7 +376,7 @@ def test_paper_halt_counts_only_the_dispatch_trigger(tmp_path, monkeypatch, code
         session_id="pilot",
     )
     run_batch.record_batch_event(log, "batch_session_finished", session_id="pilot")
-    assert calls == ["first"] and trigger["category"] == category
+    assert calls == ["first"] and cast(dict[str, Any], trigger)["category"] == category
     assert records[1]["attempts"][BASELINE_LABEL]["status"] == "not_run_workflow_halt"
     assignments = {(ref["case_id"], "fixed-config"): ref for ref in refs}
     counts, incidents = workflow_halt_summary(tmp_path, spec, assignments, {"session_started_at": "pilot"})

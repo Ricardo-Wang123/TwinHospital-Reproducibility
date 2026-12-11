@@ -193,7 +193,8 @@ def populate(connection, metadata, mutation_fields, events, journal):
             else:
                 emit(canonical(mutation_fields[key]))
         emit("}}")
-    return mutation_count, journal_count, fingerprint.hexdigest()
+    # The event array supplies this count during capture serialization.
+    return mutation_count, journal_count, fingerprint.hexdigest()  # pyright: ignore[reportPossiblyUnboundVariable]
 
 
 @contextmanager

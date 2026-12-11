@@ -12,6 +12,7 @@ import json
 import math
 import re
 from copy import deepcopy
+from typing import Any, cast
 
 INITIAL_BYTE_LIMIT = 40_000
 PAGE_BYTE_LIMIT = 30_000
@@ -523,7 +524,7 @@ def _canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def _project(value, schema, field=""):
+def _project(value: Any, schema: Any, field: str = "") -> tuple[Any, int]:
     """Copy only known clinical fields; return explicit excluded-field count."""
     if schema is _LEAF:
         if value is not None and not isinstance(value, (str, bool, int, float)):
@@ -987,7 +988,9 @@ class HistoryChart:
             ):
                 continue
             visit = self.time_basis.get("new_visit_offset_hours")
-            if type(visit) in (int, float) and (event > visit or recorded > visit):
+            if type(visit) in (int, float) and (
+                cast(float, event) > cast(float, visit) or cast(float, recorded) > cast(float, visit)
+            ):
                 continue
             overview["eligible_record_count"] += 1
             key = (row.get("display"), row.get("fluid"), row.get("unit_raw"))
@@ -1061,7 +1064,7 @@ class HistoryChart:
             if (
                 not all(finite(v) for v in (start, end, last))
                 or end != visit
-                or not start <= last <= visit
+                or not cast(float, start) <= cast(float, last) <= cast(float, visit)
                 or type(taken) is not int
                 or taken <= 0
                 or not actual.get("source_kind")
@@ -1070,7 +1073,7 @@ class HistoryChart:
             row = {
                 "record_ref": wrapped["record_ref"],
                 "name": item.get("name") or item.get("drug_name"),
-                "hours_before_visit": visit - last,
+                "hours_before_visit": cast(float, visit) - cast(float, last),
                 "source_kind": actual["source_kind"],
             }
             product = (item.get("current_product") or {}).get("drug_code")
