@@ -4,7 +4,8 @@ from copy import deepcopy
 
 import pytest
 
-from tests.support.cited_notes import run_cited
+from tests.support.cited_notes import CitedRole, run_cited
+from tests.support.encounters import RoleActors
 from tests.support.workflows import configure_v3, packed_v3_bundle
 from twinhospital.handoff.run import RunConfig, preflight
 from twinhospital.linked import emergency, v4_responses
@@ -33,6 +34,78 @@ def test_prescriber_keeps_earlier_pages_and_can_choose_after_a_cached_lookup():
         ("beta", 0),
     ]
     assert selected == decision and len(ex.reads) == 3
+
+
+@pytest.mark.parametrize("stubborn,reason", [(3, "repeated_page"), (0, "request_limit")])
+def test_v4_closes_the_search_instead_of_failing(stubborn, reason):
+    from tests.test_emergency_v3_actions import SearchExecution, query
+    from twinhospital.linked import medication_names
+
+    limit = medication_names.V3_FORMULARY_REQUEST_LIMIT
+    searches = [query("alpha")] * stubborn if stubborn else [query(f"term{i}") for i in range(limit)] + [query("beta")]
+    decision = {"action": "propose_medication_names", "medications": [{"name": "Alpha"}]}
+    ex = SearchExecution(searches + [decision], emergency.DESIGN_V4)
+    observation = {
+        "action": "propose_medication_names",
+        "allowed_response_actions": ["propose_medication_names", "search_formulary"],
+        "required_response": {"shape_description": "Decide." + medication_names.SEARCH_OFFER + "\nCite."},
+    }
+    if not stubborn:
+        observation["available_medication_names"] = ["Alpha"]
+    selected = medication_names.choose(ex, "rx_ai", observation, phase="fixture")  # pyright: ignore[reportArgumentType]
+    assert selected == decision
+    (closed,) = (e for e in ex.events if e["event"] == "medication_name_search_closed")
+    assert closed["reason"] == reason and closed["call_sequence"] == len(searches)
+    assert len(ex.reads) == (1 if stubborn else limit)
+    final = ex.calls[-1]["observation"]
+    assert final["formulary_search_closed"] and "formulary_search" not in final
+    assert final["allowed_response_actions"] == ["propose_medication_names"]
+    assert final["required_response"]["shape_description"] == (
+        "Decide. " + medication_names.SEARCH_CLOSED_NOTE + "\nCite."
+    )
+    assert final["catalogue_page_feedback"]["search_closed"] == reason
+    assert "Alpha" in final["available_medication_names"]
+    assert medication_names.response_errors(final, query("alpha")) == [medication_names.SEARCH_CLOSED_ERROR]
+    unseen = {"action": "propose_medication_names", "medications": [{"name": "Beta"}]}
+    if stubborn:
+        assert medication_names.response_errors(final, unseen) == [medication_names.SEARCH_CLOSED_ERROR]
+
+
+class StubbornCitedRole(CitedRole):
+    """Repeats its last formulary query until the v4 search closes, then signs a returned name."""
+
+    def respond(self, observation):
+        feedback = observation.get("catalogue_page_feedback")
+        if (
+            observation["action"] in ("propose_medication_names", "sign_medication_names")
+            and not observation.get("pharmacist_return")
+            and feedback
+            and "search_closed" not in feedback
+        ):
+            return {"action": "search_formulary", "queries": [feedback["pages"][0]["query"]], "offset": 0}
+        return super().respond(observation)
+
+
+def test_closed_v4_search_passes_the_trace_checks(tmp_path):
+    run, _, _ = run_cited(tmp_path, actors=RoleActors(StubbornCitedRole))
+    closed = [e for e in run["events"] if e["event"] == "medication_name_search_closed"]
+    assert closed and all(e["reason"] == "repeated_page" for e in closed)
+    after = next(
+        c for c in run["calls"] if c["sequence"] > closed[0]["call_sequence"] and c["role"] == closed[0]["role"]
+    )
+    obs = after["observation"]
+    assert obs["formulary_search_closed"] and "formulary_search" not in obs
+    assert "Use up to six searches per request" not in obs["required_response"]["shape_description"]
+    schema = v4_responses.response_schema(obs)
+    choices = schema.get("oneOf", [schema])
+    assert all(c["properties"]["action"] != {"enum": ["search_formulary"]} for c in choices)
+    decision = next(c for c in choices if c["properties"]["action"] == {"enum": [obs["action"]]})
+    assert decision["properties"]["medications"]["items"]["properties"]["name"] == {
+        "enum": sorted(obs["available_medication_names"])
+    }
+    validate_schema(after["response"], schema)
+    with pytest.raises(ValueError):
+        validate_schema({"action": "search_formulary", "queries": ["ExampleMed"], "offset": 0}, schema)
 
 
 @pytest.mark.parametrize("mode,prefix", [("manual_documentation", "F"), ("brief_to_note", "BR"), ("postvisit", "AD")])

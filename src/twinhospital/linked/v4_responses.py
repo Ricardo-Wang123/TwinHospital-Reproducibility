@@ -146,10 +146,14 @@ def _medication_schema(obs, ids):
     binding = obs.get("primary_binding_confirmation") or {}
     keep = binding or obs.get("schema_correction", {})
     # A typed exact catalogue name can be accepted before its first search (medication_names.choose).
+    names = notes.REQUIRED_TEXT
+    if keep.get("preserve_medication_names"):
+        names = {"enum": keep["preserve_medication_names"]}
+    elif obs.get("formulary_search_closed") and obs.get("available_medication_names"):
+        # A closed search leaves the returned names (medication_names._close_v4_search).
+        names = {"enum": sorted(obs["available_medication_names"])}
     row = {
-        "name": {"enum": keep["preserve_medication_names"]}
-        if keep.get("preserve_medication_names")
-        else notes.REQUIRED_TEXT,
+        "name": names,
         "problem_id": {"enum": obs["allowed_problem_ids"]},
         "cites": notes.cites_schema(ids),
     }

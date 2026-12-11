@@ -439,6 +439,8 @@ work is needed. Explain your judgment in reason.
 
 只改药名的依据。v3 的其余要求不变。
 
+查目录卡住时不再判失败。同一页已经提醒过一次还要再查，或者查到第 13 次，程序就关闭这次决定的目录查询：下一轮只能从已经查到的药名里选，可以照常翻病历。过程记录里写一条 `medication_name_search_closed`，注明原因。v3 遇到同样的情况仍判技术失败、整次重跑。例（虚构）：医生把「示例药」的第 1 页和第 2 页来回翻，第 1 页第三次被要求时目录关闭，医生从已看到的药名里签了一个。
+
 ```text
 For each medication give cites:[id] with one to four visible IDs that show its indication and
 any safety fact you checked, such as an allergy, kidney function or a current medicine. You may cite items

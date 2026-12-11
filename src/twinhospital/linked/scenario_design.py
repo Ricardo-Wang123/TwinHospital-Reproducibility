@@ -300,10 +300,10 @@ def _v3_formulary_pages_verified(run):
         return False
     calls = {c["sequence"]: c for c in decisions if c["response"].get("action") == "search_formulary"}
     positions = {e["call_sequence"]: e["sequence"] for e in run["events"] if e.get("event") == "role_call"}
-    cache, reused, requests = {}, set(), Counter()
+    cache, reused, requests, closed = {}, set(), Counter(), set()
     for e in run["events"]:
         kind = e.get("event")
-        if kind not in {"medication_names_searched", "medication_name_search_reused"}:
+        if kind not in {"medication_names_searched", "medication_name_search_reused", "medication_name_search_closed"}:
             continue
         seq = e["call_sequence"]
         call = calls.pop(seq)
@@ -313,9 +313,38 @@ def _v3_formulary_pages_verified(run):
         decision = (call["role"], call["phase"])
         key = (*decision, queries, offset)
         requests[decision] += 1
+        later = min(
+            (c for c in run["calls"] if c["sequence"] > seq and (c["role"], c["phase"]) == decision),
+            key=lambda c: c["sequence"],
+        )
+        if kind == "medication_name_search_closed":
+            # emergency-v4 closes the search at a second repeat or past the request limit (medication_names).
+            expected = (
+                "repeated_page"
+                if key in reused
+                else "request_limit"
+                if requests[decision] > V3_FORMULARY_REQUEST_LIMIT
+                else None
+            )
+            if (
+                run.get("scenario_design") != emergency.DESIGN_V4
+                or decision in closed
+                or expected is None
+                or e["reason"] != expected
+                or (e["role"], e["phase"]) != decision
+                or positions[seq] >= e["sequence"]
+                or not e["sequence"] < positions[later["sequence"]]
+                or "formulary_search" in later["observation"]
+                or not later["observation"].get("formulary_search_closed")
+                or later["observation"]["catalogue_page_feedback"].get("search_closed") != expected
+            ):
+                return False
+            closed.add(decision)
+            continue
         pages = e["pages"]
         if (
-            positions[seq] >= e["sequence"]
+            decision in closed
+            or positions[seq] >= e["sequence"]
             or (call["role"], call["phase"]) != (e["role"], e["phase"])
             or e["offset"] != offset
             or queries != normalized(e["queries"])
@@ -354,10 +383,6 @@ def _v3_formulary_pages_verified(run):
                 return False
             reused.add(key)
         remaining = V3_FORMULARY_REQUEST_LIMIT - requests[decision]
-        later = min(
-            (c for c in run["calls"] if c["sequence"] > seq and (c["role"], c["phase"]) == decision),
-            key=lambda c: c["sequence"],
-        )
         feedback = later["observation"]["catalogue_page_feedback"]
         if (
             remaining < 0

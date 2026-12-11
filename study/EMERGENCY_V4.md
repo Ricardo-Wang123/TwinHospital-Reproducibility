@@ -63,6 +63,8 @@ The v4 prescribing schema accepts a typed name. The catalogue resolves an exact 
 
 Within a v4 prescribing decision, each turn shows the latest formulary results and earlier pages by query and offset. The prescriber can select any returned product, search a different name or request the displayed next page.
 
+A v4 decision does not end on a stuck search. A second repeat of a displayed page, or a thirteenth search request, closes the formulary search for that decision instead of failing the encounter. The next turn offers only the decision and any chart lookup, and its names are limited to the returned entries. The trace records `medication_name_search_closed` with the reason. The formulary trace check requires the closing request, the reason and the closed offer. In v3 the same request remains a technical failure.
+
 The wire schema requires at least one citation per item, one Assessment sentence per problem, a nonempty physician brief, a change for a revision and a concern for a pharmacy return. Note fields are trimmed before rendering. A format retry can fill an empty required list, acknowledge released allergy updates or reformulate a rejected lookup. Existing clinical statements, signed choices and visible citations are preserved within the response limits.
 
 ## Execution checks

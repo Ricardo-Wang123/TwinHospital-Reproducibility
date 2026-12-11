@@ -31,6 +31,15 @@ REJECTED_LOOKUP_ERROR = (
     "the returned error, use search_formulary for orderable drugs, or sign your selection."
 )
 ANSWERED_CHART_STATES = frozenset({"visible", "already_visible", "no_recorded_result"})
+# The search offer that _Execution.observation appends to a prescribing decision (clinical.py).
+SEARCH_OFFER = (
+    ' You may first return {"action":"search_formulary","queries":["drug name"],"offset":0}. '
+    "Use up to six searches per request; increment offset by page_size for more results."
+)
+SEARCH_CLOSED_NOTE = "The formulary search is closed: use exact names from available_medication_names."
+SEARCH_CLOSED_ERROR = (
+    "The formulary search is closed. Submit your decision with exact names from available_medication_names."  # noqa: E501
+)
 LOOKUP_INSTRUCTION = (
     "No catalogue entry has exactly the names in looked_up_names. The entries that a search for "
     "them returned are in medication_name_search_results. Choose exact entries from "
@@ -224,6 +233,15 @@ def bound_response_errors(
 def response_errors(observation: dict[str, Any], response: dict[str, Any]) -> list[str]:
     action = observation["action"]
     answer = response.get("action")
+    if observation.get("formulary_search_closed"):
+        names = decision_names(response) if answer == action else None
+        if answer == "search_formulary" or (
+            isinstance(names, list)
+            and all(isinstance(name, str) for name in names)
+            and observation.get("available_medication_names")
+            and not set(names) <= set(observation["available_medication_names"])
+        ):
+            return [SEARCH_CLOSED_ERROR]
     binding = (
         observation.get("primary_binding_confirmation") if observation.get("scenario_design") in SOAP_DESIGNS else None
     )
@@ -382,12 +400,67 @@ def _page_summary(page):
     }
 
 
+def _page_record(page):
+    return {**_page_summary(page), "names": page["names"]}
+
+
+def _close_v4_search(execution, role, phase, reason, cache, available):
+    """End the formulary search of one v4 decision; the prescriber then decides from the returned names."""
+    shown = {}
+    for group in cache.values():
+        for page in group:
+            shown.setdefault((" ".join(page["query"].casefold().split()), page["offset"]), _page_record(page))
+    execution.event(
+        "medication_name_search_closed",
+        role=role,
+        phase=phase,
+        call_sequence=execution.calls[-1]["sequence"],
+        reason=reason,
+        available_count=len(available),
+    )
+    action = execution.calls[-1]["observation"]["action"]
+    cause = (
+        "A displayed page was requested again after the repeat notice."
+        if reason == "repeated_page"
+        else "The search request limit was reached."
+    )
+    return {
+        "search_closed": reason,
+        "earlier_pages": list(shown.values()),
+        "instruction": f"{cause} The formulary search is closed for this decision. Submit {action} with exact "
+        "names from available_medication_names and the evidence for each.",
+    }
+
+
+def _without_search(current):
+    """Offer only the decision (and any chart lookup) once the v4 search is closed."""
+    current.pop("formulary_search", None)
+    current["formulary_search_closed"] = True
+    if "allowed_response_actions" in current:
+        current["allowed_response_actions"] = [
+            a for a in current["allowed_response_actions"] if a != "search_formulary"
+        ]
+    shape = (current.get("required_response") or {}).get("shape_description")
+    if isinstance(shape, str):
+        current["required_response"] = {
+            **current["required_response"],
+            "shape_description": shape.replace(SEARCH_OFFER, " " + SEARCH_CLOSED_NOTE)
+            if SEARCH_OFFER in shape
+            else shape + " " + SEARCH_CLOSED_NOTE,
+        }
+
+
 def _v3_formulary_page(execution, response, role, phase, cache, reused, available, requests):
     offset = response.get("offset", 0)
     queries = {}
     for q in response["queries"]:
         queries.setdefault(" ".join(q.casefold().split()), q)
     key = (tuple(sorted(queries)), offset)
+    v4 = execution.design == DESIGN_V4
+    if v4 and (requests > V3_FORMULARY_REQUEST_LIMIT or key in reused):
+        # emergency-v4 closes the search instead of ending the encounter (study/EMERGENCY_V4.md).
+        reason = "repeated_page" if key in reused else "request_limit"
+        return None, _close_v4_search(execution, role, phase, reason, cache, available)
     if requests > V3_FORMULARY_REQUEST_LIMIT:
         execution.event(
             "medication_name_search_limit_reached",
@@ -442,7 +515,7 @@ def _v3_formulary_page(execution, response, role, phase, cache, reused, availabl
             for page in group:
                 page_id = (" ".join(page["query"].casefold().split()), page["offset"])
                 if page_id not in current_pages:
-                    earlier[page_id] = {**_page_summary(page), "names": page["names"]}
+                    earlier[page_id] = _page_record(page)
         feedback["earlier_pages"] = list(earlier.values())
         action = execution.calls[-1]["observation"]["action"]
         feedback["instruction"] = (
@@ -466,6 +539,7 @@ def choose(
     replies = []
     looked_up = set()
     rejected_chart_requests = []
+    search_closed = False
     while True:
         clinical_context = execution.clinical_context()
         if execution.ed_prescribing_replies:
@@ -502,6 +576,8 @@ def choose(
                     "has ended. Use available facts to decide now. Search only for a different fact that "
                     "would change this decision. A documented unknown remains unknown."
                 )
+        if search_closed:
+            _without_search(current)
         response = execution.role_response(role, current, phase=phase, family=family)
         if role == "doctor" and observation["action"] == "sign_medication_names":
             suggested = execution.calls[-1]
@@ -550,9 +626,13 @@ def choose(
                 rejected_chart_requests.append(response)
         elif action == "search_formulary":
             search_requests += 1
-            replies, feedback = _v3_formulary_page(
+            pages, feedback = _v3_formulary_page(
                 execution, response, role, phase, page_cache, reused_pages, available, search_requests
             )
+            if pages is None:
+                search_closed = True
+            else:
+                replies = pages
             observation = {**observation, "catalogue_page_feedback": feedback}
         elif "allowed_problem_ids" in observation and (
             unlisted := [name for name in decision_names(response) or () if name not in available]
