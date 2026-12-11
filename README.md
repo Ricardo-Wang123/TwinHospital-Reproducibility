@@ -12,10 +12,12 @@ TwinHospital is a hospital simulation framework that combines virtual hospital m
 
 ## Tools and subpackages
 
-| Subpackage | Contents |
+| Path | Contents |
 | --- | --- |
 | [data/](data/) | Case preparation, input formats, and instructions for obtaining the source data. |
 | [src/twinhospital/](src/twinhospital/) | [CAMEL roles](src/twinhospital/agents/), AI tools, configuration templates, and experiment commands. |
+| [deploy/](deploy/) | OpenHIS deployment assets and the native stand-in. |
+| [scripts/](scripts/) | Native batch and concurrency launchers. |
 | [openhis/](openhis/) | Hospital runtime, clinical catalogues, deployment, and interfaces. |
 | [study/](study/) | Workflow conditions and matched comparison design. |
 | [results/](results/) | Outcome measures and report generation. |
@@ -30,7 +32,7 @@ The study uses `emergency-v3`, the default and only design. Its decisions run S/
 4. The S, O and A sections of the note are written under the documentation condition, and the physician confirms them.
 5. The physician selects medication names for the recorded problems under the prescribing condition and signs them with the decision to admit or discharge. The pharmacist reviews them. A return goes to the same physician.
 6. After approval, the system writes the Plan from the approved order and the disposition, and the note is locked. Completion requires matching readbacks of the order, the locked note and the disposition for this encounter.
-7. With `--verify-document-facts`, the facts in the intake report and the note are checked during the visit against the sources available to each author. After closure, the report compares the diagnosis with the source ED diagnosis, the signed names with a reference and the disposition with the source disposition, and reports encounter completion and agreement separately. For `emergency-v3`, `handoff.run report` accepts `--reference` (source diagnosis and disposition) together with `--medication-reference` (clinician medication form).
+7. With `--verify-document-facts`, the facts in the intake report and the note are checked during the visit against the sources available to each author. After closure, the report compares the diagnosis with the source ED diagnosis, the signed names with a reference and the disposition with the source disposition, and reports encounter completion and agreement separately. For `emergency-v3`, `uv run twinhospital-run --config RUN report` accepts `--reference` (source diagnosis and disposition) together with `--medication-reference` (clinician medication form).
 
 [Document verification and denominators](results/README.md#document-fact-verification) · [Data and source boundaries](data/README.md) · [Workflow conditions](study/README.md) · [Run the ED comparison](docs/simulator.md#run-an-experiment) · [Outcomes](results/README.md)
 
@@ -57,6 +59,19 @@ To compare a choice at one stage, pair encounters from the same case with the ot
 The [case preparation guide](data/README.md#index-ed-encounter) describes the hospital tables, time cutoff, opening summary and private outcome reference.
 
 ## Reproducibility and review
+
+From the repository root on Linux or macOS with Python 3.12, install the editable package and run the development checks.
+
+```sh
+uv sync
+uv run pytest -q tests
+uv run pytest -q -m "not slow and not camel" tests
+uv run ruff check
+uv run ruff format --check
+uv run pyright
+```
+
+Use `uv run twinhospital-inputs` to pack and configure inputs and `uv run twinhospital-run --config RUN` to operate a batch. The registered server releases keep their own commands at their tags.
 
 The software archive contains the simulator, OpenHIS deployment assets, case preparation, reporting and review tooling. Use the fictional example for an initial installation check. For a credentialed study, obtain the source data through PhysioNet and prepare the cohort in the authorized environment. The source ED diagnosis and disposition serve as historical comparisons. The medication reference is a clinician form, answered for each case's principal disease before seeing the source prescriptions.
 

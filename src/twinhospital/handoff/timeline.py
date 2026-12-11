@@ -16,9 +16,9 @@ the calibration parameters on the unassisted workflow to the ED audit-log median
 reported two ways, per run, in the baseline summary and in the contrasts: the audit-log category, which
 calibration uses, and documentation with dictation, which is not calibrated.
 
-Usage, from simulator/:
-    python -m twinhospital.handoff.timeline RUNS... --parameters config/timing_parameters.json --output timeline.json
-    python -m twinhospital.handoff.timeline RUNS... --calibrate fitted_parameters.json
+Usage from the repository root:
+    uv run python -m twinhospital.handoff.timeline RUNS... --output timeline.json
+    uv run python -m twinhospital.handoff.timeline RUNS... --calibrate fitted_parameters.json
 RUNS are run.json files or folders searched for run.json and *.run.json. Output from MIMIC runs is
 MIMIC-derived: keep it in the authorized environment.
 """

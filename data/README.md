@@ -37,7 +37,7 @@ For source-aligned ED replay, enable `--align-source-notes` during single-prescr
 | `history.private.sqlite` | Frozen cohort preparation input. The packer checks its identity. No role input includes retrieved histories of other patients. |
 | `reference.private.json` | Evaluator-only primary-condition ingredients, continuation/addition status, medication evidence, the first-ranked ED diagnosis (`ed_primary_icd`), ED disposition and visit linkage. |
 
-Use the aligned directory as the input to `handoff.inputs pack`. The bundle records the case files and the shared formulary by checksum. The evaluator reference stays outside the bundle; `handoff.run report --reference` reads it after the run. [Freeze the cases](../docs/simulator.md#run-an-experiment)
+Use the aligned directory as the input to `uv run twinhospital-inputs pack`. The bundle records the case files and the shared formulary by checksum. The evaluator reference stays outside the bundle; `uv run twinhospital-run --config RUN report --reference` reads it after the run. [Freeze the cases](../docs/simulator.md#run-an-experiment)
 
 Build the private catalogue from the full source release before evaluating cohort coverage. The builder reads the published medication and formulary code systems, the prescriptions table and the product-coded `product_description` and `product_description_other` fields in eMAR detail. Numeric placeholders, explicitly investigational terms and other non-drug entries are filtered. A name without a recorded orderable presentation is issued by literal name, with a technical billing unit and no inferred clinical strength, route or dose.
 
@@ -57,7 +57,7 @@ uv run python -m twinhospital.handoff.physician_sheet \
 
 ## Evaluation references for `emergency-v3`
 
-`emergency-v3` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `handoff.run report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v3`'s released sources to build the clinician review sheet, which the offline verifier v3 scorer (`src/twinhospital/linked/note_verifier.py`) reads after review. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
+`emergency-v3` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `uv run twinhospital-run --config RUN report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v3`'s released sources to build the clinician review sheet, which the offline verifier v3 scorer (`src/twinhospital/linked/note_verifier.py`) reads after review. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
 
 | Input | Contents | Use |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ uv run python -m twinhospital.handoff.physician_sheet \
 The output is one evaluator-only JSON file. It records the archive and reference checksums and the kept and dropped tables, and lists the cases the extract does not cover. The script refuses a table that lacks a kept column and prints counts only. In the ED-100 cohort the extract covers 95 of the 100 index admissions. None of the 95 lists a procedure from an earlier admission, so the procedures table stays empty for this cohort.
 
 ```sh
-python data/preparation/trim_note_extract.py --archive "$NOTE_EXTRACT_ZIP" \
+uv run python data/preparation/trim_note_extract.py --archive "$NOTE_EXTRACT_ZIP" \
   --cohort "$ED_COHORT" --output "$PRIVATE/note_extract.private.json"
 ```
 

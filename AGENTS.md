@@ -22,9 +22,12 @@ The README files are the design record: `README.md`, `data/README.md`, `docs/sim
 | `src/twinhospital/config/` | Provider, data-policy and workflow templates, and the human-speed parameters of the time reconstruction (`timing_parameters.json`). |
 | `deploy/openhis-experiment/` | Docker Compose deployment, SQL fixtures and catalogue mappings for OpenHIS. |
 | `deploy/openhis-native/` | A `docker` stand-in that runs the same OpenHIS services natively on hosts without Docker, and its installer. |
-| `src/twinhospital/tools/` | Offline workflow audits, and consultation timing measured on PriMock57 (`primock57_timing.py`). Native batch runs, concurrency tests and load sampling (`native_batch.sh`, `native_concurrency_test.sh`, `native_load_sampler.py`). |
+| `src/twinhospital/tools/` | Workflow audits, native load sampling and PriMock57 consultation timing. |
+| `scripts/` | Launch native batches and concurrency tests. |
+| `src/twinhospital/results/` | Matched workload estimates from completed runs. |
+| `pyproject.toml` · `docs/simulator.md` | Package metadata, development tools and the simulator operator guide. |
 | `openhis/` · `study/` · `results/` | Runtime and FHIR operations · workflow conditions and review notes · outcome definitions and denominators. |
-| `tests/` | pytest suite. It imports modules from the repository root. |
+| `tests/` | pytest suite. It imports the installed `twinhospital` package. |
 
 Below, a bare module name such as `clinical.py` is in `src/twinhospital/linked/`. Paths that start with `agents/`, `handoff/` or `linked/` are under `src/twinhospital/`.
 
@@ -59,6 +62,8 @@ Below, a bare module name such as `clinical.py` is in `src/twinhospital/linked/`
 
 ## Run and test
 
+Run `uv sync` from the repository root to install the package and its development tools. Use `uv run ruff check`, `uv run ruff format --check` and `uv run pyright` to check the sources. Use the instructions at the registered tags when reproducing a frozen release.
+
 - Supported runtime: Python 3.12 on macOS or Linux and Docker Compose v2. `pyproject.toml` pins `camel-ai==0.2.90`. Full commands are in `docs/simulator.md#run-an-experiment`.
 - Tests: from the repository root, run `uv run pytest -q tests` for the full suite, or `uv run pytest -q -m "not slow and not camel" tests` for a fast `emergency-v3` development loop. The tests use fixtures, fake clients and mock HTTP. They need the packages in `pyproject.toml`, but no OpenHIS, model endpoint or MIMIC data.
 - Fictional fixtures cover clinician sheet import, reference alternatives, source catalogue membership, patient reply schemas and reporting of frozen assignments.
@@ -67,10 +72,10 @@ Below, a bare module name such as `clinical.py` is in `src/twinhospital/linked/`
 - The batch index names one latest record per assignment. `attempt_view.py` reads it with its batch and lineage position. Amendment selection can also inspect superseded attempts.
 - The v3 sweep uses the study’s primary-treatment and post-signature review protocols. The fast loop covers nine workflows, one for each pair of factor levels. Their zero-based indices sum to a multiple of three. The full suite adds the other 18 workflows.
 - Native Windows cannot run the suite, because `file_lock.py` imports POSIX `fcntl`. On Windows, run it in WSL (Ubuntu) with a Python 3.12 virtual environment.
-- Installation check without model calls or credentialed data: the fictional example (`handoff.prepare_synthetic_ed`, then `handoff.inputs pack`; see `docs/simulator.md#fictional-example`).
+- Installation check without model calls or credentialed data: the fictional example (`uv run python -m twinhospital.handoff.prepare_synthetic_ed`, then `uv run twinhospital-inputs pack`; see `docs/simulator.md#fictional-example`).
 - Experiment CLI, run from the repository root:
-  1. `handoff.inputs pack`, then `handoff.inputs configure`.
-  2. `handoff.run --config RUN` with `provision`, `set-key`, `check`, `run --execute`, `status`, `audit --observe-native` and `report --reference ...`, in that order.
+  1. `uv run twinhospital-inputs pack`, then `uv run twinhospital-inputs configure`.
+  2. `uv run twinhospital-run --config RUN` with `provision`, `set-key`, `check`, `run --execute`, `status`, `audit --observe-native` and `report --reference ...`, in that order.
 
   Give each run a fresh batch name and output directory. Results go to `<output>/ed_results/`.
   3. After an interrupted batch: `close` (runner exit only), then `plan-recovery --batch NEW --output DIR`, and run the new configuration from `check` ([recovery](docs/simulator.md#recover-an-interrupted-comparison)).
@@ -112,7 +117,7 @@ Keep these when changing code.
 - Interrupted runs resume without replaying committed OpenHIS writes (`continuation.py`). Keep new writes idempotent.
 - `outcomes.classify` interprets persisted status, failure evidence and retry allowance. The v3 reference functions in `batch_recovery` preserve the registered rule for comparison.
 - `plan-recovery --preview` prints counts and the digest of the selected pairs. `--preview-output` creates a private list outside the checkout. Preview can check the hashes of a frozen amendment release.
-- An interrupted ED batch is finished by a recovery batch (`plan-recovery`, `batch_recovery.py`); after a runner exit, `handoff.run close` comes first. The recovery batch reruns only assignments without a final result, because choosing reruns by outcome would bias the comparison. A failure caused by a stopped model service or budget, or a technical failure still within its retry limit, has no final result and is rerun. Any other completed or failed assignment is never rerun.
+- An interrupted ED batch is finished by a recovery batch (`plan-recovery`, `batch_recovery.py`); after a runner exit, `uv run twinhospital-run --config RUN close` comes first. The recovery batch reruns only assignments without a final result, because choosing reruns by outcome would bias the comparison. A failure caused by a stopped model service or budget, or a technical failure still within its retry limit, has no final result and is rerun. Any other completed or failed assignment is never rerun.
 
 ## Changing the workflow
 

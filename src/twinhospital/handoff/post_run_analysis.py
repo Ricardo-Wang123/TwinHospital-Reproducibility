@@ -1,15 +1,15 @@
 """Post-run analysis of the emergency-v3 server study (study/EMERGENCY_V3.md#analysis-plan).
 
-Run each step by this file's path, with PYTHONPATH naming the simulator/ folder whose code the step should use.
+Run the current analysis with uv run python -m twinhospital.handoff.post_run_analysis.
 Every step writes one private file (mode 0600) and prints counts only, never patient text.
 
 1. ``select`` follows the final batch tips to the final attempt of every planned assignment, as the registered
    report and ``timeline.py --final-batches`` do. It keeps each trace's path and the codes the analysis needs: the
    problems of the first completed assessment, and the primary prescribing problem with the names signed for it.
    It also lists every recovery batch's reruns with their reason.
-2. ``notes`` labels each statement of each selected signed note with the verifier on PYTHONPATH and marks the
-   statements that copy a visible evidence sentence. Main's simulator/ gives verifier v3.2; the registered
-   release's gives v3.1. It keeps labels, never statement text.
+2. ``notes`` labels each statement of each selected signed note with the installed verifier and marks the
+   statements that copy a visible evidence sentence. Main uses v3.2. For v3.1, see the frozen-release
+   instructions in docs/simulator.md. The output retains labels only.
 3. ``analyze`` computes the plan's results from the registered report's assignment rows
    (``assignments.private.json``), the selection and the note scores.
 4. ``review`` writes the blinded clinician review workbook and its private key.

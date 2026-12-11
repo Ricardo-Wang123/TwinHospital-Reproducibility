@@ -11,7 +11,7 @@ batches in a row without a final result, a run that never began, or any refusal;
 The tool reads only statuses, counts, stop codes, error lines of handoff.run and file existence from
 batches. It prints and logs no case content.
 
-Run from simulator/:  .venv/bin/python -m twinhospital.tools.batch_chains COMMAND TAG ...
+Run from the repository root:  uv run python -m twinhospital.tools.batch_chains COMMAND TAG ...
 State: $TH_WORK/chains/TAG/ holds plan.json (static) and state.json (per part: state, current batch, last
 recovery index planned, hold, counters, release mark, amendment, pause and the ended batches).
 Log: $TH_WORK/logs/TAG_chains.log.
@@ -342,7 +342,7 @@ def set_aside(path):
 
 
 def run_command(argv, log, env):
-    """Run ARGV from simulator/ with stdout and stderr in LOG; return its exit status."""
+    """Run ARGV from the repository root with stdout and stderr in LOG; return its exit status."""
     with open(log, "w", encoding="utf-8") as out:
         return subprocess.run(
             argv, cwd=REPOSITORY_ROOT, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT
@@ -350,7 +350,7 @@ def run_command(argv, log, env):
 
 
 def launch_detached(argv, log, env, append=False):
-    """Start ARGV from simulator/ in its own session, with stdout and stderr in LOG."""
+    """Start ARGV from the repository root in its own session, with stdout and stderr in LOG."""
     with open(log, "a" if append else "w", encoding="utf-8") as out:
         return subprocess.Popen(
             argv,

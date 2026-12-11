@@ -16,6 +16,8 @@ The single primary binding determines attribution for the primary-problem medica
 
 ## Server execution and reporting
 
+On main, run `uv sync` from the repository root. Use `uv run twinhospital-inputs` to pack and configure inputs, then `uv run twinhospital-run --config RUN` for the batch commands. Registered batches use the layout and commands at their release or amendment tags. [Experiment commands](../docs/simulator.md#run-an-experiment)
+
 Each partition has its own runner and native OpenHIS database, backend and gateway. Its model route uses one locally served replica and the approved data policy for that endpoint. A case stays in one partition with all 27 conditions. Intake reports and recovery lineage stay with that case. The scheduler may activate prepared partitions in stages.
 
 For a multi-endpoint run, prepare a single native chain plan before dispatch. The runtime checks the partition, case set, endpoint and data-policy provenance and writes the plan hash into each batch specification. Supply the same file to `handoff.run report --merge … --partition-plan PLAN` and to `handoff.timeline --final-batches … --partition-plan PLAN`. A complete multi-part report requires one tip per partition. Code, models, generation settings, catalogue and references must match across parts.

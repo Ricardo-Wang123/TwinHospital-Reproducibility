@@ -15,7 +15,12 @@ The study reports `emergency-v2`. `emergency-v1` stays in the code for earlier r
 From the repository root, use Python 3.12 with the simulator dependencies and pytest, on macOS or Linux. On Windows, use WSL.
 
 ```sh
+uv sync
 uv run pytest -q tests
+uv run pytest -q -m "not slow and not camel" tests
+uv run ruff check
+uv run ruff format --check
+uv run pyright
 ```
 
 ## Clinician assessment

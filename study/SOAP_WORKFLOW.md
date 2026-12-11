@@ -443,7 +443,7 @@ The PriMock57 rates were computed on 2026-12-09 from its 57 transcript pairs.
 - The note lock in step 7 makes no physician call, so it is not charged. It is the same in every workflow; `DEFAULT_TIMING` charges it as a 10 s attestation.
 - An AI tool's answer costs the deployment latency. The physician waits for the prescribing and documentation tools; that wait is reported apart from active time.
 
-**Output.** `simulator/handoff/timeline.py`; parameters in `simulator/config/timing_parameters.json`.
+**Output.** `src/twinhospital/handoff/timeline.py` uses the parameters in `src/twinhospital/config/timing_parameters.json`.
 
     uv run python -m twinhospital.handoff.timeline RUNS... --parameters src/twinhospital/config/timing_parameters.json --output timeline.json
     uv run python -m twinhospital.handoff.timeline RUNS... --calibrate fitted_parameters.json

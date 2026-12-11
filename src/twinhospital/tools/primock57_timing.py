@@ -8,9 +8,9 @@ Fetch the transcripts only; the audio is not needed:
         https://github.com/savkov/primock57.git primock57
     git -C primock57 sparse-checkout set transcripts
 
-Then, from simulator/:
+Then, from the repository root:
 
-    python -m twinhospital.tools.primock57_timing primock57/transcripts --output primock57_timing.json
+    uv run python -m twinhospital.tools.primock57_timing primock57/transcripts --output primock57_timing.json
 
 The output has speaking rates and turn lengths, and a leave-one-out comparison of
 models that predict a consultation's duration from its transcript alone.

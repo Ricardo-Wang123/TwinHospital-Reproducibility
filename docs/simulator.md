@@ -44,7 +44,7 @@ The selected workflow controls when the physician sees each tool's output. [AI t
 
 The source setting is the ED. This OpenHIS distribution uses its ambulatory registration and document services to persist the simulation. Its administrative registration transaction creates the visit identifier. The ED endpoint measures the signed clinical record, orders and destination. Ward admission and medication settlement are outside the measured episode.
 
-New runs fingerprint every Python source file under `src/twinhospital/`. This changes the code fingerprint for new runs. Recover frozen runs with their tagged release.
+New runs fingerprint every Python source file under `src/twinhospital/`. Recover frozen runs with their tagged release.
 
 Every dispatched model call settles its budget reservation. A transport failure with unknown usage accounts for the reserved upper bound.
 
@@ -128,7 +128,7 @@ The flag `--verify-document-facts` enables source citations at drafting and revi
 
 The ED design defaults to `emergency-v3`. The prescriber uses the physician’s recorded diagnoses under `own_assessment` or the assigned ED diagnosis under `assigned`. For dual-reference scoring pass `--reference "$ED_COHORT/reference.private.json" --medication-reference "$CLINICIAN_FORM"`. [Server protocol](../study/EMERGENCY_V3.md)
 
-For offline note verification, run `uv run python -m twinhospital.linked.note_verifier RUN_DIRECTORY --output PRIVATE_VERDICTS.json` from the repository root. Add `--key-facts REVIEWED.json` for the clinician-reviewed checklist. The command prints counts for each note version and saves detailed verdicts in the private output. [Scoring rules and denominators](../study/NOTE_VERIFIER.md#offline-scoring-policy-v31)
+For offline note verification, run `uv run python -m twinhospital.linked.note_verifier RUN_DIRECTORY --output PRIVATE_VERDICTS.json` from the repository root. Add `--key-facts REVIEWED.json` for the clinician-reviewed checklist. The command prints counts for each note version and saves detailed verdicts in the private output. [Scoring rules and denominators](../study/NOTE_VERIFIER.md#offline-scoring-policy-v32)
 
 ### Recover an interrupted comparison
 
@@ -206,7 +206,7 @@ The dispatcher holds one encounter directory lock while it opens the journal, ru
 
 **Previewing the selection**
 
-Run `python -B -m handoff.run --config RUN plan-recovery --preview`. Add `--amendment NAME` to apply its registered selection rule. On an analysis checkout, `--preview-release ROOT` uses the frozen execution release for the planner’s code-hash checks. A finished tip reports zero selected assignments.
+Run `uv run twinhospital-run --config RUN plan-recovery --preview`. Add `--amendment NAME` to apply its registered selection rule. On an analysis checkout, `--preview-release ROOT` uses the frozen execution release for the planner’s code-hash checks. A finished tip reports zero selected assignments.
 
 The release is hashed with this checkout’s fingerprint rule, which covers every Python file of the simulator. Earlier batches, including the registered `ed100-v3` server study, recorded only a fixed list of runner modules. An amendment preview of such a batch therefore refuses. Plan its recovery with its own release.
 
@@ -269,7 +269,7 @@ uv run twinhospital-run --config "$PART1_LAST" report --merge "$PART2_LAST" --me
 
 Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed plan pins the provider and data policy of each part. Giving `--scenario-design emergency-v3` or `--release-root` also binds the source manifest, per-part bundle receipts and runtime case hashes for partition reporting. Study registration requires the frozen release. For the 100-case paper comparison, run `python -m sandbox.experiments.linked.native_partition register-study --plan PLAN` from the installed release's simulator directory before starting any part. Supply the same `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)
 
-After `final` and the reports, compute the [analysis plan](../study/EMERGENCY_V3.md#analysis-plan) with `handoff/post_run_analysis.py`. Use the installed package for main's v3.2 verifier. For the registered v3.1 sensitivity analysis, run the pre-migration analysis driver with the registered package on its import path.
+After `final` and the reports, compute the [analysis plan](../study/EMERGENCY_V3.md#analysis-plan) with `twinhospital.handoff.post_run_analysis`. Use the installed package for main's v3.2 verifier. For the registered v3.1 sensitivity analysis, run the pre-migration analysis driver with the registered package on its import path.
 
 ```sh
 A=twinhospital.handoff.post_run_analysis
@@ -291,7 +291,7 @@ uv run python -m "$A" analyze --rows REPORT/assignments.private.json --summary R
 
 ### Run a comparison as recovery chains
 
-On a Linux host with [native OpenHIS](../deploy/openhis-native/README.md), `tools.batch_chains` runs a whole comparison as several recovery chains, one per OpenHIS instance and port. Each part's first batch runs through `scripts/native_batch.sh`. When a batch ends, the watcher closes it after a runner exit, reconciles an instance it left quarantined, then plans, checks and runs the next batch, `TAG_pK_rJ`, until every assignment of the part has a final result. The tool reads only statuses, counts, stop codes, error lines of `handoff.run` and file existence from the batches, and prints no case content.
+On a Linux host with [native OpenHIS](../deploy/openhis-native/README.md), `twinhospital.tools.batch_chains` runs a whole comparison as several recovery chains, one per OpenHIS instance and port. Each part's first batch runs through `scripts/native_batch.sh`. When a batch ends, the watcher closes it after a runner exit, reconciles an instance it left quarantined, then plans, checks and runs the next batch, `TAG_pK_rJ`, until every assignment of the part has a final result. The tool reads only statuses, counts, stop codes, error lines of `twinhospital-run` and file existence from the batches, and prints no case content.
 
 Set the variables of `native_batch.sh` first: `TH_WORK`, `TH_OPENHIS_ASSETS`, `TH_PROVIDER`, `TH_DATA_POLICY`, `TH_API_KEY_FILE` and the optional ones. `prepare` records them in the plan, with any `TH_NATIVE_*` setting of the docker stand-in, so every later command reaches the same instances. It records the key file's path, never the key.
 
@@ -308,7 +308,7 @@ Preparation verifies each part's bundle against the current source file hashes. 
 
 | Command | Effect |
 | --- | --- |
-| `prepare TAG --manifest M --parts N --first-port P [--inherit-native B] [--split interleave\|contiguous] [-- OPTIONS]` | Splits the manifest's cases into N parts and packs one bundle per part, `inputs-TAG-pK`. `interleave`, the default, gives case i to part i mod N, which spreads the groups over the parts. `contiguous` gives ranges. Part K uses port P+K−1, which must lie in 28082–28199 and belong to no other chains. OPTIONS go to `handoff.inputs configure`. |
+| `prepare TAG --manifest M --parts N --first-port P [--inherit-native B] [--split interleave\|contiguous] [-- OPTIONS]` | Splits the manifest's cases into N parts and packs one bundle per part, `inputs-TAG-pK`. `interleave`, the default, gives case i to part i mod N, which spreads the groups over the parts. `contiguous` gives ranges. Part K uses port P+K−1, which must lie in 28082–28199 and belong to no other chains. OPTIONS go to `uv run twinhospital-inputs configure`. |
 | `start TAG [--no-watch]` | Runs each new part's first batch, `TAG_pK`, and starts the watcher in the background. |
 | `watch TAG [--interval 60]` | The watcher. One runs per tag. It exits when every part is done or held. |
 | `status TAG [--detail]` | One line per part: state, current batch, assignments the batch started with, assignments left after its last ended batch and hold code. `--detail` adds the hold details. |
@@ -366,13 +366,24 @@ With either reference, the report also scores the signed catalogue names by acti
 `catalogue-ingredients-v2`. Name-only orders carry no signed route. Use a fresh `--output` directory
 to rescore an older report. [Ingredient agreement and denominators](../results/README.md#emergency-department-study)
 
-Adding `--quick` to `handoff.inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. `--assignment-plan PLAN` runs only the plan's assignments, for example repeated runs of chosen cases and workflows. Its rows name the case, workflow, configuration and source trace (`twinhospital.same-assignment-rerun/1`, `assignment_repeat.py`). A registered study partition refuses a plan. Set `--workers` at configuration time to select parallelism. With more than five workers, a remote endpoint must space request starts at least one second apart. A loopback endpoint, such as a locally served vLLM endpoint, is not paced. [Workflow definitions](../study/README.md)
+Adding `--quick` to `uv run twinhospital-inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. `--assignment-plan PLAN` runs only the plan's assignments, for example repeated runs of chosen cases and workflows. Its rows name the case, workflow, configuration and source trace (`twinhospital.same-assignment-rerun/1`, `assignment_repeat.py`). A registered study partition refuses a plan. Set `--workers` at configuration time to select parallelism. With more than five workers, a remote endpoint must space request starts at least one second apart. A loopback endpoint, such as a locally served vLLM endpoint, is not paced. [Workflow definitions](../study/README.md)
 
 ### Development tests
 
+Run the checks from the repository root after installing uv and Python 3.12.
+
+```sh
+uv sync
+uv run pytest -q tests
+uv run pytest -q -m "not slow and not camel" tests
+uv run ruff check
+uv run ruff format --check
+uv run pyright
+```
+
 The record contract covers the top-level encounter JSON, the per-case attempt index and the case rows in the batch summary. It exercises a completed fictional visit and a dispatch that fails during registration. The status check covers every `AttemptStatus` value.
 
-From the repository root, run `uv run pytest -q -m "not slow and not camel" tests` for the fast loop. One sweep checks the assigned conditions, SOAP record and readbacks on a fictional study-shaped case with `primary_treatment_decisions_v1` and `post_signature_review_v1`. The fast loop runs nine of its 27 rows. Every pair of factor levels occurs once, including coverage of all three diagonal workflows. The other 18 rows carry the `slow` marker. The `camel` marker covers tests that open real CAMEL agent sessions. Run `uv run pytest -q tests` to include them and the full workflow sweep.
+One sweep checks the assigned conditions, SOAP record and readbacks on a fictional study-shaped case with `primary_treatment_decisions_v1` and `post_signature_review_v1`. The fast loop runs nine of its 27 rows. Every pair of factor levels occurs once, including coverage of all three diagonal workflows. The other 18 rows carry the `slow` marker. The `camel` marker covers tests that open real CAMEL agent sessions. The full suite includes both markers.
 
 ### Fictional example
 
