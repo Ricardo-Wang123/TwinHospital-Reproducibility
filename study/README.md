@@ -57,7 +57,7 @@ The physician's chart leaves out the rows that repeat the patient's story and th
 
 ## Emergency-v4
 
-The same 27 conditions run with cited note items. C1 uses the physician's visible dialogue and chart. C2 uses a cited brief and the chart. C3 uses the dialogue, a cited addendum and the chart. The physician reviews each item against its sources. Medication proposals, signatures and pharmacist concerns carry their own citations. The analysis plan is not yet written. [Design and execution checks](EMERGENCY_V4.md)
+The same 27 conditions run with cited note items. Each heading grows with the relevant facts documented for that encounter. C1 uses the physician's visible dialogue and chart. C2 uses a cited brief and the chart. C3 uses the dialogue, a cited addendum and the chart. The physician reviews each item against its sources. Medication proposals, signatures and pharmacist concerns carry their own citations. The analysis plan is not yet written. [Design and execution checks](EMERGENCY_V4.md)
 
 ## Open work
 

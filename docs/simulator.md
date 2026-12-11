@@ -120,7 +120,7 @@ uv run twinhospital-run --config "$RUN" report --reference "$ED_COHORT/reference
 
 Enter the API key at the hidden prompt. A loopback endpoint without authentication accepts a local placeholder. Keep OpenHIS running through the state audit, which reads each signed order, locked note and disposition record back from OpenHIS. The ED summary and private encounter comparisons appear under `$WORK/ed_01/ed_results/`. [Report contents and denominators](../results/README.md)
 
-Timeline v1.3 classifies every emergency-v3 input. The server study keeps v1.2, which reads four v3 inputs as chart text ([outcomes](../study/EMERGENCY_V3.md)).
+Timeline v1.4 also reconstructs the v4 physician’s item edits and records how many citations were displayed during review. Timeline v1.3 classifies every emergency-v3 input. The server study keeps v1.2, which reads four v3 inputs as chart text ([outcomes](../study/EMERGENCY_V3.md)).
 
 The report charges fixed seconds per activity. To rebuild physician time from the traces at measured human speeds, run `uv run python -m twinhospital.handoff.timeline "$WORK/ed_01" --output "$WORK/ed_01/timeline.json"` after the audit. Its parameters are in [config/timing_parameters.json](../src/twinhospital/config/timing_parameters.json), and it compares workflows within cases. `--calibrate FITTED` fits the calibration parameters on the A1–B1–C1 runs to the ED audit-log medians and writes them as a parameter file for `--parameters`. With `--output` in the same command, the report uses the fitted values. For a complete comparison split across recovery chains, supply the terminal directories (`<output>/batches/<batch>` for each part) and add `--final-batches` to select each final trace once. Keep its output with the run outputs. [Post-hoc timeline reconstruction](../study/SOAP_WORKFLOW.md#post-hoc-timeline-reconstruction)
 
@@ -283,7 +283,7 @@ uv run twinhospital-run --config "$RUN" run --execute
 uv run twinhospital-run --config "$RUN" status
 ```
 
-The private `run.json` holds each author's table beside its call, each note version and the signed medication and review records. Citations are part of the v4 contracts. The verification flag also retains the assisted intake receipt and checks the locked native note. The frozen server study and its partition reports use v3. [V4 fields and checks](../study/EMERGENCY_V4.md)
+The private `run.json` holds each author's table beside its call, each note version and the signed medication and review records. Citations are part of the v4 contracts. The verification flag also retains the assisted intake receipt and checks the locked native note. The report counts distinct assisted intake receipts and labels completed cited-note checks `structurally_verified`. The clinical support score is pending. The frozen server study and its partition reports use v3. [V4 fields and checks](../study/EMERGENCY_V4.md)
 
 ### Frozen emergency-v3 server run
 

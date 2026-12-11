@@ -12,6 +12,29 @@ from twinhospital.linked.actors import role_type
 from twinhospital.linked.note_fields import validate_schema
 
 
+def test_prescriber_keeps_earlier_pages_and_can_choose_after_a_cached_lookup():
+    from tests.test_emergency_v3_actions import SearchExecution, query
+    from twinhospital.linked import medication_names
+
+    decision = {"action": "propose_medication_names", "medications": [{"name": "Gamma"}]}
+    ex = SearchExecution(
+        [query("alpha"), query("beta"), query("ALPHA"), query("alpha", offset=1), decision], emergency.DESIGN_V4
+    )
+    selected = medication_names.choose(ex, "rx_ai", {"action": "propose_medication_names"}, phase="fixture")  # pyright: ignore[reportArgumentType]
+    after_repeat = ex.calls[3]["observation"]
+    assert after_repeat["catalogue_page_feedback"]["reused"]
+    assert [(p["query"], p["names"]) for p in after_repeat["catalogue_page_feedback"]["earlier_pages"]] == [
+        ("beta", ["Beta"])
+    ]
+    final = ex.calls[-1]["observation"]
+    assert final["available_medication_names"] == ["Alpha", "Beta", "Gamma"]
+    assert [(p["query"], p["offset"]) for p in final["catalogue_page_feedback"]["earlier_pages"]] == [
+        ("alpha", 0),
+        ("beta", 0),
+    ]
+    assert selected == decision and len(ex.reads) == 3
+
+
 @pytest.mark.parametrize("mode,prefix", [("manual_documentation", "F"), ("brief_to_note", "BR"), ("postvisit", "AD")])
 def test_cited_visit(tmp_path, mode, prefix):
     run, _, _ = run_cited(tmp_path, mode)
@@ -26,7 +49,9 @@ def test_cited_visit(tmp_path, mode, prefix):
     assert all(v["content"]["items"]["Assessment"]["p1"] for v in versions)
     assert "A:p1:1" not in versions[0]["content"]["text"]
     assert "A:p1:1" in versions[-1]["content"]["text"].split("\nPlan:\n")[1]
-    assert actions["finalize_note"]["observation"]["review_items"][0]["evidence"]
+    review = actions["finalize_note"]["observation"]
+    evidence = {entry["id"]: entry["text"] for entry in review["evidence"]}
+    assert all(item["cites"] and all(evidence[i] for i in item["cites"]) for item in review["review_items"])
     for c in run["calls"]:
         o = c["observation"]
         if o["action"] in v4_responses.INSTRUCTIONS:
@@ -34,7 +59,9 @@ def test_cited_visit(tmp_path, mode, prefix):
             assert o["evidence"] == c["evidence_ledger"]["entries"]
             if o["action"] in ("propose_medication_names", "sign_medication_names"):
                 assert "Use up to six searches per request" in o["required_response"]["shape_description"]
-                assert o["required_response"]["shape_description"].endswith(v4_responses.MEDICATION)
+                prompt = o["required_response"]["shape_description"]
+                assert prompt.endswith(v4_responses.MEDICATION)
+                assert "evidence_id" not in prompt and "medication_rationale_sources" not in prompt
             validate_schema(c["response"], v4_responses.response_schema(o))
     for action in ("sign_medication_names", "review_medication_names"):
         call = actions[action]
@@ -51,6 +78,13 @@ def test_cited_design_uses_same_role_prompts():
     for role in ("doctor", "patient", "pharmacist", "preconsult_ai", "rx_ai", "scribe"):
         actor = role_type(role)
         assert actor.system_prompt(emergency.DESIGN_V4) == actor.system_prompt(emergency.DESIGN_V3)
+    doctor = role_type("doctor")
+    assert doctor.system_prompt(emergency.DESIGN_V4, action="record_diagnosis") == doctor.system_prompt(
+        emergency.DESIGN_V3
+    )
+    for role, action in (("doctor", "document"), ("doctor", "finalize_note"), ("scribe", "document")):
+        prompt = role_type(role).system_prompt(emergency.DESIGN_V4, action=action)
+        assert "Existing items are kept automatically" in prompt and "return content.sections" not in prompt
 
 
 def test_fictional_v4_configuration(tmp_path, monkeypatch):
@@ -87,7 +121,7 @@ def test_provider_schema_uses_only_table_ids(tmp_path):
             continue
         schema = vllm.response_format([{"role": "user", "content": json.dumps(obs)}])
         assert isinstance(schema, dict) and "uniqueItems" not in json.dumps(schema)
-        citations = list(cite_schemas(schema))
+        citations = [schema["$defs"]["cites"] if "$ref" in s else s for s in cite_schemas(schema)]
         assert citations and all(
             x["maxItems"] == 4 and x["items"]["enum"] == [e["id"] for e in obs["evidence"]] for x in citations
         )
@@ -147,6 +181,22 @@ def test_unfinalized_revision_goes_back_to_the_physician(tmp_path):
 
     run, _, _ = run_cited(tmp_path, "postvisit", actors=RoleActors(ReviewAgain))
     assert [r["decision"] for r in run["artifacts"]["note_reviews"]] == ["revise", "accept"]
+
+
+def test_coding_confirmation_keeps_the_released_objective_record():
+    from unittest.mock import Mock
+
+    from twinhospital.linked import soap_visit_v4
+    from twinhospital.linked.clinical import _Execution
+
+    execution = Mock(
+        spec=_Execution, ed_results={"presentation": {"tables": []}}, current_measurement_panel={"records": []}
+    )
+    obs = {"action": "resolve_diagnosis_coding"}
+    assert soap_visit_v4.prepare_call(execution, obs, "doctor") is None
+    assert obs["ed_results"] == execution.ed_results
+    assert obs["current_encounter_measurements"] == execution.current_measurement_panel
+    assert obs["ed_results"] is not execution.ed_results
 
 
 @pytest.mark.parametrize("matches", [True, False])

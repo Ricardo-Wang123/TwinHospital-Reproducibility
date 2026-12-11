@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from twinhospital.linked import emergency, evidence_ledger, note_fields, v4_responses
 from twinhospital.linked.contracts import WorkflowFailure, digest
-from twinhospital.linked.intake import UNKNOWN_REPLY
 from twinhospital.linked.soap_visit_v4 import assessment_problem_id
 
 
@@ -119,11 +118,11 @@ def links_resolve_to_case_ids(run):
         artifacts["confirmed_soa_note"]["content"]["items"], artifacts["recorded_problems"]
     ):
         edges[row["id"]] = row["cites"]
+    mixed = evidence_ledger.mixed_unknown_turns(run["calls"], run["events"])
     unknown = {
         f"T{turn['sequence']}"
         for turn in artifacts["transcript"]
-        if turn["speaker_role"] == "patient"
-        and turn["text"] in (UNKNOWN_REPLY, "No patient account of this was recorded at this ED visit.")
+        if turn["speaker_role"] == "patient" and evidence_ledger.unknown_turn(turn, mixed)
     }
     calls = _changed_calls(run)
     if not case_keys or not calls or not edges:
@@ -190,7 +189,7 @@ def review_changes_applied(run):
         if obs["action"] == "document":
             if not rewrite or obs["previous_draft"] != current:
                 return False
-            expected = note_fields.note_content(response["content"], problems, _visible(c))
+            expected = note_fields.note_content(response["content"], problems, _visible(c), obs.get("output_limits"))
             rewrite = False
         else:
             record = next(reviews)
@@ -215,7 +214,7 @@ def review_changes_applied(run):
                 continue
             if record["revision_saved"] is not True:
                 return False
-            expected = note_fields.apply_changes(current, response["changes"], problems, _visible(c))
+            expected = v4_responses.reviewed_note(obs, response["changes"], problems)
             confirmed = response["finalized"] is True
         stored = versions[version]
         version += 1

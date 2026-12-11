@@ -28,6 +28,9 @@ def assessment_problem_id(problem_id, problems, assigned):
 def prepare_call(ex: _Execution, obs, role):
     """Construct the table after the engine has finished selecting this role's visible observation."""
     action = obs["action"]
+    if action == "resolve_diagnosis_coding" and role == "doctor" and ex.ed_results:
+        obs["ed_results"] = deepcopy(ex.ed_results)
+        obs["current_encounter_measurements"] = deepcopy(ex.current_measurement_panel)
     if action not in v4_responses.INSTRUCTIONS:
         return None
     problems = ex.result["artifacts"]["recorded_problems"]
@@ -71,21 +74,33 @@ def prepare_call(ex: _Execution, obs, role):
         dictations=dictations,
         review_cites=review_cites,
         confirmed=confirmed,
+        mixed=evidence_ledger.mixed_unknown_turns(ex.calls, ex.events),
     )
     obs["evidence"] = deepcopy(table["entries"])
     instructions = v4_responses.INSTRUCTIONS[action]
     if action in ("propose_medication_names", "sign_medication_names"):
-        instructions = obs["required_response"]["shape_description"] + "\n" + instructions
+        fields = "name:string,problem_id:string,cites:[id]"
+        signature = ""
+        if action == "sign_medication_names":
+            fields += ",reason:string"
+            signature = ',disposition:{code:"admit"|"discharge",reason:string}'
+        shape = f"Return {{action:'{action}',medications:[{{{fields}}}]{signature},reason:string}}. "
+        shape += "Use exact catalogue names and search the formulary when needed. "
+        if action == "sign_medication_names":
+            shape += "Address any pharmacist return. Review a specific chart record when that action is available. "
+        extra = obs["required_response"]["shape_description"].replace(soap_visit.CONTRACTS[action], shape)
+        instructions = extra + "\n" + instructions
     elif action == "document":
         instructions += "\n" + v4_responses.MODES[obs.get("input_mode", "manual")]
     elif action == "finalize_note":
-        entries = {e["id"]: e for e in table["entries"]}
+        if not review_cites <= {entry["id"] for entry in table["entries"]}:
+            raise ValueError("A cited source is missing from the physician's review evidence.")
         obs["review_items"] = [
             {
                 "id": item["id"],
                 "heading": heading,
                 "text": note_fields.item_text(heading, item),
-                "evidence": [deepcopy(entries[ref]) for ref in item["cites"]],
+                "cites": list(item["cites"]),
             }
             for _, heading, item in note_fields.iter_items(obs["content"]["items"], problems)
         ]

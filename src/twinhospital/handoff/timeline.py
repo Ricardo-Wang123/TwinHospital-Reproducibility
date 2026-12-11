@@ -34,7 +34,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import cast
 
-from twinhospital.linked.emergency import NOTE_HEADINGS, table_records
+from twinhospital.linked import note_fields, v4_responses
+from twinhospital.linked.emergency import DESIGN_V4, NOTE_HEADINGS, table_records
 from twinhospital.linked.scenario_design import BASELINES, WORKFLOWS
 from twinhospital.paths import CONFIG_DIR
 
@@ -46,7 +47,7 @@ from twinhospital.paths import CONFIG_DIR
 # instead. Short rows of chart tables are read as result rows, not word by word, and reading a note draft is
 # documentation. v1.1 read an emergency-v2 note once, by its sections, and classified the emergency-v2 keys below;
 # v1 counted the note twice and the keys' prose as chart reading.
-VERSION = "timeline_reconstruction_v1.3"
+VERSION = "timeline_reconstruction_v1.4"
 TIMING_SOURCE = "reconstructed_from_trace"
 HUMAN_ROLES = ("doctor", "patient", "pharmacist")
 AI_ROLES = frozenset({"preconsult_ai", "rx_ai", "scribe"})
@@ -431,6 +432,24 @@ def text_units(value, unknown, key=None, content=False):
     return (text for text, _ in _units(value, unknown, key, content))
 
 
+def cited_sections(value):
+    """Both the submitted draft and the saved note carry the three typed sections."""
+    sections = value.get("items", value)
+    if isinstance(sections, dict) and all(
+        isinstance(sections.get(s), dict) for s in ("Subjective", "Objective", "Assessment")
+    ):
+        return sections
+    return None
+
+
+def cited_item_texts(sections):
+    for section, headings in sections.items():
+        if section in ("Subjective", "Objective", "Assessment"):
+            for heading, rows in headings.items():
+                for row in rows:
+                    yield section, note_fields.item_text("Assessment" if section == "Assessment" else heading, row)
+
+
 def _units(value, unknown, key=None, content=False, table=False):
     """Readable units as (text, table) pairs; table is True for units of a chart table's records."""
     if isinstance(value, list):
@@ -442,6 +461,9 @@ def _units(value, unknown, key=None, content=False, table=False):
                 if text:
                     yield from ((line, table) for line in _lines(text))
     elif isinstance(value, dict):
+        if (sections := cited_sections(value)) is not None:
+            yield from ((text, table) for _, text in cited_item_texts(sections))
+            return
         if key in METADATA_CONTAINERS and not content:
             return
         if "sections" in value and isinstance(value.get("text"), str):
@@ -504,6 +526,9 @@ def note_items(content):
         content = {"text": content}
     if not isinstance(content, dict):
         return
+    if (typed := cited_sections(content)) is not None:
+        yield from cited_item_texts(typed)
+        return
     sections = content.get("sections")
     if isinstance(sections, dict) and _all_text(sections):
         for section, value in sections.items():
@@ -524,7 +549,7 @@ def note_renderings(value):
     """The lines of every emergency-v2 note's rendered text in a value. Whoever reads or writes the note has seen
     them, so a later view of the same note as text alone is not new reading."""
     if isinstance(value, dict):
-        if "sections" in value and isinstance(value.get("text"), str):
+        if ("sections" in value or cited_sections(value) is not None) and isinstance(value.get("text"), str):
             yield from _lines(value["text"])
         for item in value.values():
             if isinstance(item, (dict, list)):
@@ -647,6 +672,13 @@ def workload(run):
                     attempt["quantities"]["lookup"] = attempt["quantities"].get("lookup", 0) + (len(fresh) or entries)
                     attempt["attempt"] = True
         for key, value in observation.items():
+            if run.get("scenario_design") == DESIGN_V4 and key in ("evidence", "review_items", "review_context_policy"):
+                # Alternate views of the delivered sources and draft. Preserve review counts for calibration.
+                if key == "review_items":
+                    entry["displayed_citations"] = sum(
+                        len(row["cites"] if "cites" in row else row["evidence"]) for row in value
+                    )
+                continue
             if key in PROTOCOL_KEYS or key in INTERFACE_KEYS:
                 continue
             if key in DIALOGUE_KEYS:
@@ -704,8 +736,14 @@ def workload(run):
                     revision("writing", observation.get("previous_draft"), response["content"], own[role], chart[role])
                 )
             elif action == "finalize_note" and response.get("decision") == "revise":
+                revised_content = response.get("content")
+                if run.get("scenario_design") == DESIGN_V4 and "changes" in response:
+                    entry["note_item_changes"] = len(response["changes"])
+                    revised_content = v4_responses.reviewed_note(
+                        observation, response["changes"], observation["recorded_problems"]
+                    )
                 quantities.update(
-                    revision("editing", observation.get("content"), response.get("content"), own[role], chart[role])
+                    revision("editing", observation.get("content"), revised_content, own[role], chart[role])
                 )
             elif action in DICTATION_ACTIONS:
                 # Speaking again is not a copy: dictation counts every word.
@@ -887,6 +925,7 @@ def price(load, p, *, timeline=False):
                 "action": action["action"],
                 "sequence": action["sequence"],
                 "quantities": action["quantities"],
+                **{key: action[key] for key in ("note_item_changes", "displayed_citations") if key in action},
             },
             seconds,
         )

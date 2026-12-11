@@ -528,9 +528,12 @@ class LinkedEncounterRunner:
             execution.result.update(
                 prescribing_diagnosis=execution.prescribing_diagnosis, soap_visit_policy=soap_visit.POLICY
             )
+        review_policy = (
+            v4_responses.REVIEW_POLICY if execution.design == emergency.DESIGN_V4 else NOTE_FINALIZATION_POLICY
+        )
         execution.result["note_review_policy"] = {
-            "version": NOTE_FINALIZATION_POLICY["version"],
-            "context_policy": deepcopy(NOTE_FINALIZATION_POLICY),
+            "version": review_policy["version"],
+            "context_policy": deepcopy(review_policy),
             "revision_window_size": self.limits["max_note_revisions"],
             "work_windows_renewable": execution.continuous,
             "attestation_requires_physician_confirmation": True,
@@ -1278,7 +1281,8 @@ class _Execution:
                     "search the formulary. Use the known evidence and keep unknown facts unknown. "
                     + contract["required_response"]
                 )
-            base["required_response"]["shape_description"] += medication_rationale.RESPONSE_INSTRUCTION
+            if self.design != emergency.DESIGN_V4:
+                base["required_response"]["shape_description"] += medication_rationale.RESPONSE_INSTRUCTION
         if self.soap_order:
             soap_visit.finish_role_input(base, role, contract, self.prescribing_diagnosis)
         if self.design in scenario_design.SOAP_DESIGNS and (limits := response_contracts.v3_output_limits(base)):
@@ -2730,6 +2734,16 @@ class _Execution:
         segment = self.say("patient", answer.get("text"), phase=phase)
         if self.runner.verify_document_facts or self.design == emergency.DESIGN_V4:
             self.patient_statement_facts[segment["sequence"]] = deepcopy(answer["source_facts"])
+        if (
+            self.design == emergency.DESIGN_V4
+            and answer["unanswered"]
+            and any(fact["status"] != "unknown" for fact in answer["source_facts"])
+        ):
+            self.event(
+                "partially_answered_turn",
+                dialogue_sequence=segment["sequence"],
+                patient_call=self.calls[-1]["sequence"],
+            )
         if self.longitudinal_allergy and any(
             fact["topic"] == allergies.PATIENT_TOPIC for fact in answer["source_facts"]
         ):

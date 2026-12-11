@@ -332,13 +332,39 @@ def locked_note_body(run):
     return emergency.stored_note_body(emergency.receipt(run, "note.attest")["readback"])
 
 
+def verified_intake(run, policy):
+    artifacts = run["artifacts"]
+    intake = artifacts["intake_fact_verification"]
+    if policy != POLICY or run.get("document_fact_verification_policy") != policy:
+        raise ValueError("Intake audit policy differs from the frozen run.")
+    if intake["report_hash"] != digest(artifacts["physician_read_handoff"]):
+        raise ValueError("Intake audit and the report received by the physician differ.")
+    return intake
+
+
 def verified_audits(run, *, policy, assisted):
     """Bind the measured documents to the actual handed-off, saved and locked versions."""
     artifacts = run["artifacts"]
+    if policy != POLICY or run.get("document_fact_verification_policy") != policy:
+        raise ValueError("Document audit policy differs from the frozen run.")
+    intake_audit = {"intake_fact_verification": verified_intake(run, policy)} if assisted else {}
+    if run.get("scenario_design") == emergency.DESIGN_V4:
+        from twinhospital.linked import v4_checks
+
+        if not all(v4_checks.execution_checks(run).values()):
+            raise ValueError("The cited note differs from its trace or locked readback.")
+        return {
+            **intake_audit,
+            "cited_note_verification": {
+                "locked_readback": "verified",
+                "citations": "structurally_verified",
+                "clinical_support": "not_scored",
+            },
+        }
     soap = artifacts["soap_fact_verification"]
     first = artifacts["note_versions"][0]
     locked = artifacts["attested_note"]
-    if policy != POLICY or run.get("document_fact_verification_policy") != policy or soap["policy"] != policy:
+    if soap["policy"] != policy:
         raise ValueError(f"Document audit policy {soap.get('policy')!r} differs from the current scorer {POLICY!r}.")
     if (
         soap["signed_matches"] is not True
@@ -359,13 +385,7 @@ def verified_audits(run, *, policy, assisted):
             or saved[0]["content"] != confirmed["content"]
         ):
             raise ValueError("Document evidence does not match the confirmed note.")
-    audits = {"soap_fact_verification": soap}
-    if assisted:
-        intake = artifacts["intake_fact_verification"]
-        if intake["report_hash"] != digest(artifacts["physician_read_handoff"]):
-            raise ValueError("Intake audit and the report received by the physician differ.")
-        audits["intake_fact_verification"] = intake
-    return audits
+    return {**intake_audit, "soap_fact_verification": soap}
 
 
 def pooled_counts(scores):
@@ -381,16 +401,26 @@ def batch_audit_summary(rows, profiles):
     reports = {}
     notes = {}
     for row in rows:
-        if row.get("document_verification_status") != "verified":
-            continue
-        if "intake_fact_verification" in row:
+        status = row.get("document_verification_status")
+        if "intake_fact_verification" in row and (
+            row.get("intake_verification_status") == "verified" or status in {"verified", "structurally_verified"}
+        ):
             intake = row["intake_fact_verification"]
             reports[row["case_id"], intake["report_hash"]] = intake
+        if status not in {"verified", "structurally_verified"}:
+            continue
+        if "cited_note_verification" in row:
+            continue
         condition = profiles[row["config_id"]]["conditions"]["documentation"]["workflow"]
         notes.setdefault(condition, []).append(row["soap_fact_verification"])
     return {
         # Every planned assignment appears; a run that never reached the audit is 'not_audited'.
         "planned": len(rows),
+        **(
+            {"cited_notes": {"structurally_verified": cited, "clinical_support": "not_scored"}}
+            if (cited := sum("cited_note_verification" in r for r in rows))
+            else {}
+        ),
         "status_counts": dict(Counter(row.get("document_verification_status", "not_audited") for row in rows)),
         "intake": {"distinct_reports": len(reports), **pooled_counts(reports.values())},
         "soap_by_documentation": {

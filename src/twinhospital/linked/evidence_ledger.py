@@ -224,7 +224,26 @@ class EvidenceTable:
             self.chart_row(row.get("record_ref"), "allergy update", row)
 
 
-def build_table(index, observation, statement_facts, *, dictations=(), review_cites=None, confirmed=None):
+def mixed_unknown_turns(calls, events):
+    answers = {c["sequence"]: c for c in calls if c["role"] == "patient" and c["status"] == "completed"}
+    turns = set()
+    for event in events:
+        if event["event"] == "partially_answered_turn":
+            call = answers[event["patient_call"]]
+            answer = call["response"]
+            if answer["unanswered"] and any(f["status"] != "unknown" for f in answer["source_facts"]):
+                turns.add((event["dialogue_sequence"], call["phase"], answer["text"]))
+    return turns
+
+
+def unknown_turn(turn, mixed):
+    return (
+        turn["text"] in (UNKNOWN_REPLY, "No patient account of this was recorded at this ED visit.")
+        or (turn["sequence"], turn.get("phase"), turn["text"]) in mixed
+    )
+
+
+def build_table(index, observation, statement_facts, *, dictations=(), review_cites=None, confirmed=None, mixed=()):
     table = EvidenceTable(index)
     context = observation.get("clinical_context") or observation
     for i, reason in enumerate((observation.get("triage_record") or {}).get("recorded_reasons") or []):
@@ -241,7 +260,7 @@ def build_table(index, observation, statement_facts, *, dictations=(), review_ci
                 table.leaf(
                     fact["fact_id"], "patient", _clinical_text(fact["value"]), status=fact["status"], said_at=turn_id
                 )
-        if turn["text"] in (UNKNOWN_REPLY, "No patient account of this was recorded at this ED visit."):
+        if unknown_turn(turn, mixed):
             table.keys[turn_id] = turn_id
             table.add(turn_id, "patient", " ".join(filter(None, [question, turn["text"]])))
     for fact in (context.get("handoff") or {}).get("facts", []):

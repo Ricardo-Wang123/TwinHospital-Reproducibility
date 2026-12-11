@@ -1,6 +1,7 @@
 """Optional AI assistance for intake, prescribing and note drafting."""
 
 from twinhospital.agents.base_agent import (
+    CITED_NOTE_INSTRUCTIONS,
     DOSE_HISTORY,
     HISTORY_SUMMARY,
     NOTE_EVIDENCE,
@@ -21,8 +22,7 @@ INTAKE_INSTRUCTIONS = (
     "Ask when the last relevant dose was taken in hours before this visit if that timing matters. "
 )
 
-DRAFTING_INSTRUCTIONS = (
-    "For action=document, generate the initial full note and return content.text. "
+DRAFTING_SOURCES = (
     "The treating physician reviews the draft. Attribute patient statements and clinician assessments. "
     "When input_mode is physician_dictation_and_clinical_records, draft from clinical_brief using only "
     "the supplied clinical records. The full dialogue is intentionally unavailable in that mode; "
@@ -31,6 +31,11 @@ DRAFTING_INSTRUCTIONS = (
     "complete physician-patient dialogue, clinical_addendum and supplied clinical records. "
     "The addendum is the treating physician's postencounter dictation, not a new patient interview. "
     "Both input modes use text with accurate transcription assumed; do not invent speech-recognition errors. "
+)
+
+
+DRAFTING_INSTRUCTIONS = (
+    "For action=document, generate the initial full note and return content.text. " + DRAFTING_SOURCES
 )
 
 
@@ -48,3 +53,4 @@ class DocumentationTool(BaseAgent):
     role = "scribe"
     instructions = DRAFTING_INSTRUCTIONS + NOTE_EVIDENCE
     design_instructions = dict.fromkeys(SOAP_DESIGNS, SOAP_NOTE_ORDER)
+    cited_note_instructions = DRAFTING_SOURCES + CITED_NOTE_INSTRUCTIONS

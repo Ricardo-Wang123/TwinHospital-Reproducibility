@@ -47,6 +47,8 @@ def test_cited_profiles_and_prompts():
         role: role_type(role).system_prompt(emergency.DESIGN_V4)
         for role in ("patient", "doctor", "pharmacist", "preconsult_ai", "rx_ai", "scribe")
     }
+    for role, action in (("doctor", "document"), ("doctor", "finalize_note"), ("scribe", "document")):
+        prompts[f"{role}:{action}"] = role_type(role).system_prompt(emergency.DESIGN_V4, action=action)
     check_golden("role_prompts", {"prompts": stable_sha256(prompts)})
 
 

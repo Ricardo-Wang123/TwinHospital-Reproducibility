@@ -17,7 +17,7 @@ A citation means "this item shows what I recorded"; do not cite an item that is 
 shows a fact, do not record it."""
 
 MEDICATION = (
-    "For each medication, replace evidence_id with cites:[id]: the IDs that show the indication for this name and\n"
+    "For each medication give cites:[id] with one to four visible IDs that show its indication and\n"
     "any safety fact you checked, such as an allergy, kidney function or a current medicine. You may cite items\n"
     "of the confirmed note (S, O, A) or evidence items. Bind each name to a recorded problem; its Assessment\n"
     "sentences are the reasoning the Plan rests on."
@@ -40,7 +40,6 @@ to four IDs. Items by heading:
   status:"normal"|"abnormal",finding}
 - Results: {test,value,unit,finding}
 
-This format replaces the content.sections and content.source_sequences format described in your instructions.
 Record the Subjective and Objective sections of the ED note as items under these headings, and the
 Assessment as reasoning sentences for each recorded problem.
 Rules:
@@ -51,7 +50,8 @@ Rules:
 3. Keep the source and certainty: "denial" is something the patient or the record says is absent, and
    "uncertain" is something the patient said they do not know. A patient's denial is not an examined
    normal finding, and a relative's condition belongs under Family History.
-4. If nothing under a heading is documented, return an empty list; the application writes "None recorded".
+4. Use one item per relevant fact supported by the evidence available to you. One source can support
+   several distinct items. Leave a heading empty when you have nothing to record there.
 5. Assessment: for each recorded problem, give your reasoning as a few sentences, each citing the items it
    rests on, including findings that argue against the problem. Do not name medicines, orders or a
    disposition; the Plan is written after they are signed.
@@ -72,10 +72,12 @@ invent an examination. If nothing needs adding, return items:[].""",
 {action:"add",heading:string,new:item} for a missing one (for an Assessment sentence, give problem_id instead
 of heading). An item has the fields of its heading, with cites.
 
-Review the current draft item by item; each item is shown with the text of the items it cites. Check that
+Review the current draft item by item. Use its cites to read the source text in the evidence table. Check that
 each item says what its cited evidence says (values and units, denial versus finding, patient versus
 relative), that nothing important in your evidence is missing, and that the Assessment matches your
-recorded diagnoses. accept confirms every item as shown. revise lists only the changes. finalized=true
+recorded diagnoses. All displayed items will be retained automatically. If the draft is ready, return accept.
+Use add once per missing fact; use replace or delete for the displayed item that needs changing.
+If one item needs correction, send one change. finalized=true
 confirms the changed version after it is saved and read back; use finalized=false when further clinical
 work is needed. Explain your judgment in reason.""",
     "sign_medication_names": MEDICATION,
@@ -100,16 +102,33 @@ MODES = {
 }
 CONCERNS = ["allergy", "interaction", "duplicate", "contraindication", "indication_unclear", "wrong_product", "other"]
 REASON = {"type": "string", "minLength": 1, "maxLength": notes.LIMITS["reason_characters"]}
+REVIEW_POLICY = {
+    "version": "cited_note_edits_v2",
+    "instruction": "The current items are already saved. Return accept or the edits needed for this version. "
+    "Each missing fact is added once. The physician explicitly confirms when the edited version is ready.",
+    "manual_source_serialization_required": False,
+}
 
 
 def evidence_ids(observation):
     return [e["id"] for e in observation["evidence"]]
 
 
+def reviewed_note(obs, changes, problems):
+    return notes.apply_changes(
+        obs["content"],
+        changes,
+        problems,
+        evidence_ids(obs),
+        obs.get("output_limits"),
+        idempotent_additions=(obs.get("review_context_policy") or {}).get("version") == REVIEW_POLICY["version"],
+    )
+
+
 def _changes(obs, ids):
     alternatives, existing = [], []
     for section, heading, rows in notes.groups(obs["content"]["items"], obs["recorded_problems"]):
-        new = notes.item_schema("Assessment" if section == "Assessment" else heading, ids)
+        new = notes.item_schema("Assessment" if section == "Assessment" else heading, ids, shared_cites=True)
         target = "problem_id" if section == "Assessment" else "heading"
         alternatives.append(closed_object({"action": {"enum": ["add"]}, target: {"enum": [heading]}, "new": new}))
         targets = [r["id"] for r in rows]
@@ -118,7 +137,7 @@ def _changes(obs, ids):
             existing.extend(targets)
     if existing:
         alternatives.append(closed_object({"action": {"enum": ["delete"]}, "item": {"enum": existing}}))
-    return {"type": "array", "items": {"oneOf": alternatives}}
+    return {"type": "array", "minItems": 1, "items": {"oneOf": alternatives}}
 
 
 def _medication_schema(obs, ids):
@@ -143,7 +162,12 @@ def _medication_schema(obs, ids):
                 closed_object(
                     {
                         **{k: {"enum": [v]} for k, v in original.items() if k != "cites"},
-                        "cites": {**row["cites"], "enum": [original["cites"]]},
+                        "cites": {
+                            "type": "array",
+                            "prefixItems": [{"enum": [ref]} for ref in original["cites"]],
+                            "minItems": len(original["cites"]),
+                            "maxItems": len(original["cites"]),
+                        },
                     }
                 )
                 for rows in options.values()
@@ -160,7 +184,7 @@ def _medication_schema(obs, ids):
     if signing:
         disposition = closed_object({"code": {"enum": ["admit", "discharge"]}, "reason": REASON})
         if keep.get("preserve_disposition"):
-            disposition["enum"] = [keep["preserve_disposition"]]
+            disposition = closed_object({key: {"enum": [value]} for key, value in keep["preserve_disposition"].items()})
         fields["disposition"] = disposition
     decision = closed_object(fields)
     if binding or keep.get("preserve_medication_names"):
@@ -197,6 +221,7 @@ def response_schema(obs):
                         "concerns": {
                             "type": "array",
                             "items": concern,
+                            "minItems": 1 if decision == "return" else 0,
                             "maxItems": len(names) if decision == "return" else 0,
                         },
                     }
@@ -206,7 +231,10 @@ def response_schema(obs):
         }
     if action == "document":
         return closed_object(
-            {"action": {"enum": ["draft"]}, "content": notes.note_schema(obs["recorded_problems"], ids)}
+            {
+                "action": {"enum": ["draft"]},
+                "content": notes.note_schema(obs["recorded_problems"], ids, obs.get("output_limits")),
+            }
         )
     if action == "finalize_note":
         decided = {"decision": {"enum": ["accept", "reject"]}, "reason": REASON}
@@ -224,23 +252,32 @@ def response_schema(obs):
                     "maxItems": len(updates),
                 }
         return {
+            "$defs": {"cites": notes.cites_schema(ids)},
             "oneOf": [
                 closed_object(branch, [k for k in branch if k != "reviewed_allergy_updates"])
                 for branch in (decided, revised)
-            ]
+            ],
         }
     reply = {"write_brief": "clinical_brief", "dictate_addendum": "clinical_addendum"}[action]
     rows = {
         "type": "array",
         "items": notes.item_schema("Assessment", ids),
+        "minItems": 1 if action == "write_brief" else 0,
         "maxItems": notes.LIMITS["source_sequences"],
     }
     return closed_object({"action": {"enum": [reply]}, "content": closed_object({"items": rows})})
 
 
-def _check_repair(previous, current, ids):
+def _check_repair(previous, current, ids, path=()):
     """A format retry cannot drop or replace an already supplied clinical choice."""
     if isinstance(previous, dict) and isinstance(current, dict):
+        if (
+            not path
+            and previous.get("action") in ("read_history", "search_formulary")
+            and previous.keys() <= {"action", "section", "term", "queries", "limit", "offset", "encounter_key"}
+        ):
+            # A lookup selects information, and can be reformulated after a rejected query.
+            return
         clinical_fields = {
             "decision",
             "finalized",
@@ -264,7 +301,10 @@ def _check_repair(previous, current, ids):
             raise ValueError("A format correction cannot remove submitted clinical fields.")
         for key in previous.keys() & current.keys():
             if key == "cites" and isinstance(previous[key], list) and isinstance(current[key], list):
-                if not all(c in current[key] for c in previous[key] if isinstance(c, str) and c in ids):
+                valid = {c for c in previous[key] if isinstance(c, str) and c in ids}
+                retained = set(current[key])
+                preserves = len(retained) == 4 and retained <= valid if len(valid) > 4 else valid <= retained
+                if not preserves:
                     raise ValueError("Preserve the previously supplied visible citations during format repair.")
             elif (
                 key != "action"
@@ -280,14 +320,33 @@ def _check_repair(previous, current, ids):
                     *soap_visit.PRESCRIBING_ACTIONS,
                 }
             ):
-                _check_repair(previous[key], current[key], ids)
+                _check_repair(previous[key], current[key], ids, (*path, key))
     elif isinstance(previous, list) and isinstance(current, list):
+        if path == ("reviewed_allergy_updates",) and all(ref in current for ref in previous):
+            return
+        if not previous and (
+            path in (("changes",), ("concerns",), ("content", "items")) or path[:2] == ("content", "Assessment")
+        ):
+            return
         if len(previous) != len(current):
             raise ValueError("Preserve the submitted clinical items during format repair.")
         for before, after in zip(previous, current):  # noqa: B905
-            _check_repair(before, after, ids)
+            _check_repair(before, after, ids, (*path, "[]"))
     elif type(previous) is type(current) and previous not in ("", None) and previous != current:
+        if (
+            isinstance(previous, str)
+            and previous.split() == current.split()
+            and (previous != previous.strip() or len(previous.splitlines()) > 1)
+        ):
+            return
         raise ValueError("Preserve the submitted clinical fields and signing decision during format repair.")
+
+
+def _strip_note_fields(rows):
+    for row in rows:
+        for key, value in row.items():
+            if isinstance(value, str):
+                row[key] = value.strip()
 
 
 def canonical_response(obs, response):
@@ -299,19 +358,21 @@ def canonical_response(obs, response):
     cleaned = deepcopy(response)
     action = obs["action"]
     if action == "document":
-        notes.note_content(cleaned["content"], obs["recorded_problems"], ids)
         rows = [row for _, _, row in notes.iter_items(cleaned["content"], obs["recorded_problems"])]
+        _strip_note_fields(rows)
+        notes.note_content(cleaned["content"], obs["recorded_problems"], ids, obs.get("output_limits"))
     elif action == "finalize_note":
         changes = cleaned.get("changes", [])
+        rows = [change["new"] for change in changes if "new" in change]
+        _strip_note_fields(rows)
         if cleaned["decision"] == "revise":
-            notes.apply_changes(obs["content"], changes, obs["recorded_problems"], ids)
+            reviewed_note(obs, changes, obs["recorded_problems"])
         if (
             (updates := obs.get("allergy_updates_to_review"))
             and (cleaned["decision"] == "accept" or cleaned.get("finalized") is True)
             and set(cleaned.get("reviewed_allergy_updates", [])) != set(updates)
         ):
             raise ValueError("Acknowledge the released allergy updates before signing.")
-        rows = [change["new"] for change in changes if "new" in change]
     elif action in ("write_brief", "dictate_addendum"):
         rows = cleaned["content"]["items"]
         if action == "write_brief" and not rows:

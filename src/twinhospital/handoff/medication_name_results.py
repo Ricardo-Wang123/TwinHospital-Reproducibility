@@ -34,7 +34,7 @@ from twinhospital.handoff.physician_sheet import read_answers
 from twinhospital.handoff.prescription_reference import SCORING_RULE, PrescriptionReference, catalogue_keys, name_key
 from twinhospital.linked import assignment_repeat, batch_recovery, document_fact_verification
 from twinhospital.linked.contracts import WorkflowFailure, digest
-from twinhospital.linked.emergency import receipt, verified_closure
+from twinhospital.linked.emergency import DESIGN_V4, receipt, verified_closure
 from twinhospital.linked.formulary_search import directory_for_case
 from twinhospital.linked.native_partition import NativePartitionPlan
 from twinhospital.linked.scenario_design import SOAP_DESIGNS, execution_checks
@@ -439,6 +439,18 @@ def _assignment_rows(
         if run["status"] != "completed":
             row["work_and_time"], row["operations"] = paper_work_measures(run)
             continue
+        policy = spec.get("document_fact_verification_policy")
+        cited = run.get("scenario_design") == DESIGN_V4
+        assisted = profiles[run["config_id"]]["conditions"]["preconsult"]["workflow"] != "direct_consultation"
+        if cited and policy and not record.get("invalidated"):
+            row["intake_verification_status"] = "not_applicable"
+            if assisted:
+                try:
+                    row["intake_fact_verification"] = document_fact_verification.verified_intake(run, policy)
+                except (KeyError, TypeError, ValueError) as error:
+                    row.update(intake_verification_status="unverified", intake_verification_error=str(error))
+                else:
+                    row["intake_verification_status"] = "verified"
         try:
             proof = verified_closure(run)
             checks = execution_checks(run, profiles[run["config_id"]], spec["models"])
@@ -522,16 +534,14 @@ def _assignment_rows(
             row["verified_signatures_with_rationale"] = len(versions)
         if run["artifacts"].get("ed_note_approved_order") is not None:
             row["openhis_note_medication_plan_verified"] = True
-        if policy := spec.get("document_fact_verification_policy"):
-            condition = profiles[run["config_id"]]["conditions"]["preconsult"]["workflow"]
+        if policy:
             try:
-                audits = document_fact_verification.verified_audits(
-                    run, policy=policy, assisted=condition != "direct_consultation"
-                )
+                audits = document_fact_verification.verified_audits(run, policy=policy, assisted=assisted and not cited)
             except (KeyError, IndexError, TypeError, ValueError, WorkflowFailure) as error:
                 row.update(document_verification_status="unverified", document_verification_error=str(error))
             else:
-                row.update(audits, document_verification_status="verified")
+                status = "structurally_verified" if "cited_note_verification" in audits else "verified"
+                row.update(audits, document_verification_status=status)
         billing = receipt(run, "order.save", "order_id", proof["order_id"])["data"].get("billing_quantity")
         if billing is not None:
             row["billing_quantity"] = billing

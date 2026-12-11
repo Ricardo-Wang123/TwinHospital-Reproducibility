@@ -67,7 +67,9 @@ uv run twinhospital-run --config "$RUN" audit --observe-native
 uv run twinhospital-run --config "$RUN" report --reference "$ED_COHORT/reference.private.json"
 ```
 
-The v4 simulation records per-item citations, signed versions and seven structural execution checks. Its outcome analysis is pending. The scoring rules above describe the v3 study. [V4 trace fields](../study/EMERGENCY_V4.md)
+The v4 report verifies assisted intake receipts by hash and counts a shared receipt once per case. A cited note that passes trace and locked-readback checks is labelled `structurally_verified`, with clinical support marked `not_scored`. The unchanged-draft indicator compares the typed items, including their citations, and the rendered text.
+
+Timeline v1.4 reads each typed note by its items and replays the physician's edits against the displayed version. The action records the number of requested edits and displayed citations. Citation inspection and deletion have no separately calibrated time cost. The evidence and review tables are additional views of the same clinical inputs. Its outcome analysis is pending. The scoring rules above describe the v3 study. [V4 trace fields](../study/EMERGENCY_V4.md)
 
 ## Frozen server comparison
 

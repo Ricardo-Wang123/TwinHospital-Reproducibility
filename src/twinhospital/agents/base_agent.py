@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-from twinhospital.linked.emergency import DESIGN_V3
+from twinhospital.linked.emergency import DESIGN_V3, DESIGN_V4
 from twinhospital.linked.emergency import SOAP_DESIGNS as SOAP_DESIGNS
 from twinhospital.linked.json_boundary import parse_json_response
 from twinhospital.linked.response_contracts import assert_response_visible, role_actions
@@ -129,6 +129,16 @@ SOAP_NOTE_ORDER = (
     "to do so. "
 )
 
+CITED_NOTE_INSTRUCTIONS = (
+    "For emergency-v4, document the Subjective, Objective and Assessment sections as typed items, each "
+    "citing the visible evidence that supports it. Preserve who reported a fact, its timing and certainty. "
+    "A patient's denial and an examined normal finding have different meanings. The physician reviews "
+    "the saved version against the evidence table. Existing items are kept automatically. On finalize_note, "
+    "accept a satisfactory draft. To revise it, return only the edits: add each missing fact once, replace "
+    "or delete a displayed item by ID, and omit unchanged items. Set finalized=true if the edited version "
+    "is ready to sign. The application writes the Plan from the approved medication order and disposition. "
+)
+
 
 class BaseAgent:
     """A CAMEL session for one role in one workflow."""
@@ -137,6 +147,7 @@ class BaseAgent:
     instructions: str
     # Text added to the system prompt of a session in the named design.
     design_instructions = {}
+    cited_note_instructions: str | None = None
     memory_policy = MEMORY_POLICY
 
     def __init__(self, chat, backend, *, model_name, data_kind, parsing, evidence_dir):
@@ -151,7 +162,7 @@ class BaseAgent:
         self.last_parse_metadata = None
 
     @classmethod
-    def system_prompt(cls, design=DESIGN_V3):
+    def system_prompt(cls, design=DESIGN_V3, *, action=None):
         role = cls.role
         prompt = ENCOUNTER_INSTRUCTIONS + f"Your only role is {role}. Allowed request actions: "
         prompt += ", ".join(role_actions(role, design)) + ". "
@@ -164,6 +175,8 @@ class BaseAgent:
             "evidence. Preserve any clinical uncertainty or decision; never invent missing facts, approve "
             "an unsafe action or reuse an old draft as a newly generated note merely to pass formatting. "
         )
+        if design == DESIGN_V4 and action in {"document", "finalize_note"} and cls.cited_note_instructions:
+            return prompt + cls.cited_note_instructions
         return prompt + cls.instructions + cls.design_instructions.get(design, "")
 
     def respond(self, observation):
@@ -179,6 +192,12 @@ class BaseAgent:
         assert_visible(observation)
         if observation.get("data_kind", self._data_kind) != self._data_kind:
             raise ValueError("case data provenance changed within a run")
+        if observation.get("scenario_design") == DESIGN_V4 and self.cited_note_instructions:
+            prompt = self.system_prompt(DESIGN_V4, action=observation["action"])
+            if self._chat.system_message.content != prompt:
+                self._chat.update_system_message(
+                    BaseMessage.make_assistant_message(role_name=self.role, content=prompt), reset_memory=False
+                )
         # Each turn receives the complete state visible to this role.
         self._chat.reset()
         try:

@@ -433,6 +433,25 @@ def _v3_formulary_page(execution, response, role, phase, cache, reused, availabl
         "name, use a different query, or use a displayed next_offset for a query with more "
         "matches. A zero total means that query returned no names.",
     }
+    if execution.design == DESIGN_V4:
+        # A role turn starts with a fresh context. Keep results of earlier searches
+        # visible even after a different query has replaced the latest page.
+        current_pages = {(q, offset) for q in queries}
+        earlier = {}
+        for group in cache.values():
+            for page in group:
+                page_id = (" ".join(page["query"].casefold().split()), page["offset"])
+                if page_id not in current_pages:
+                    earlier[page_id] = {**_page_summary(page), "names": page["names"]}
+        feedback["earlier_pages"] = list(earlier.values())
+        action = execution.calls[-1]["observation"]["action"]
+        feedback["instruction"] = (
+            f"Your pending action is {action}. The latest results are in medication_name_search_results. "
+            "Earlier pages are listed here, including searches with zero matches. All returned product names "
+            f"are available now. When you have the products you intend, submit {action} with their exact names "
+            "and the evidence for each. Searching an already displayed query and offset produces the same page. "
+            "To find another product, use a new term or a displayed next_offset."
+        )
     return pages, feedback
 
 

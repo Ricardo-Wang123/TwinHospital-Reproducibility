@@ -62,7 +62,7 @@ FIELDS = {
 
 
 def cites_schema(ids):
-    return {"type": "array", "items": {"enum": list(ids)}, "maxItems": 4}
+    return {"type": "array", "items": {"enum": list(ids)}, "minItems": 1, "maxItems": 4}
 
 
 def citations(cites, ids):
@@ -75,26 +75,28 @@ def citations(cites, ids):
     return list(dict.fromkeys(cites))
 
 
-def item_schema(heading, ids):
-    cites = cites_schema(ids)
+def item_schema(heading, ids, *, shared_cites=False):
+    cites = {"$ref": "#/$defs/cites"} if shared_cites else cites_schema(ids)
     item = closed_object({**FIELDS[heading], "cites": cites})
     if heading == "Allergies":
         return {"oneOf": [item, closed_object({"no_known_allergies": {"const": True}, "cites": cites})]}
     return item
 
 
-def note_schema(problems, ids):
+def note_schema(problems, ids, limits=None):
+    limits = limits or {}
+
     def group(headings, assessment=False):
-        return closed_object(
-            {
-                h: {
-                    "type": "array",
-                    "items": item_schema("Assessment" if assessment else h, ids),
-                    "maxItems": LIMITS["items_in_results" if h == "Results" else "items_per_heading"],
-                }
-                for h in headings
-            }
-        )
+        fields = {}
+        for heading in headings:
+            rows = {"type": "array", "items": item_schema("Assessment" if assessment else heading, ids)}
+            cap = limits.get("items_in_results" if heading == "Results" else "items_per_heading")
+            if assessment:
+                rows["minItems"] = 1
+            if cap is not None:
+                rows["maxItems"] = cap
+            fields[heading] = rows
+        return closed_object(fields)
 
     return closed_object(
         {
@@ -174,9 +176,9 @@ def item_text(heading, item):
             return item["text"]
 
 
-def note_content(raw, problems, ids):
+def note_content(raw, problems, ids, limits=None):
     """Validate the provider's exact wire fields before assigning IDs or rendering any text."""
-    validate_schema(raw, note_schema(problems, ids))
+    validate_schema(raw, note_schema(problems, ids, limits))
     sections = deepcopy(raw)
     lines = []
     counters = {"Subjective": 0, "Objective": 0}
@@ -222,13 +224,14 @@ def note_content(raw, problems, ids):
     return {"text": text, "items": sections}
 
 
-def apply_changes(content, changes, problems, ids):
+def apply_changes(content, changes, problems, ids, limits=None, *, idempotent_additions=False):
     """Resolve every edit against the displayed version, then number the next version once."""
     sections = deepcopy(content["items"])
     locations = {row["id"]: (rows, row) for _, _, rows in groups(sections, problems) for row in rows}
     if not isinstance(changes, list) or not changes:
         raise ValueError("List the item changes for a revision.")
     used = set()
+    additions = []
     for change in changes:
         action = change["action"]
         if action == "add":
@@ -237,7 +240,7 @@ def apply_changes(content, changes, problems, ids):
             else:
                 heading = change["heading"]
                 rows = sections["Subjective" if heading in SUBJECTIVE else "Objective"][heading]
-            rows.append(deepcopy(change["new"]))
+            additions.append((rows, deepcopy(change["new"])))
         else:
             target = change["item"]
             if target not in locations or target in used:
@@ -253,4 +256,7 @@ def apply_changes(content, changes, problems, ids):
                 raise ValueError("Use add, replace or delete.")
     for _, _, row in iter_items(sections, problems):
         row.pop("id", None)
-    return note_content(sections, problems, ids)
+    for rows, new in additions:
+        if not idempotent_additions or new not in rows:
+            rows.append(new)
+    return note_content(sections, problems, ids, limits)

@@ -8,7 +8,7 @@ from typing import Any, cast
 
 from twinhospital.linked import scenario_design
 from twinhospital.linked.contracts import digest
-from twinhospital.linked.emergency import DISPOSITIONS
+from twinhospital.linked.emergency import DESIGN_V4, DISPOSITIONS
 from twinhospital.linked.medication_names import decision_names
 from twinhospital.results.summarize_paid_runs import heldout_effort_plan, matched_effort_interval
 
@@ -245,9 +245,13 @@ def note_edit_measures(run):
     confirmed_text = (confirmed.get("content") or {}).get("text")
     if not draft_text or not confirmed_text:
         return None
+    unchanged = draft_text.split() == confirmed_text.split()
+    if run.get("scenario_design") == DESIGN_V4:
+        draft_items = versions[0]["content"]["items"]
+        unchanged = unchanged and draft_items == confirmed["content"]["items"]
     version = confirmed.get("version")
     return {
-        "draft_confirmed_unchanged": draft_text.split() == confirmed_text.split(),
+        "draft_confirmed_unchanged": unchanged,
         "note_revision_count": max(0, version - 1) if isinstance(version, int) else None,
     }
 

@@ -348,6 +348,11 @@ def v3_output_limits(observation: dict[str, Any]) -> dict[str, Any] | None:
         observation.get("soa_note_template") or observation.get("scenario_design") == DESIGN_V4
     ):
         bounds = dict(V3_OUTPUT_LIMITS)
+        # The first v4 pilot persisted the v3 heading caps. Replay its recorded contract.
+        if observation.get("scenario_design") == DESIGN_V4 and "items_per_heading" not in (
+            observation.get("output_limits") or {}
+        ):
+            del bounds["items_per_heading"], bounds["items_in_results"]
         if action == "document":
             del bounds["reason_characters"]
         return bounds
@@ -388,6 +393,9 @@ def v3_output_errors(observation: dict[str, Any], response: Any) -> list[str]:
     reason = response.get("reason")
     if "reason_characters" in bounds and isinstance(reason, str) and len(reason) > bounds["reason_characters"]:
         return ["Shorten the reason to the stated character limit and preserve the decision and material concerns."]
+    if observation.get("scenario_design") == DESIGN_V4:
+        # The typed v4 draft and the result of applying physician edits share note_fields.note_content.
+        return []
     content = response.get("content")
     if not isinstance(content, dict) or "note_characters" not in bounds:
         return []

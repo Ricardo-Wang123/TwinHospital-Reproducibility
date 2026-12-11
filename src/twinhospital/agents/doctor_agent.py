@@ -1,6 +1,7 @@
 """Treating physician for consultation, prescribing and documentation."""
 
 from twinhospital.agents.base_agent import (
+    CITED_NOTE_INSTRUCTIONS,
     DOSE_HISTORY,
     HISTORY_SUMMARY,
     NOTE_EVIDENCE,
@@ -135,7 +136,7 @@ PENDING_CARE = (
 
 class DoctorAgent(BaseAgent):
     role = "doctor"
-    instructions = (
-        HISTORY_SUMMARY + DOSE_HISTORY + PHYSICIAN_DECISIONS + PRESCRIPTION_REVIEW + PENDING_CARE + NOTE_EVIDENCE
-    )
+    clinical_instructions = HISTORY_SUMMARY + DOSE_HISTORY + PHYSICIAN_DECISIONS + PRESCRIPTION_REVIEW + PENDING_CARE
+    instructions = clinical_instructions + NOTE_EVIDENCE
     design_instructions = dict.fromkeys(SOAP_DESIGNS, SOAP_NOTE_ORDER)
+    cited_note_instructions = clinical_instructions + CITED_NOTE_INSTRUCTIONS

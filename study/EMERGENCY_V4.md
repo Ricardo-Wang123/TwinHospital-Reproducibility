@@ -4,7 +4,7 @@
 
 ## What changes from v3
 
-V3 records Subjective and Objective statements under fixed headings and collects dialogue references for the whole draft. V4 records typed facts and cited narrative sentences. A reviewer can inspect the evidence for one item and replace or delete just that item. The case format, result releases, role prompts and workflow factors are shared. The code letters are A for consultation, B for prescribing and C for documentation. [Factor letters](EMERGENCY_V3.md#factor-letters)
+V3 records Subjective and Objective statements under fixed headings and collects dialogue references for the whole draft. V4 records typed facts and cited narrative sentences. The physician reviews the saved version and submits only edits. The physician and scribe receive the typed-note instructions on documentation calls. The designs share the clinical role prompts for other actions, the case format, result releases and workflow factors. The code letters are A for consultation, B for prescribing and C for documentation. [Factor letters](EMERGENCY_V3.md#factor-letters)
 
 ## Evidence IDs
 
@@ -13,7 +13,7 @@ Each changed action receives its own `observation.evidence`. Each row has an `id
 | ID | Source and availability |
 | --- | --- |
 | `F<n>` | A fact in the case's patient-fact order. The table uses the wording the patient expressed in a dialogue the author sees. A denied fact carries its status. |
-| `T<n>` | The patient gave the fixed unknown reply at transcript sequence n. The question gives the reply its context. |
+| `T<n>` | The patient gave the fixed unknown reply, or the recorded answer at transcript sequence n combined known facts with an unanswered portion. The question gives the reply its context. |
 | `R<n>` | A visible measurement or released ED result. A later release keeps the IDs of earlier records. |
 | `H<n>` | Chart history from the opening summary or a returned chart page. |
 | `M<n>` · `AL<n>` | Visible medication and allergy records. |
@@ -25,7 +25,7 @@ The private call record stores the delivered table in `evidence_ledger.entries`,
 
 ## Note fields
 
-Every item carries one to four visible IDs in `cites`. Empty Subjective and Objective headings are empty lists and render as “None recorded”. Each recorded problem needs at least one Assessment sentence. Each heading holds up to eight items, or twelve for Results. Each item has a 400-character limit. The Assessment and whole note also retain their v3 text limits.
+Every item carries one to four visible IDs in `cites`. Each heading holds one item per relevant fact the author records from the visible evidence. A single result panel, medication list or dictated sentence may support several distinct items. Empty Subjective and Objective headings render as “None recorded”. Each recorded problem needs at least one Assessment sentence. The limits on authored text are 400 characters per item, 1,800 across Assessment and 12,000 across the note. The physician can add items during review under the same rules. The first v4 pilot recorded fixed heading sizes in its call inputs and replays with those limits.
 
 | Section | Heading | Fields besides citations |
 | --- | --- | --- |
@@ -43,6 +43,8 @@ Every item carries one to four visible IDs in `cites`. Empty Subjective and Obje
 
 The application renders temperature in °F and °C and weight in lb and kg when it recognizes the measurement and unit. The written value comes first. Each saved version retains its structured items and their IDs in `content.items`. Its S/O/A text has ordinary clinical headings and sentences. The Plan includes the signed problem bindings and cited IDs.
 
+During physician review, each item points into one evidence table. Unchanged rows persist. Under the recorded `cited_note_edits_v2` policy an addition with identical fields and citations in the same heading adds the fact once. Distinct facts can share a citation, and separate measurements can cite separate records. Only a complete physician response can authorize finalization.
+
 ## Changed actions
 
 | Action | Author and record |
@@ -56,6 +58,12 @@ The application renders temperature in °F and °C and weight in lb and kg when 
 | `review_medication_names` | The pharmacist approves with an empty concern list or returns one cited concern per affected name. Each concern records its type and requested change. A return goes to the same physician. |
 
 The default prescribing setting is `own_assessment`. In the `assigned` control, `t1` becomes visible at prescribing. Its code and coding system must match a recorded problem with Assessment sentences. An unmatched target leaves the encounter clinically incomplete before signing.
+
+The v4 prescribing schema accepts a typed name. The catalogue resolves an exact entry or presents matches for a new decision. The v3 vLLM schema limits name selection to the available candidates. Cross-design comparisons of prescribing include this difference in the selection process.
+
+Within a v4 prescribing decision, each turn shows the latest formulary results and earlier pages by query and offset. The prescriber can select any returned product, search a different name or request the displayed next page.
+
+The wire schema requires at least one citation per item, one Assessment sentence per problem, a nonempty physician brief, a change for a revision and a concern for a pharmacy return. Note fields are trimmed before rendering. A format retry can fill an empty required list, acknowledge released allergy updates or reformulate a rejected lookup. Existing clinical statements, signed choices and visible citations are preserved within the response limits.
 
 ## Execution checks
 

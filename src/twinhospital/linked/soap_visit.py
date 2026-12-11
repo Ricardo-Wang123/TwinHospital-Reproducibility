@@ -841,7 +841,6 @@ def document_soa(
     cited: bool = False,
 ) -> None:
     """Step 4: draft the S, O and A sections under the documentation condition; the physician confirms them."""
-    from twinhospital.linked.clinical import NOTE_FINALIZATION_POLICY
     from twinhospital.linked.scenario_design import DOCUMENTATION_SOURCE_VERSION
 
     ex = execution
@@ -982,7 +981,8 @@ def document_soa(
             from twinhospital.linked.note_fields import note_content
             from twinhospital.linked.v4_responses import evidence_ids
 
-            new_content = note_content(new_content, problems, evidence_ids(ex.calls[-1]["observation"]))
+            obs = ex.calls[-1]["observation"]
+            new_content = note_content(new_content, problems, evidence_ids(obs), obs.get("output_limits"))
         new_content = _with_allergy_history(ex, deepcopy(new_content))
         operation = "note.save" if version == 0 else "note.revise"
         state = ex.perform(
@@ -1027,7 +1027,7 @@ def document_soa(
                 "remaining_note_revisions": ex.work_limit("max_note_revisions", review_index, scope=stop)
                 - review_index,
                 "current_note_identity": {"version": version, "content_hash": digest(content)},
-                "review_context_policy": deepcopy(NOTE_FINALIZATION_POLICY),
+                "review_context_policy": deepcopy(ex.result["note_review_policy"]["context_policy"]),
                 "previous_review_index": [
                     {
                         key: deepcopy(r[key])
@@ -1086,10 +1086,10 @@ def document_soa(
             break
         ex.activity("doctor", "note_rework")
         if cited:
-            from twinhospital.linked.note_fields import apply_changes
-            from twinhospital.linked.v4_responses import evidence_ids
+            from twinhospital.linked.v4_responses import reviewed_note
 
-            edited = apply_changes(content, review["changes"], problems, evidence_ids(ex.calls[-1]["observation"]))
+            obs = ex.calls[-1]["observation"]
+            edited = reviewed_note(obs, review["changes"], problems)
         else:
             edited = review["content"]
         content = save(edited, "doctor", "physician_revision", transcript)
@@ -1693,11 +1693,10 @@ def execution_checks(run: dict[str, Any]) -> dict[str, bool]:
 
 
 def _cited_revision_matches(call, confirmed, problems):
-    from twinhospital.linked.note_fields import apply_changes
-    from twinhospital.linked.v4_responses import evidence_ids
+    from twinhospital.linked.v4_responses import reviewed_note
 
     obs = call["observation"]
-    expected = apply_changes(obs["content"], call["response"]["changes"], problems, evidence_ids(obs))
+    expected = reviewed_note(obs, call["response"]["changes"], problems)
     return all(confirmed["content"].get(k) == v for k, v in expected.items())
 
 

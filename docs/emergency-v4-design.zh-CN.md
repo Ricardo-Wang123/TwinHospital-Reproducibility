@@ -1,10 +1,10 @@
-# TwinHospital v4 改造方案（草案）
+# TwinHospital v4 改造方案
 
 ## 0. 一页结论
 
-**原则：不破坏现在的流程。** v4 是现有流程上的一个新选项，运行时用 `--scenario-design emergency-v4` 选择，不选就是现在的 v3。接诊顺序、27 种流程、各角色的分工和可见资料、医院读写都不变，服务器的跑法也不变。v3 的结果保存不动。
+**原则：不破坏现在的流程。** v4 是现有流程上的一个新选项，运行时用 `--scenario-design emergency-v4` 选择，不选就是现在的 v3。接诊顺序、27 种流程、各角色的分工和可见资料、医院读写都不变，服务器的跑法也不变。
 
-**v4 要解决什么。** 现在的瓶颈不是实验跑得快不快，而是自由文字的病历没法可靠地检查。v3 只能靠 4,000 多行规则去猜每句话的出处，猜不出的有 8,408 句；改一次规则，B3 − B1 就从 +8.1 变成 +2.7。虚拟医院产出的病历，不应该靠事后让规则或模型去猜对错。v4 用写法换可检查性：
+**v4 要解决什么。** 现在的瓶颈是自由文字的病历没法可靠地检查。v3 只能靠 4,000 多行规则去猜每句话的出处，猜不出的有 8,408 句；改一次规则，B3 − B1 就从 +8.1 变成 +2.7。虚拟医院产出的病历，不应该靠事后让规则或模型去猜对错。v4 用写法换可检查性：
 
 - 病历按真实电子病历的分法写：本来就是数据的写成和 NME 对得上的字段，叙述部分仍写成句子；
 - 每条、每句都链接到前面产生的内容，最终落到病例里固定的编号上；
@@ -354,7 +354,7 @@ shows a fact, do not record it.
 
 ```text
 {action:"draft",content:{Subjective:{<heading>:[item]},Objective:{<heading>:[item]},
-Assessment:{<problem_id>:{text:string,cites:[id]}}}}. Every item has cites:[id]. Items by heading:
+Assessment:{<problem_id>:[{text:string,cites:[id]}]}}}. Every item and sentence has cites:[id]. Items by heading:
 - Chief Complaint: {text}
 - History of Present Illness: {kind:"finding"|"denial"|"uncertain",text}
 - Past Medical History: {condition,category:"condition"|"procedure"|"functional_status",status:"current"|"past"}
@@ -440,7 +440,7 @@ work is needed. Explain your judgment in reason.
 只改药名的依据。v3 的其余要求不变。
 
 ```text
-For each medication, replace evidence_id with cites:[id]: the IDs that show the indication for this name and
+For each medication give cites:[id] with one to four visible IDs that show its indication and
 any safety fact you checked, such as an allergy, kidney function or a current medicine. You may cite items
 of the confirmed note (S, O, A) or evidence items. Bind each name to a recorded problem; its Assessment entry
 is the reasoning the Plan rests on.
