@@ -219,6 +219,28 @@ def test_observed_client_renews_only_when_rejection_is_proven(native_capture, fa
     assert capture.dispatch_blocked.is_set() == (failure in {"rejected_with_mutation", "timeout"})
 
 
+@pytest.mark.parametrize("mutated", [False, True])
+def test_observation_releases_only_a_proven_pharmacy_refusal(native_capture, mutated):
+    from twinhospital.handoff.native_reconcile import unresolved_requests
+    from twinhospital.linked.native_his import NativeRejected
+
+    module, db, capture = native_capture
+    capture.start(policy={"pharmacy_observation": True})
+    assert db.tables == module.TABLES + module.PHARMACY_TABLES
+    path = "/outpatientPharmacyDispense/savePrepareOutpatientMedicationDispense"
+
+    def refuse():
+        if mutated:
+            db.rows.append({"status_enum": "IN_PROGRESS"})
+        raise NativeRejected(path, "Fixture stock refusal")
+
+    with pytest.raises(NativeRejected, match="stock"):
+        capture.invoke(path, {}, {"role": "pharmacy_npc"}, refuse)
+    assert db.quarantined is mutated and bool(unresolved_requests(capture.journal)) is mutated
+    if not mutated:
+        assert db.current_request is None and not capture.dispatch_blocked.is_set()
+
+
 def test_scheduler_retries_and_preserves_failed_attempt(tmp_path, monkeypatch):
     from threading import Event
     from types import SimpleNamespace

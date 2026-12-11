@@ -4,6 +4,16 @@ from __future__ import annotations
 
 from twinhospital.linked import emergency, evidence_ledger, note_fields, v4_responses
 from twinhospital.linked.contracts import WorkflowFailure, digest
+from twinhospital.linked.fulfilment import verified_lines
+from twinhospital.linked.native_accounts import (
+    ADDITIONAL_PATHS,
+    NO_HOSPITAL_WRITE,
+    WRITE_ACCOUNTS,
+    WRITE_PATHS,
+    matches_session,
+)
+from twinhospital.linked.native_his import ROLE_SETTINGS, NativeError
+from twinhospital.linked.native_pharmacy import OPERATORS
 from twinhospital.linked.soap_visit_v4 import assessment_problem_id
 
 
@@ -277,7 +287,235 @@ def signed_names_cite_evidence(run):
     return artifacts["approved_medication_rationales"] == versions[-1]["medication_rationales"]
 
 
-CHECKS = (
+def write_account_details(run):
+    """Join each write to its login and every exposed author field. Keep the evidence source for review."""
+    events = run["events"]
+    intents = {e["request_id"]: e for e in events if e["event"] == "business_request_intent"}
+    accounts = run["fulfilment"]["write_accounts"]
+    doctor = next(
+        e["response"]["data"]["signatory_id"]
+        for e in events
+        if e["event"] == "business_operation"
+        and e["operation"] == "personnel.registry"
+        and e["response"].get("readback_verified") is True
+    )
+    details = []
+    observed = set()
+    finished = set()
+    for event in events:
+        if event["event"] != "business_operation":
+            continue
+        finished.add(event["request_id"])
+        op = event["operation"]
+        response = event["response"]
+        scope = intents[event["request_id"]]["scope"]
+        logs = accounts.get(scope["idempotency_key"], [])
+        if op not in WRITE_ACCOUNTS:
+            if logs or op not in NO_HOSPITAL_WRITE:
+                raise ValueError("Unclassified native write")
+            continue
+        account = WRITE_ACCOUNTS[op]
+        ok = (
+            event["role"] == scope["role"]
+            and scope["actor_id"] == event["role"] + "-1"
+            and intents[event["request_id"]]["operation"] == op
+        )
+        roles = (
+            {"doctor", "scribe"}
+            if op in {"note.save", "note.revise"}
+            else {"registration.create": {"administrator", "cashier"}, **{k: {v[0]} for k, v in OPERATORS.items()}}.get(
+                op, {"doctor"}
+            )
+        )
+        ok = ok and event["role"] in roles and all(matches_session(row, account, doctor) for row in logs)
+        if response.get("readback_verified") is not True:
+            if any(
+                next_event.get("operation") == op
+                and next_event["event"] == "business_operation"
+                and next_event["sequence"] > event["sequence"]
+                and next_event["response"].get("readback_verified") is True
+                and intents[next_event["request_id"]]["scope"]["idempotency_key"] == scope["idempotency_key"]
+                for next_event in events
+            ):
+                continue
+            # An unsuccessful transport has unknown effects; never claim a successful account check for it.
+            details.append({"operation": op, "source": "unconfirmed_write", "verified": False})
+            continue
+        observed.add(op)
+        ok = (
+            ok
+            and response.get("native_effect") is True
+            and response.get("status") in {"ok", "executed", "replayed"}
+            and WRITE_PATHS[op] in {row["path"] for row in logs}
+        )
+        sources = {"authenticated_role_session"}
+        rb = response["readback"]
+        if op == "registration.create":
+            cashier = rb.get("registration", {}).get("cashierName") or next(
+                (r["cashierName"] for r in logs if "cashierName" in r), None
+            )
+            sources.add("registration.cashierName")
+            ok = (
+                ok
+                and bool(cashier)
+                and all(
+                    row.get("name")
+                    and cashier
+                    in {row["name"], row["name"] + row.get("surname", ""), row.get("surname", "") + row["name"]}
+                    for row in logs
+                )
+            )
+        for row in logs:
+            ok = ok and (row["path"] == WRITE_PATHS[op] or row["path"] in ADDITIONAL_PATHS.get(op, ()))
+            if row["path"] in {"/document/save", "/document/submit"}:
+                summary = row.get("document") or {}
+                ok = (
+                    ok
+                    and bool(summary.get("id"))
+                    and all(str(summary.get(field)) == row["user_id"] for field in ("createdBy", "updatedBy"))
+                )
+                if rb.get("id"):
+                    ok = ok and str(summary.get("id")) == str(rb["id"])
+                sources.update(("createdBy", "updatedBy"))
+        if op.startswith("note.") or op == "encounter.record_disposition":
+            for field in ("createdBy", "updatedBy"):
+                if field in rb:
+                    ok = ok and all(str(rb[field]) == row["user_id"] for row in logs)
+                    sources.add(field)
+        if op in {"order.attest", "order.save"}:
+            ok = ok and bool(rb)
+            for row in rb:
+                for field in ("authoredById", "signedById"):
+                    if row.get(field) is not None or (field == "authoredById" and op == "order.attest"):
+                        sources.add(field)
+                        ok = ok and str(row.get(field)) == doctor
+        if op == "encounter.begin_consultation":
+            sources.add("doctorId")
+            recorded = rb.get("doctorId") or next((r["doctorId"] for r in logs if "doctorId" in r), None)
+            ok = ok and recorded is not None and str(recorded) == doctor
+        if op == "charge.settle":
+            sources.add("cashierUserId")
+            ok = (
+                ok
+                and bool(rb["charges"])
+                and all(str(r["cashierUserId"]) == ROLE_SETTINGS["cashier"][2] for r in rb["charges"])
+            )
+        if op.startswith("dispense."):
+            sources.add("preparerPractitionerName + candidate directory")
+            candidate = rb["preparer_candidate"]
+            ok = ok and candidate["id"] == ROLE_SETTINGS["pharmacist_preparer"][2] and candidate["name"] and rb["lines"]
+            ok = ok and all(r["preparerPractitionerName"] == candidate["name"] for r in rb["lines"])
+        details.append(
+            {"operation": op, "request_id": event["request_id"], "source": sorted(sources), "verified": bool(ok)}
+        )
+    required = set(WRITE_ACCOUNTS) - {"note.revise", *OPERATORS}
+    if run["fulfilment"]["status"] == "completed":
+        required.update(set(OPERATORS) - {"dispense.read"})
+        final = next(
+            e["response"]["readback"]
+            for e in reversed(events)
+            if e["event"] == "business_operation" and e["operation"] == "dispense.read"
+        )
+        details.append(
+            {
+                "operation": "dispense.issue",
+                "source": ["dispenserPractitionerId", "dispensingPractitionerName"],
+                "verified": bool(final["lines"])
+                and all(
+                    r["dispensingPractitionerName"]
+                    and str(r["dispenserPractitionerId"]) == ROLE_SETTINGS["pharmacist"][2]
+                    for r in final["lines"]
+                ),
+            }
+        )
+    if not required <= observed:
+        raise ValueError("Missing designated-account write evidence")
+    if any(e["operation"] not in NO_HOSPITAL_WRITE and request not in finished for request, e in intents.items()):
+        raise ValueError("Native write intent has no matching outcome")
+    if set(accounts) - {e["scope"]["idempotency_key"] for e in intents.values()}:
+        raise ValueError("Native write has no matching trace request")
+    return details
+
+
+def writes_use_designated_accounts(run):
+    return all(d["verified"] for d in write_account_details(run))
+
+
+def pharmacy_two_person_dispense(run):
+    events = run["events"]
+    (locked,) = (
+        i
+        for i, e in enumerate(events)
+        if e["event"] == "business_operation"
+        and e["operation"] == "note.attest"
+        and e["response"]["readback_verified"] is True
+        and e["response"]["readback"]["status"] == "LOCKED"
+    )
+    (closed,) = (i for i, e in enumerate(events) if e["event"] == "ed_encounter_closed")
+    first = next(i for i, e in enumerate(events) if e.get("operation") in OPERATORS)
+    if not locked < closed < first or any(e["event"] == "role_call" for e in events[first:]):
+        return False
+    if {e["call_sequence"] for e in events[:first] if e["event"] == "role_call"} != {
+        c["sequence"] for c in run["calls"]
+    }:
+        return False
+    receipts = {}
+    closure = run["artifacts"]["ed_closure"]
+    expected_hash = digest({"order_id": closure["order_id"]})
+    intents = {}
+    outcomes = {}
+    operations = iter(OPERATORS)
+    expected_op = next(operations)
+    for e in events[first:]:
+        op = e.get("operation")
+        if op not in OPERATORS:
+            continue
+        if e["event"] == "business_request_intent":
+            scope = e["scope"]
+            if (
+                op != expected_op
+                or e["payload_hash"] != expected_hash
+                or not scope["idempotency_key"]
+                or scope["role"] != OPERATORS[op][0]
+                or scope["actor_id"] != scope["role"] + "-1"
+                or any(scope[k] != run[k] for k in ("run_id", "case_id", "patient_id", "encounter_id"))
+            ):
+                return False
+            intents[e["request_id"]] = op
+        if e["event"] == "business_request_outcome":
+            if intents.get(e["request_id"]) != op or e["request_id"] in outcomes:
+                return False
+            outcomes[e["request_id"]] = e
+        if e["event"] != "business_operation":
+            continue
+        if intents.pop(e["request_id"]) != op or e["payload_hash"] != expected_hash:
+            return False
+        response = e["response"]
+        outcome = outcomes.pop(e["request_id"])
+        if response.get("readback_verified") is not True:
+            if response.get("error_type") != "NativeTransportError" or outcome["status"] != "unresolved_exception":
+                return False
+            continue
+        if outcome["status"] != "response_observed" or outcome["response_hash"] != digest(response):
+            return False
+        if op in receipts or e["role"] != OPERATORS[op][0] or response["status"] not in {"ok", "executed", "replayed"}:
+            return False
+        if op != "dispense.read" and response.get("native_effect") is not True:
+            return False
+        receipts[op] = response["readback"]
+        expected_op = next(operations, None)
+    signed = emergency.receipt(run, "order.attest", "order_id", closure["order_id"])["readback"]
+    return (
+        not intents
+        and not outcomes
+        and list(receipts) == list(OPERATORS)
+        and run["fulfilment"]["order_id"] == closure["order_id"]
+        and receipts["charge.settle"]["payment_id"] == run["fulfilment"]["payment_id"]
+        and verified_lines(receipts, signed, closure["encounter_id"]) == run["fulfilment"]["lines"]
+    )
+
+
+CLINICAL_CHECKS = (
     evidence_table_matches_inputs,
     note_items_cite_visible_evidence,
     links_resolve_to_case_ids,
@@ -286,13 +524,31 @@ CHECKS = (
     review_changes_applied,
     signed_names_cite_evidence,
 )
+PHARMACY_VALIDATORS = (writes_use_designated_accounts, pharmacy_two_person_dispense)
+PHARMACY_CHECKS = {check.__name__ for check in PHARMACY_VALIDATORS}
+CHECKS = (*CLINICAL_CHECKS, *PHARMACY_VALIDATORS)
 
 
-def execution_checks(run):
+def execution_checks(run, checks=CHECKS):
     results = {}
-    for check in CHECKS:
+    for check in checks:
+        if check is pharmacy_two_person_dispense and (run.get("fulfilment") or {}).get("status") != "completed":
+            continue
         try:
             results[check.__name__] = bool(check(run))
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError, StopIteration, WorkflowFailure):
+        except (
+            AttributeError,
+            IndexError,
+            KeyError,
+            TypeError,
+            ValueError,
+            StopIteration,
+            WorkflowFailure,
+            NativeError,
+        ):
             results[check.__name__] = False
     return results
+
+
+def pharmacy_checks(run):
+    return execution_checks(run, PHARMACY_VALIDATORS)

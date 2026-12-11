@@ -65,6 +65,8 @@ The FHIR R4 bridge receives `application/fhir+json` at `POST [base]/$th-…` on 
 | ED disposition | `$th-encounter-record-disposition` | Record admission or ED discharge and retrieve the locked form with its physician, visit and medication-order identifiers. |
 | Prescription | `$th-order-save`, `$th-order-attest` | Save mapped medication lines, sign under the registered physician, and verify the native request identifiers and signed state. |
 | Documentation | `$th-note-save`, `$th-note-revise`, `$th-note-attest` | Save and retrieve the document, check its version binding, then submit and verify the locked content. |
+| Cash settlement (v4) | `$th-charge-settle` | Read the signed requests' charge items, pre-settle and confirm payment. Verify the settled charges, cashier, payment ID, paid amount and recorded cash channel. |
+| Pharmacy (v4) | `$th-dispense-prepare`, `$th-dispense-issue`, `$th-dispense-read` | Check the preparer directory, submit the reserved lots, issue and join the completed slips to the dispensing records. |
 
 These are TwinHospital workflow operations over FHIR R4. The adapter checks authorization, identity, version, idempotency, and read-back, then translates the operations into OpenHIS application requests. The read-only FHIR exporter supplied with OpenHIS runs as a separate service. A connector for another HIS needs equivalent operations, mappings, role permissions, and receipts.
 

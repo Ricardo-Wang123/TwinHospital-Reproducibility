@@ -19,7 +19,8 @@ from typing import TYPE_CHECKING, Any, Never, Self, cast
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.file_lock import acquire_exclusive
 from twinhospital.linked.json_boundary import DuplicateJSONKeyError
-from twinhospital.linked.native_his import NativeTransportError
+from twinhospital.linked.native_his import NativeBlocked, NativeError, NativeRejected, NativeTransportError
+from twinhospital.linked.native_pharmacy import OPERATORS
 from twinhospital.linked.provider import ModelCallError
 from twinhospital.linked.response_contracts import ResponseBoundaryError
 
@@ -31,6 +32,8 @@ POLICY = {
     "uncertain_business_effects": "require_reconciliation_before_replay",
     "completion": "verified_payment_not_queue_removal",
 }
+
+RESUMABLE_BUSINESS = {"registration.create", *OPERATORS}
 
 
 class EncounterDeferred(RuntimeError):
@@ -68,7 +71,7 @@ class _EncounterReplay:
             raise ValueError("Continuation requires the original output-limit retry policy")
         if retry_output_limit:
             self.data["retry_output_limit"] = True
-        if self.data.get("inflight") and self.data["inflight"].get("operation") != "registration.create":
+        if self.data.get("inflight") and self.data["inflight"].get("operation") not in RESUMABLE_BUSINESS:
             raise ValueError("Unresolved external request requires reconciliation before continuation")
         self.clock_origin = self.data.get("monotonic_origin")
         if self.clock_origin is None:
@@ -104,8 +107,8 @@ class _EncounterReplay:
                 raise ValueError("The resumed request differs from the interrupted request")
         registration = kind == "business" and request.get("operation") == "registration.create"
         inflight = {"kind": kind, "request_hash": request_hash}
-        if registration:
-            inflight["operation"] = "registration.create"
+        if kind == "business" and request["operation"] in RESUMABLE_BUSINESS:
+            inflight["operation"] = request["operation"]
         if self.data.get("inflight") and self.data["inflight"] != inflight:
             raise ValueError("The resumed request differs from the registered in-flight operation")
         self.data["inflight"] = inflight
@@ -155,7 +158,17 @@ class _EncounterReplay:
             self.data["interruptions"].append(issue)
             self._save_step()
             raise EncounterDeferred(issue) from None
-        except NativeTransportError:
+        except NativeError as exc:
+            if kind == "business" and request["operation"] in OPERATORS:
+                entry["error"] = {
+                    "type": "pharmacy",
+                    "error": "NativeRejected" if isinstance(exc, NativeRejected) else type(exc).__name__,
+                    "message": str(exc),
+                    "path": getattr(exc, "path", ""),
+                }
+                raise
+            if not isinstance(exc, NativeTransportError):
+                raise
             if not registration:
                 raise
             issue = {
@@ -234,6 +247,17 @@ class _EncounterReplay:
 
     @staticmethod
     def raise_recorded(row: dict[str, Any]) -> Never:
+        if row["type"] == "pharmacy":
+            from twinhospital.linked.native_observation import ObservationUnknown
+
+            if row["error"] == "NativeRejected":
+                raise NativeRejected(row["path"], row["message"])
+            error = {
+                "NativeTransportError": NativeTransportError,
+                "NativeBlocked": NativeBlocked,
+                "ObservationUnknown": ObservationUnknown,
+            }.get(row["error"], NativeError)
+            raise error(row["message"])
         if row["type"] == "JSONDecodeError":
             exc = json.JSONDecodeError(row["msg"], row["doc"], row["pos"])
         elif row["type"] == "DuplicateJSONKeyError":
@@ -483,7 +507,7 @@ class JournaledEncounterContinuation(_EncounterReplay):
     def invoke(self, kind: str, request: Any, function: Callable[..., Any], metadata: Any = None) -> Any:
         with self._exclusive_dispatch(self.path.parent):
             inflight = self.data.get("inflight")
-            if self._failed or (inflight and inflight.get("operation") != "registration.create"):
+            if self._failed or (inflight and inflight.get("operation") not in RESUMABLE_BUSINESS):
                 raise ValueError("Unresolved external request or storage failure; reopen for recovery before dispatch")
             return super().invoke(kind, request, function, metadata)
 

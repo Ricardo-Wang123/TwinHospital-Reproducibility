@@ -31,6 +31,8 @@ ACTOR_ROUTES = {
     "physician-1": "doctor",
     "attending_physician-1": "doctor",
     "pharmacist-1": "pharmacist",
+    "pharmacy_npc-1": "pharmacist",
+    "cashier_npc-1": "cashier",
     "cashier-1": "cashier",
     "administrator-1": "cashier",
     "administrative-1": "cashier",
@@ -57,7 +59,7 @@ class PaperProtocolPort:
 
     def _load(self):
         return (
-            json.loads(self.state_path.read_text())
+            json.loads(self.state_path.read_bytes())
             if self.state_path.exists()
             else {
                 "protocol_version": PROTOCOL_VERSION,
@@ -73,7 +75,7 @@ class PaperProtocolPort:
 
     def _event(self, row):
         fd = os.open(self.journal, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "a") as f:
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     def _key(self, ctx):
@@ -203,7 +205,7 @@ class PaperProtocolPort:
                 self.state = self._load()
                 # Other wrapper instances share this lock; native writes replace state atomically.
                 if self.native.state_path.exists():
-                    self.native.state = json.loads(self.native.state_path.read_text())
+                    self.native.state = json.loads(self.native.state_path.read_bytes())
                 result = self._dispatch(op, p, ctx)
                 self._event(
                     {
@@ -240,6 +242,18 @@ class PaperProtocolPort:
                 os.close(fd)
 
     def _dispatch(self, op, p, ctx):
+        from twinhospital.linked.native_pharmacy import OPERATORS
+
+        if ctx.get("role") in {"cashier_npc", "pharmacy_npc"} and op not in OPERATORS:
+            raise NativeBlocked("NPC sessions are restricted to post-closure pharmacy operations")
+        if op in OPERATORS:
+            role, account = OPERATORS[op]
+            if ctx.get("role") != role or not ctx.get("idempotency_key"):
+                raise NativeBlocked("Operation requires its designated pharmacy NPC")
+            self._executor(ctx, account)
+            self._queue(ctx)
+            self._signature_readback(ctx, p["order_id"])
+            return self.native.execute(op, p, ctx)
         if op == "registration.create":
             self._executor(ctx, "cashier")
             return self.native.execute(op, p, ctx)
@@ -247,7 +261,7 @@ class PaperProtocolPort:
         key = self._key(ctx)
         if op == "personnel.registry":
             person = self._executor(ctx, "doctor")
-            rb = json.loads(self.state_path.read_text())["staff_registry"]
+            rb = json.loads(self.state_path.read_bytes())["staff_registry"]
             return self.native._result(
                 {
                     "signatory_id": person["native_practitioner_id"],
@@ -281,11 +295,11 @@ class PaperProtocolPort:
                 return result
             self.state["queues"][key] = entry
             self._save()
-            rb = json.loads(self.state_path.read_text())["queues"][key]
+            rb = json.loads(self.state_path.read_bytes())["queues"][key]
             return self.native._result(entry, rb, native=False, source="persistent_queue_runtime_gateway")
         if op == "queue.read":
             entry = self._queue(ctx)
-            rb = json.loads(self.state_path.read_text())["queues"][key]
+            rb = json.loads(self.state_path.read_bytes())["queues"][key]
             return self.native._result({"entry": entry}, rb, native=False, source="persistent_queue_runtime_gateway")
         if op == "encounter.begin_consultation":
             self._queue(ctx)

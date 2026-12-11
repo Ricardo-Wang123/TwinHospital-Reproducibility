@@ -6,7 +6,7 @@ from math import isfinite
 from statistics import fmean, median, quantiles
 from typing import Any, cast
 
-from twinhospital.linked import scenario_design
+from twinhospital.linked import native_pharmacy, scenario_design
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.emergency import DESIGN_V4, DISPOSITIONS
 from twinhospital.linked.medication_names import decision_names
@@ -307,6 +307,8 @@ def measured_operations(run):
     intents = {}
     operations = []
     for event in run["events"]:
+        if event.get("operation") in native_pharmacy.OPERATORS:
+            continue
         kind = event["event"]
         source = {"event_sequence": event["sequence"]}
         if kind == "business_request_intent":
@@ -410,6 +412,30 @@ def measured_operations(run):
             }
         )
     return operations
+
+
+def fulfilment_table(rows):
+    groups = defaultdict(list)
+    for row in rows:
+        if row.get("fulfilment"):
+            result = row["fulfilment"]
+            groups[result["design"], result["pharmacy_npc"]].append(result)
+    table = []
+    for (design, enabled), group in sorted(groups.items()):
+        completed = sum(r["status"] == "completed" for r in group)
+        table.append(
+            {
+                "design": design,
+                "pharmacy_npc": enabled,
+                "closed_encounters": len(group),
+                "completed": completed,
+                "completed_share": completed / len(group),
+                "disabled": sum(r["status"] == "disabled" for r in group),
+                "not_completed_reasons": dict(Counter(r["reason"] for r in group if r["status"] == "not_completed")),
+                "result_sources": dict(Counter(r["source"] for r in group)),
+            }
+        )
+    return table
 
 
 def paper_work_measures(run, closure=None):

@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import TYPE_CHECKING
 
-from twinhospital.linked import evidence_ledger, note_fields, soap_visit, v4_responses
+from twinhospital.linked import evidence_ledger, fulfilment, note_fields, soap_visit, v4_responses
 from twinhospital.linked.contracts import ClinicalDecisionIncomplete
 
 if TYPE_CHECKING:
@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 def run_visit(execution, conditions):
     soap_visit.run_visit(execution, conditions, cited=True)
+    fulfilment.after_closure(execution)
 
 
 def assessment_problem_id(problem_id, problems, assigned):

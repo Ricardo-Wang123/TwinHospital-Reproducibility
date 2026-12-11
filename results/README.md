@@ -12,8 +12,11 @@
 | Pharmacy review | Count an explicit pharmacist return for each round requiring physician action. Monitoring advice on an approved prescription is retained with the review. Report technical verification blocks separately. Only the approved list reaches OpenHIS; returned versions and reviews stay in the trace. |
 | Documentation | Compare the first complete draft with the confirmed S/O/A note. Check the system-written Plan against the approved order and disposition. |
 | Encounter time | Report observed intervals from registration through consultation, first signature and approval to note lock. |
+| Post-closure fulfilment (v4) | Verified completed dispensing divided by clinically verified closed assignments in each design and configured switch group. Disabled and unsuccessful encounters remain in that denominator. |
 
 The closure denominator includes incomplete assignments. Historical agreement measures concordance with the recorded visit. Workload uses the selected attempt. Elapsed time uses the selected attempt's clock, preserved through continuation. The stage counts include verified prescription and note read-backs from partially completed visits.
+
+The separate `fulfilment` table gives counts, completed share, failure reasons and the number of results taken in-run, after the fact or absent in an older record. The per-assignment report names the source. A verified backfill counts under the original switch setting. The 27 clinical workflow contrasts end at note lock.
 
 With `--medication-names-only`, the configuration of the current ED study, `uv run twinhospital-run --config RUN report` writes the name-based report (`src/twinhospital/handoff/medication_name_results.py`). It covers closure, name and ingredient agreement, the initial diagnosis group, disposition agreement, pharmacy returns, process counts, action counts, elapsed intervals from registration through consultation, first signature and approval to note lock, and document verification.
 

@@ -78,7 +78,7 @@ def write_private(path, value, *, indent: int | None = 2):
     text = json.dumps(value, ensure_ascii=False, indent=indent)
     temp = path.with_name(path.name + "." + secrets.token_hex(5) + ".tmp")
     fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
         f.flush()
         os.fsync(f.fileno())
@@ -130,6 +130,12 @@ ALLOWED = {
     "/outpatientCharge/preSettleOutpatientCharges",
     "/outpatientCharge/confirmOutpatientChargeSettlement",
     "/outpatientCharge/printChargeReceipt",
+    "/outpatientRefund/listOriginalPayChannelCodes",
+    "/outpatientPharmacyDispense/loadPharmacyDispensePageInit",
+    "/outpatientPharmacyDispense/pageEncounterMedicationDispenseSlips",
+    "/outpatientPharmacyDispense/savePrepareOutpatientMedicationDispense",
+    "/outpatientPharmacyDispense/dispenseOutpatientMedications",
+    "/outpatientPharmacyDispenseRecord/pageOutpatientPharmacyDispenseRecords",
 }
 
 
@@ -217,6 +223,7 @@ ROLE_SETTINGS = {
     "doctor": ("zhangsining", "322663218269917184", "8200000000000000204"),
     "cashier": ("songzixi", "322663815429754880", "8200000000000000209"),
     "pharmacist": ("zhengzhihe", "8100000000000000018", "8200000000000000210"),
+    "pharmacist_preparer": ("zhaozhiyan", "8100000000000000018", "8200000000000000215"),
 }
 SIGNED_REQUEST_POLICY_VERSION = "native-signed-request-state-2"
 
@@ -235,13 +242,15 @@ class NativeOpenHISPort:
         diagnosis_mapping=None,
         document_type="OUTPATIENT",
         defer_consultation_start=False,
+        audit_accounts=False,
+        observation_deploy=None,
     ):
         self.root = Path(state_dir)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.state_path = self.root / "native_state.json"
         self.journal = self.root / "native_operations.jsonl"
         self.state = (
-            json.loads(self.state_path.read_text())
+            json.loads(self.state_path.read_bytes())
             if self.state_path.exists()
             else {"bindings": {}, "idempotency": {}, "cases": {}}
         )
@@ -260,14 +269,19 @@ class NativeOpenHISPort:
         self.base_url = base_url
         self.catalog_mapping = catalog_mapping or {}
         self.document_type = document_type
+        self.audit_accounts = audit_accounts
+        self.observation_deploy = observation_deploy
+        self._account_log = None
         self._lock = threading.RLock()
 
-    def _client(self, role, *, rejected_client=None):
+    def _client(self, role, *, rejected_client=None) -> Any:
+        if role == "pharmacist_preparer":
+            raise NativeBlocked("The designated preparing practitioner has no workflow login")
         with self._lock:
             cached = self.clients.get(role)
             if (
                 cached is None
-                or cached is rejected_client
+                or cached is getattr(rejected_client, "client", rejected_client)
                 or (isinstance(cached, OpenHISClient) and cached.session_needs_renewal())
             ):
                 if self.credentials_path.stat().st_mode & 0o077:
@@ -277,14 +291,40 @@ class NativeOpenHISPort:
                 c = OpenHISClient(self.base_url)
                 c.login(username, credentials[username], organization=org)
                 self.clients[role] = c
-            return self.clients[role]
+            client = self.clients[role]
+            if self._account_log is not None:
+                from twinhospital.linked.native_accounts import RecordingClient
+
+                return RecordingClient(client, role, self._account_log, self._save)
+            return client
+
+    def write_accounts(self):
+        return {
+            key: row["write_accounts"] for key, row in self.state["idempotency"].items() if row.get("write_accounts")
+        }
+
+    def recover_payment_draft(self, binding, charge_ids):
+        """A lost pre-settlement response cannot authorize creating another payment draft."""
+        from twinhospital.linked.native_observation import IsolatedObservationDB, q
+
+        db = IsolatedObservationDB(self.observation_deploy)
+        rows = db.value(
+            "SELECT coalesce(json_agg(json_build_object('paymentDraftId',id::text,'displayAmount',display_amount,"
+            "'charges',charge_item_ids)), '[]') FROM fin_payment_reconciliation WHERE NOT is_deleted "
+            f"AND status_enum='DRAFT' AND encounter_id={q(binding['encounter_id'])} "
+            f"AND patient_id={q(binding['patient_id'])} AND enterer_id={q(ROLE_SETTINGS['cashier'][2])}"
+        )
+        matches = [r for r in rows if sorted(r["charges"].split(",")) == sorted(charge_ids)]
+        if len(matches) != 1:
+            raise NativeTransportError("Unconfirmed payment draft could not be uniquely read back")
+        return matches[0]
 
     def _save(self):
         write_private(self.state_path, self.state, indent=None)
 
     def _event(self, event):
         fd = os.open(self.journal, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "a") as f:
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")
 
     def _binding(self, ctx):
@@ -308,6 +348,12 @@ class NativeOpenHISPort:
         if not ctx.get("run_id") or not ctx.get("case_id"):
             raise NativeBlocked("Missing case/run identity")
         op = str(operation)
+        from twinhospital.linked.native_pharmacy import OPERATORS
+
+        if op in OPERATORS:
+            actor, _ = OPERATORS[op]
+            if ctx.get("actor_id") != actor + "-1" or ctx.get("role") != actor or not ctx.get("idempotency_key"):
+                raise NativeBlocked("Pharmacy operation requires its designated NPC session and idempotency key")
         key = ctx.get("idempotency_key") or digest([ctx["run_id"], ctx["case_id"], op, payload])
         finger = digest([op, payload, ctx.get("patient_id"), ctx.get("encounter_id"), ctx.get("role")])
         with self._lock:
@@ -315,12 +361,12 @@ class NativeOpenHISPort:
             try:
                 acquire_exclusive(lockfd)
                 if self.state_path.exists():
-                    self.state = json.loads(self.state_path.read_text())
+                    self.state = json.loads(self.state_path.read_bytes())
                 old = self.state["idempotency"].get(key)
                 if old:
                     if old["fingerprint"] != finger:
                         raise NativeBlocked("Idempotency key reused with changed payload")
-                    if old["state"] == "complete":
+                    if old["state"] == "complete" and op != "dispense.read":
                         result = copy.deepcopy(old["result"])
                         result["status"] = "replayed"
                         return result
@@ -336,7 +382,7 @@ class NativeOpenHISPort:
                         "encounter.record_disposition",
                     }
                     observe_registration = op == old.get("operation") == "registration.create"
-                    if not (observe_note or observe_registration) and (
+                    if not (observe_note or observe_registration or op in OPERATORS) and (
                         not order.get("course") or order.get("status") != resumable.get(op)
                     ):
                         raise NativeBlocked("Previous request is unresolved; reconcile native state before retry")
@@ -377,11 +423,14 @@ class NativeOpenHISPort:
                 if op != "registration.create":
                     self._binding(ctx)
                 pending: dict[str, Any] = {"state": "in_flight", "fingerprint": finger, "operation": op}
+                if self.audit_accounts:
+                    pending["write_accounts"] = (old or {}).get("write_accounts", [])
                 if op == "registration.create" and (old is None or old.get("registration_v2")):
                     pending["registration_v2"] = True
                 self.state["idempotency"][key] = pending
                 self._save()
                 try:
+                    self._account_log = pending.get("write_accounts")
                     result = self._dispatch(
                         op, payload, ctx, recovering=old is not None and not pending.get("registration_v2")
                     )
@@ -404,6 +453,8 @@ class NativeOpenHISPort:
                         }
                     )
                     raise
+                finally:
+                    self._account_log = None
                 self._event(
                     {
                         "at": now(),
@@ -454,6 +505,10 @@ class NativeOpenHISPort:
         return selected
 
     def _dispatch(self, op, p, ctx, *, recovering=False):
+        from twinhospital.linked import native_pharmacy
+
+        if op in native_pharmacy.OPERATORS:
+            return native_pharmacy.dispatch(self, op, p, ctx)
         if op == "registration.create":
             return self._register(p, ctx, legacy_recovery=recovering)
         b = self._binding(ctx)
@@ -487,7 +542,7 @@ class NativeOpenHISPort:
             name = {"history.import": "history", "handoff.save": "handoff", "consultation.save": "consultation"}[op]
             store[name] = copy.deepcopy(p)
             self._save()
-            read = json.loads(self.state_path.read_text())["bindings"][ctx["run_id"] + ":" + ctx["case_id"]][
+            read = json.loads(self.state_path.read_bytes())["bindings"][ctx["run_id"] + ":" + ctx["case_id"]][
                 "artifacts"
             ][name]
             if op == "history.import" and "fhir_history" in read.get("history", {}):
@@ -512,7 +567,7 @@ class NativeOpenHISPort:
                     raise NativeBlocked("A chart index cannot replace the imported history")
                 store["history"] = {"history": copy.deepcopy(p["history"])}
                 self._save()
-            read = json.loads(self.state_path.read_text())["bindings"][ctx["run_id"] + ":" + ctx["case_id"]][
+            read = json.loads(self.state_path.read_bytes())["bindings"][ctx["run_id"] + ":" + ctx["case_id"]][
                 "artifacts"
             ].get("history")
             if not isinstance(read, dict) or not isinstance(read.get("history"), dict):
@@ -1028,7 +1083,7 @@ class NativeOpenHISPort:
             raise NativeError("Native consultation diagnoses not verified")
         b.setdefault("artifacts", {})["consultation"] = copy.deepcopy(p)
         self._save()
-        sidecar = json.loads(self.state_path.read_text())["bindings"][ctx["run_id"] + ":" + ctx["case_id"]][
+        sidecar = json.loads(self.state_path.read_bytes())["bindings"][ctx["run_id"] + ":" + ctx["case_id"]][
             "artifacts"
         ]["consultation"]
         return self._result(

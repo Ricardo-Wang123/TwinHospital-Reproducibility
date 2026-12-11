@@ -228,6 +228,8 @@ def configure(args):
         raise ValueError("The selected design must match the setting of all bundled cases.")
     if scenario_design in SOAP_DESIGNS and not getattr(args, "medication_names_only", False):
         raise ValueError(f"{scenario_design} signs exact medication names; add --medication-names-only.")
+    if getattr(args, "no_pharmacy_npc", False) and scenario_design != "emergency-v4":
+        raise ValueError("--no-pharmacy-npc requires emergency-v4")
     portable = manifest["cases"]
     manifest["cases"] = [{**row, "path": str((bundle / row["path"]).resolve())} for row in portable]
     select_cases(manifest)
@@ -278,6 +280,8 @@ def configure(args):
     }
     if args.quick:
         fields["quick"] = True
+    if scenario_design == "emergency-v4":
+        fields["pharmacy_npc"] = not getattr(args, "no_pharmacy_npc", False)
     if getattr(args, "medication_names_only", False):
         if args.mode != "comparison" or scenario_design not in EMERGENCY_DESIGNS:
             raise ValueError("--medication-names-only requires an ED comparison bundle.")
@@ -363,6 +367,7 @@ def main():
     setup.add_argument("--batch", required=True)
     setup.add_argument("--mode", choices=("comparison",), default="comparison")
     setup.add_argument("--scenario-design", choices=DESIGNS, default=DESIGNS[0])
+    setup.add_argument("--no-pharmacy-npc", action="store_true", help="Disable post-closure dispensing in v4.")
     setup.add_argument("--quick", action="store_true", help="Run three predefined whole-visit configurations.")
     setup.add_argument(
         "--assignment-plan",

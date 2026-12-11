@@ -108,6 +108,25 @@ def test_completed_run_json_shape(tmp_path: Path) -> None:
     assert row["status"] == "completed" and row["workflow_complete"] is True
     required(row, dict, "history_coverage")
     required(row, str, "patient_id encounter_id")
+    assert "fulfilment" not in row
+
+
+def test_v4_records_dispensing_separately_from_attempt_status(tmp_path):
+    from tests.support.cited_notes import run_cited
+
+    run_cited(tmp_path)
+    [path] = (tmp_path / "runs").glob("*/run.json")
+    row = json.loads(path.read_bytes())
+    assert row["status"] == "completed" and row["workflow_complete"] is True
+    pharmacy = row["fulfilment"]
+    required(pharmacy, str, "status order_id payment_id")
+    required(pharmacy, list, "lines")
+    required(pharmacy, dict, "write_accounts")
+    [line] = pharmacy["lines"]
+    required(
+        line, str, "lotNumber statusEnum preparerPractitionerName dispensingPractitionerName dispenserPractitionerId"
+    )
+    assert line["quantity"] == 1 and line["statusEnum"] == "COMPLETED"
 
 
 def test_runner_writes_attempt_index_and_matching_summary_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

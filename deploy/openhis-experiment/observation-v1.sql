@@ -32,6 +32,9 @@ DECLARE ctl th_observation_v1.control%ROWTYPE; prior jsonb; after_row jsonb;
 BEGIN
  SELECT * INTO ctl FROM th_observation_v1.control WHERE singleton;
  IF ctl.session_id IS NULL THEN RETURN COALESCE(NEW,OLD); END IF;
+ IF TG_TABLE_NAME IN ('med_medication_dispense','wkf_inventory_item') AND NOT EXISTS (
+   SELECT FROM th_observation_v1.session WHERE session_id=ctl.session_id AND policy @> '{"pharmacy_observation":true}'
+ ) THEN RETURN COALESCE(NEW,OLD); END IF;
  IF TG_OP<>'INSERT' THEN prior:=to_jsonb(OLD); END IF;
  IF TG_OP<>'DELETE' THEN after_row:=to_jsonb(NEW); END IF;
  INSERT INTO th_observation_v1.mutation(session_id,request_window_id,attribution,
@@ -59,7 +62,7 @@ DO $$ DECLARE item text; BEGIN
  FOREACH item IN ARRAY ARRAY[
   'adm_patient','adm_patient_identifier','adm_encounter','adm_encounter_diagnosis',
   'adm_encounter_location','adm_encounter_participant','adm_encounter_reason',
-  'med_medication_request','emr_document','emr_document_version','emr_document_data_item_index',
+  'med_medication_request','med_medication_dispense','wkf_inventory_item','emr_document','emr_document_version','emr_document_data_item_index',
   'adm_charge_item','fin_payment_reconciliation','fin_payment_rec_detail',
   'fin_payment_rec_static','fin_payment_yb_settlement','fin_cashier_settlement']
  LOOP

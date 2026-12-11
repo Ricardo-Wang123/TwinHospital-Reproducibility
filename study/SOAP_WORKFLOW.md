@@ -213,7 +213,7 @@ The hospital's discharge diagnoses are not a reference. The study scores two ED 
 4. The disposition is signed with the approved names, before the note is locked.
 5. The locked Plan matches the approved order and the disposition, and the locked A section matches the recorded diagnoses. The note verifier reports drift for every note version.
 6. No call input contains a report from `ed_closing_reports`.
-7. Not used. The number is reserved for a check that each OpenHIS write uses the account of its actor ([Hospital accounts](#hospital-accounts)).
+7. In v4, `writes_use_designated_accounts` verifies each native write against its designated account. V3 reserves this number. [Hospital accounts](#hospital-accounts)
 8. The reassessment wave is released after the last consultation turn and before the diagnosis call. No patient question follows it.
 9. No role input contains retrieved histories of other patients, and the diagnosis call contains no option guide.
 10. No physician or tool input contains an `ed_collateral_history` row that shares a source with a patient fact.
@@ -225,18 +225,20 @@ The checks read every journaled call, including responses that failed validation
 
 ## Hospital accounts
 
-OpenHIS requires two different people for some paired steps: preparing and issuing a dispensed drug, writing and reviewing a report, and submitting and approving a price change. The study has two pairs of its own: the prescriber and the reviewing pharmacist, and the drafter and the signer of a note. The hospital record shows the physician as the author of every clinical write; only the trace records who drafted and who reviewed.
+OpenHIS requires the named preparer to differ from the person submitting the preparation slip. At issue it records the logged-in practitioner as the dispenser. The v4 bridge checks both identities and uses the same dispensing pharmacist for submission and issue. The physician owns the diagnosis, notes and signed order. The trace identifies each draft's author and the pharmacist who reviewed the prescription.
 
 | Step | Actor | Record |
 | --- | --- | --- |
-| Registration, payment | System | OpenHIS, under the cashier and doctor accounts |
+| Registration and registration fee | System | OpenHIS, under the cashier account. The doctor starts reception. |
 | Intake report (A2, A3) | Intake tool | Runtime sidecar store outside OpenHIS (`handoff.save`, `handoff.read`) |
 | Diagnosis; order and note signatures; note lock | Physician | OpenHIS, under the doctor account |
 | Note draft (C2, C3) | Documentation tool | OpenHIS, under the doctor account; only the trace records the author |
 | Prescribing advice (B2, B3) | Prescribing tool | Trace only; advice is not a hospital record |
 | Pharmacist review | Pharmacist | Trace only |
 | Disposition | Physician | Its own locked OpenHIS record (`encounter.record_disposition`), under the doctor account |
-| Dispensing | Pharmacy | Not simulated. A name-based order has no dose or quantity. |
+| Medication charge settlement (v4) | Cashier NPC | The cashier settles the charges for the signed order in cash. |
+| Preparation (v4) | Dispensing pharmacist NPC | The pharmacist submits the reserved lots and names the separate `pharmacist_preparer` practitioner. |
+| Dispensing (v4) | Dispensing pharmacist NPC | The pharmacist issues each signed catalogue quantity. The slip and dispensing record identify the lot and dispenser. |
 | Laboratory and imaging reports | Laboratory, radiology | MIMIC results in the runtime sidecar store, outside OpenHIS |
 | Products and prices | Administration | SQL fixtures with assumed prices |
 

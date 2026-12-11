@@ -15,12 +15,21 @@ from tests.test_emergency_v3_design import golden_parts, stable, stable_sha256, 
 from twinhospital.linked import emergency, v4_checks, v4_responses
 from twinhospital.linked.actors import role_type
 from twinhospital.linked.linked_acceptance import linked_profiles
+from twinhospital.linked.native_pharmacy import OPERATORS
 
 GOLDEN = Path(__file__).parent / "fixtures" / "emergency_v4_golden.json"
 
 
-def check_golden(name, actual):
+def check_golden(name, actual, clinical=None):
     data: dict[str, Any] = json.loads(GOLDEN.read_text(encoding="utf-8")) if GOLDEN.exists() else {"digests": {}}
+    previous = data["digests"][name]
+    if clinical is not None:
+        # The first recording compares against the original v4 file. Every later recording
+        # must still reproduce that original encounter after projecting away pharmacy work.
+        assert clinical == previous.get("clinical", previous), name
+        actual = {**actual, "clinical": clinical}
+    else:
+        assert actual == previous, name
     if os.environ.get("TH_WRITE_GOLDEN") == "1":
         data["note"] = (
             "SHA-256 digests of the emergency-v4 encounters on the fictional ED case and of the role "
@@ -45,7 +54,21 @@ def test_all_cited_encounters(tmp_path, label, conditions):
                 assert obs["physician_initial_reason"] == proposal["reason"]
         if call["role"] == "doctor" and call["response"].get("action") == "propose_medication_names":
             proposal = call["response"]
-    check_golden(label, golden_parts(run))
+    assert run["fulfilment"]["status"] == "completed", run["fulfilment"]
+    clinical = dict(run)
+    del clinical["fulfilment"]
+    (closed,) = (i for i, e in enumerate(run["events"]) if e["event"] == "ed_encounter_closed")
+    clinical["events"] = []
+    for i, event in enumerate(run["events"]):
+        if event.get("operation") in OPERATORS:
+            assert i > closed and event["event"] in {
+                "business_request_intent",
+                "business_request_outcome",
+                "business_operation",
+            }
+        else:
+            clinical["events"].append({**event, "sequence": len(clinical["events"]) + 1})
+    check_golden(label, golden_parts(run), golden_parts(clinical))
 
 
 def test_cited_profiles_and_prompts():

@@ -551,7 +551,9 @@ def test_registered_v4_preflight_recovery_and_partition_report(server, monkeypat
     assert report["partition_plan_sha256"] == native.sha256
     assert report["reference_sha256"] == study.sha(s.primary)
     assert report["medication_reference_sha256"] == study.sha(s.medication)
-    put(tips[-1], {**study.read(tips[-1]), "scenario_design": "emergency-v3"})
+    # A v3 configuration carries no pharmacy_npc setting; keep the design gate as the refusing check.
+    altered = {k: v for k, v in study.read(tips[-1]).items() if k != "pharmacy_npc"}
+    put(tips[-1], {**altered, "scenario_design": "emergency-v3"})
     with pytest.raises(ValueError, match="partition plan's design"):
         handoff.main()
 

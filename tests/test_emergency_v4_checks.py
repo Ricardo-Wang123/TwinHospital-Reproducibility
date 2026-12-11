@@ -18,7 +18,7 @@ def _action(run, name):
 
 
 def test_all_checks_require_an_encounter(completed):
-    assert len(v4_checks.CHECKS) == 7
+    assert len(v4_checks.CHECKS) == 9
     assert all(v4_checks.execution_checks(completed).values())
     assert not any(v4_checks.execution_checks({}).values())
 
@@ -28,6 +28,11 @@ def test_check_rejects_broken_evidence(completed, check):
     run = deepcopy(completed)
     artifacts = run["artifacts"]
     match check:
+        case "writes_use_designated_accounts":
+            first = next(iter(run["fulfilment"]["write_accounts"].values()))
+            first[0]["user_id"] = ""
+        case "pharmacy_two_person_dispense":
+            run["fulfilment"]["lines"][0]["quantity"] = 2
         case "evidence_table_matches_inputs":
             _action(run, "document")["evidence_ledger"]["entries"][0]["text"] = "Another finding."
         case "note_items_cite_visible_evidence":
@@ -93,3 +98,19 @@ def test_release_evidence_identifies_the_interviewing_physician(completed):
     end = next(e for e in run["events"] if e["event"] == "interview_ended")
     end["physician_call"] = next(c["sequence"] for c in run["calls"] if c["role"] == "patient")
     assert not soap_visit.execution_checks(run)["reassessment_released_before_diagnosis"]
+
+
+def test_unclassified_write_and_missing_receipt_do_not_pass(completed):
+    run = deepcopy(completed)
+    read = next(
+        e for e in run["events"] if e.get("operation") == "history.index" and e["event"] == "business_operation"
+    )
+    read["operation"] = "unclassified.write"
+    assert not v4_checks.pharmacy_checks(run)["writes_use_designated_accounts"]
+    run = deepcopy(completed)
+    run["events"] = [
+        e
+        for e in run["events"]
+        if not (e.get("operation") == "dispense.issue" and e["event"] == "business_request_outcome")
+    ]
+    assert not v4_checks.pharmacy_checks(run)["pharmacy_two_person_dispense"]

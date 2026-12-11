@@ -75,7 +75,7 @@ The wire schema requires at least one citation per item, one Assessment sentence
 
 ## Execution checks
 
-The encounter retains the v3 visit-order, readback, output-limit, binding and formulary checks. Seven further checks read the private trace. Missing proof fails a check.
+The encounter retains the v3 visit-order, readback, output-limit, binding and formulary checks. The following checks read the private trace. Missing proof fails a check.
 
 | Check | Evidence |
 | --- | --- |
@@ -86,5 +86,21 @@ The encounter retains the v3 visit-order, readback, output-limit, binding and fo
 | `assessment_covers_recorded_problems` | The signed Assessment has cited sentences under every recorded problem ID. |
 | `review_changes_applied` | Replaying the physician's decisions yields the saved versions and the items in the locked readback. |
 | `signed_names_cite_evidence` | Each signed name carries visible citations, its binding has Assessment sentences, and the pharmacist received the signed rows. |
+| `writes_use_designated_accounts` (study check 7) | Every write has an authenticated session for its designated account. Its exposed author, signer, cashier, preparer or dispenser must agree. Each detail identifies the evidence, including writes proved by session alone. |
+| `pharmacy_two_person_dispense` | For completed fulfilment, the locked note precedes settlement, preparation and issue. The independent preparer and dispenser, reserved lots, signed quantities and final dispense records agree. All model calls precede settlement. |
 
 These checks establish which evidence an author cited. Clinical support, omissions and disagreements across the 27 notes are questions for the later analysis.
+
+## Post-closure pharmacy
+
+By default a deterministic cashier settles the pending charges for the signed requests in cash. The dispensing pharmacist verifies that the preparation page lists practitioner `8200000000000000215`, names that preparer on the slip, then dispenses under practitioner `8200000000000000210`. The preparer never logs in. Each line uses its signed catalogue quantity and reserved lot. Name-based orders carry one catalogue unit with `billing_quantity.source == "system_default"`. This quantity is for billing and stock.
+
+The bridge reads the preparation and dispensing names on the slips and the dispensing practitioner ID on the issue records. The preparation API exposes the candidate ID and the slip exposes the preparer's name. The observation audit can also inspect `med_medication_dispense.preparer_id`. A failure records its reason and the OpenHIS message. Clinical closure, recovery eligibility and the 27 workflow contrasts use the original clinical outcome.
+
+Use `--no-pharmacy-npc` at configuration or launch to disable the stage. After a batch closes, `twinhospital-run --config RUN fulfil` uses the same signed orders and hospital instance. It can finish a disabled encounter or resume a retryable failure. [Operator guide](../docs/simulator.md#run-emergency-v4)
+
+### Fictional refusal evidence
+
+Use `uv run python -m twinhospital.tools.his_refusal_test --project PROJECT --config RUN --run-id ASSIGNMENT --admin-practitioner-id ID --output TABLE` on a dedicated fictional smoke instance with unsettled slips. The project must match `TH_OPENHIS_PROJECT`, contain `fict` or `refusal`, and use a dedicated smoke port. The command tests self-preparation, an administrator as preparer, preparation before settlement and saving the doctor's own locked note. It also checks two bridge refusals. Each output row records the action, expected and observed decision, layer and message.
+
+For the four cross-account OpenHIS decisions, `--evidence FILE` reads previously captured observations. The file contains `project` and `observations`. Each observation carries the action ID from the table's `unobserved` list, `layer: "openhis"`, the observed decision and server message. An allowed action also requires `readback_verified: true`. Missing observations remain listed as unobserved.

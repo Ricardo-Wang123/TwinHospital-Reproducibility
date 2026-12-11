@@ -80,8 +80,9 @@ class ChartListRole(CitedRole):
 
 def test_long_lists_survive_physician_revision_and_locked_readback(tmp_path):
     directory = FormularyDirectory(catalogue())
-    runner = soap_runner(tmp_path, verify=True, directory=directory, actors=RoleActors(ChartListRole))
-    runner.scenario_design = emergency.DESIGN_V4
+    runner = soap_runner(
+        tmp_path, verify=True, directory=directory, actors=RoleActors(ChartListRole), design=emergency.DESIGN_V4
+    )
     label, conditions = next(iter(profiles_v3().items()))
     run = runner.run_case(chart_list_case(directory), run_id="fixture-long-lists", **conditions)
     assert run["status"] == "completed", run.get("failure_reason")

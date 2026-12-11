@@ -1,6 +1,7 @@
 """Fictional workflows for the test suite."""
 
 from tests.support.encounters import SoapActors, SoapHIS, profile_for, soap_case, visit_order_holds
+from tests.support.pharmacy import Pharmacy
 from tests.support.prescribing import MODELS, catalogue
 from twinhospital.linked import emergency, soap_visit
 from twinhospital.linked import scenario_design as design
@@ -14,7 +15,17 @@ def profiles_v3():
     return linked_profiles(MODELS["tool_models"], factorial=True, scenario_design=design.EMERGENCY_V3)[0]
 
 
-def run_profile(tmp_path, label, conditions, actors=None, *, scenario_design=design.EMERGENCY_V3):
+def run_profile(
+    tmp_path,
+    label,
+    conditions,
+    actors=None,
+    *,
+    scenario_design=design.EMERGENCY_V3,
+    pharmacy_npc=True,
+    backend=None,
+    run_id=None,
+):
     directory = FormularyDirectory(catalogue())
     case = soap_case(directory)
     case["his_initial"]["time_basis"].update(
@@ -22,23 +33,26 @@ def run_profile(tmp_path, label, conditions, actors=None, *, scenario_design=des
     )
     runner = LinkedEncounterRunner(
         actors or SoapActors(),
-        SoapHIS(),
+        backend or SoapHIS(Pharmacy(tmp_path / "native") if scenario_design == emergency.DESIGN_V4 else None),
         medication_directory=directory,
         close_prescription_loop=True,
         medication_names_only=True,
         verify_document_facts=True,
         scenario_design=scenario_design,
+        pharmacy_npc=pharmacy_npc,
         shared_intake_directory=tmp_path / "intake",
         output_dir=tmp_path / "runs",
     )
     run = runner.run_case(
-        case, run_id="fixture-" + scenario_design.removeprefix("emergency-") + ":" + label, **conditions
+        case, run_id=run_id or "fixture-" + scenario_design.removeprefix("emergency-") + ":" + label, **conditions
     )
     assert run["status"] == "completed", run.get("failure_reason")
     profile = profile_for(label, conditions, run)
     checks = design.execution_checks(run, profile, MODELS)
     assert set(soap_visit.CHECKS) | set(design.V3_EXECUTION_CHECKS) <= checks.keys()
-    assert all(checks.values()), [name for name, ok in checks.items() if not ok]
+    from twinhospital.linked.v4_checks import PHARMACY_CHECKS
+
+    assert all(ok for name, ok in checks.items() if name not in PHARMACY_CHECKS), checks
     assert run["scenario_design"] == scenario_design and visit_order_holds(run)
     assert emergency.verified_closure(run)["disposition_record"]["code"] == "admit"
     return run, profile, case

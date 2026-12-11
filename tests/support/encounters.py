@@ -7,12 +7,14 @@ from typing import Any
 
 import pytest
 
+from tests.support.pharmacy import Pharmacy
 from tests.support.prescribing import DIAGNOSIS, RecordedHIS, RecordedRole, name_case
 from twinhospital.linked import soap_visit
 from twinhospital.linked.clinical import LinkedEncounterRunner
 from twinhospital.linked.document_fact_verification import POLICY as DOCUMENT_POLICY
 from twinhospital.linked.document_fact_verification import verified_audits
 from twinhospital.linked.emergency import soap_sections, verified_closure
+from twinhospital.linked.native_pharmacy import OPERATORS
 from twinhospital.linked.scenario_design import EMERGENCY_V3
 
 SECOND = {"code": "R68.89", "system": DIAGNOSIS["system"], "display": "Fixture second condition"}
@@ -222,7 +224,17 @@ class SoapActors:
 
 
 class SoapHIS(RecordedHIS):
+    def __init__(self, pharmacy: Pharmacy | None = None):
+        super().__init__()
+        self.pharmacy = pharmacy
+
+    def write_accounts(self):
+        return self.pharmacy.write_accounts() if self.pharmacy else {}
+
     def execute(self, operation, payload, context):
+        if operation in OPERATORS:
+            assert self.pharmacy is not None
+            return self.pharmacy.port.execute(operation, payload, context)
         if operation == "diagnosis.catalogue":
             return {
                 "status": "executed",
@@ -231,18 +243,23 @@ class SoapHIS(RecordedHIS):
                 "readback_verified": True,
                 "native_effect": True,
             }
-        return super().execute(operation, payload, context)
+        result = super().execute(operation, payload, context)
+        if self.pharmacy:
+            self.pharmacy.clinical_write(operation, payload, context, result)
+        return result
 
 
-def soap_runner(tmp_path, *, setting=None, verify=False, revise_note=False, directory=None, actors=None):
+def soap_runner(
+    tmp_path, *, setting=None, verify=False, revise_note=False, directory=None, actors=None, design=EMERGENCY_V3
+):
     return LinkedEncounterRunner(
         actors or SoapActors(revise_note),
-        SoapHIS(),
+        SoapHIS(Pharmacy(tmp_path / "native") if design == "emergency-v4" else None),
         medication_directory=directory,
         close_prescription_loop=True,
         medication_names_only=True,
         verify_document_facts=verify,
-        scenario_design=EMERGENCY_V3,
+        scenario_design=design,
         prescribing_diagnosis=setting,
         shared_intake_directory=tmp_path / "intake",
         output_dir=tmp_path / "runs",

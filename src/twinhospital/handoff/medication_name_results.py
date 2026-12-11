@@ -14,6 +14,7 @@ from twinhospital.handoff.ed_metrics import (
     compare_ed_disposition,
     compare_initial_ed_diagnosis,
     disposition_summary,
+    fulfilment_table,
     initial_ed_diagnosis_summary,
     medication_name_paired_contrasts,
     medication_name_process_measures,
@@ -412,6 +413,10 @@ def _assignment_rows(
     check_report_references(spec, reference_bytes, med_reference_bytes, workflow_audit=workflow_audit)
     active_med_gold = med_gold if med_gold is not None else source_gold
     summary = json.loads((batch / "batch_summary.json").read_bytes())
+    from twinhospital.handoff.pharmacy_fulfilment import report_result, stored_results
+    from twinhospital.linked.v4_checks import PHARMACY_CHECKS
+
+    pharmacy_results = stored_results(batch) if spec.get("scenario_design") == DESIGN_V4 else {}
     for case in summary["cases"]:
         for profile_label, attempt in case.get("attempts", {}).items():
             row = expected.get((case["case_id"], attempt.get("config_id")))
@@ -458,7 +463,7 @@ def _assignment_rows(
                 record.get("invalidated")
                 or run.get("medication_names_only") is not True
                 or run["medication_name_directory"] != directory.descriptor
-                or not all(checks.values())
+                or not all(value for key, value in checks.items() if key not in PHARMACY_CHECKS)
                 or run["artifacts"].get("ed_closure") != proof
             ):
                 raise ValueError("Closure or workflow check differs from the frozen run.")
@@ -497,6 +502,8 @@ def _assignment_rows(
         except (WorkflowFailure, KeyError, TypeError, ValueError) as error:
             row.update(status="verification_failed", failure_reason=str(error))
             continue
+        if cited:
+            row["fulfilment"] = report_result(run, spec, pharmacy_results)
         versions = run["artifacts"]["medication_name_versions"]
         row.update(
             medication_names=proof["medication_names"],
@@ -694,7 +701,7 @@ def write_medication_name_report(
 
 
 # Specification fields in which the parts of one comparison differ, besides those a recovery batch may change.
-PART_FIELDS = frozenset({"cases", "acceptance_source_patient_hashes"})
+PART_FIELDS = frozenset({"cases", "acceptance_source_patient_hashes", "pharmacy_his_project", "pharmacy_his_url"})
 
 
 def require_same_comparison(first, other, partition_plan=None):
@@ -898,6 +905,8 @@ def _write_report(scored, output):
     }
     if frozen_med_reference is not None:
         report["medication_reference_sha256"] = frozen_med_reference
+    if spec.get("scenario_design") == DESIGN_V4:
+        report["fulfilment"] = fulfilment_table(rows)
     if spec.get("scenario_design") in SOAP_DESIGNS:
         report[spec["scenario_design"].replace("-", "_")] = _emergency_v2_summary(rows, profiles, spec)
     if spec.get("document_fact_verification_policy"):

@@ -32,6 +32,7 @@ from twinhospital.linked.file_lock import acquire_exclusive
 from twinhospital.linked.native_his import (
     ALLOWED,
     NativeError,
+    NativeRejected,
     NativeUnauthorized,
     digest,
     write_private,
@@ -59,6 +60,7 @@ TABLES = (
     "fin_payment_yb_settlement",
     "fin_cashier_settlement",
 )
+PHARMACY_TABLES = ("med_medication_dispense", "wkf_inventory_item")
 WRITES = frozenset(
     (
         "/patient/createPatient",
@@ -75,6 +77,8 @@ WRITES = frozenset(
         "/document/changeLockState",
         "/outpatientCharge/preSettleOutpatientCharges",
         "/outpatientCharge/confirmOutpatientChargeSettlement",
+        "/outpatientPharmacyDispense/savePrepareOutpatientMedicationDispense",
+        "/outpatientPharmacyDispense/dispenseOutpatientMedications",
         # Printing may update billing metadata; conservatively observe as a potential write.
         "/outpatientCharge/printChargeReceipt",
     )
@@ -103,6 +107,10 @@ READ_AUTH = frozenset(
         "/document/getList",
         "/document/getContent",
         "/outpatientCharge/loadPendingChargeItems",
+        "/outpatientRefund/listOriginalPayChannelCodes",
+        "/outpatientPharmacyDispense/loadPharmacyDispensePageInit",
+        "/outpatientPharmacyDispense/pageEncounterMedicationDispenseSlips",
+        "/outpatientPharmacyDispenseRecord/pageOutpatientPharmacyDispenseRecords",
     )
 )
 SCOPE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("th_observation_scope", default=None)
@@ -114,6 +122,10 @@ class ObservationUnknown(NativeError):
 
 class ObservedAuthorizationRejection(NativeUnauthorized):
     """HTTP rejection with unchanged scoped rows and an empty mutation window."""
+
+
+class ObservedPharmacyRejection(NativeRejected):
+    """OpenHIS refused the pharmacy transaction and the observation window proves no write."""
 
 
 def q(x):
@@ -175,7 +187,7 @@ def api_coverage(sources=None, allowed=None):
     if sources is None:
         sources = {
             name: (PACKAGE_DIR / "linked" / name).read_text()
-            for name in ("native_his.py", "protocol_his.py", "ed_destination.py")
+            for name in ("native_his.py", "protocol_his.py", "ed_destination.py", "native_pharmacy.py")
         }
     actual = set()
     dynamic = []
@@ -220,6 +232,7 @@ class IsolatedObservationDB:
     """Fixed Compose destination; no connection URL or shell interpolation."""
 
     def __init__(self, deployment_dir=None):
+        self.tables: tuple[str, ...] = TABLES
         self.deployment_dir = Path(deployment_dir).resolve() if deployment_dir else DEPLOY
         spec = cast(
             ModuleSpec,
@@ -251,7 +264,7 @@ class IsolatedObservationDB:
         return self.coverage()
 
     def coverage(self):
-        names = ",".join(q(x) for x in TABLES)
+        names = ",".join(q(x) for x in self.tables)
         rows = self.value(
             "SELECT coalesce(json_agg(json_build_object('table',c.relname,'enabled',t.tgenabled,'definition',pg_get_triggerdef(t.oid)) ORDER BY c.relname),'[]'::json) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname IN ("  # noqa: E501
             + names
@@ -264,9 +277,9 @@ class IsolatedObservationDB:
             "SELECT coalesce(json_agg(json_build_object('name',tgname,'enabled',tgenabled)),'[]'::json) FROM pg_trigger WHERE tgrelid='th_observation_v1.mutation'::regclass AND tgname IN ('th_obs_immutable_rows','th_obs_immutable_truncate')"  # noqa: E501
         )
         return {
-            "declared_tables": list(TABLES),
+            "declared_tables": list(self.tables),
             "observed_triggers": rows,
-            "declared_table_set_verified": {x["table"] for x in rows} == set(TABLES)
+            "declared_table_set_verified": {x["table"] for x in rows} == set(self.tables)
             and all(
                 x["enabled"] == "O"
                 and "AFTER INSERT OR DELETE OR UPDATE" in x["definition"]
@@ -410,7 +423,7 @@ class IsolatedObservationDB:
     def _snapshot_columns(self):
         with self._column_lock:
             if self._column_types is None:
-                names = ",".join(q(x) for x in TABLES)
+                names = ",".join(q(x) for x in self.tables)
                 rows = self.value(
                     "SELECT coalesce(json_agg(json_build_array(table_name,column_name,data_type,"
                     "format('%I.%I',udt_schema,udt_name))),'[]'::json) FROM information_schema.columns "
@@ -428,7 +441,7 @@ class IsolatedObservationDB:
         fields = [(field, val) for field, val in (("patient_id", p), ("encounter_id", e)) if val]
         columns = self._snapshot_columns()
         queries = []
-        for table in TABLES:
+        for table in self.tables:
             clauses = [
                 _scope_clause(field, val, columns[table, field][0])
                 for field, val in fields
@@ -531,6 +544,8 @@ class CaptureSession:
         with self.lock():
             if self.meta_path.exists():
                 raise ObservationUnknown("Use a new capture folder; unfinished sessions cannot restart from zero")
+            if (policy or {}).get("pharmacy_observation"):
+                self.db.tables = TABLES + PHARMACY_TABLES
             coverage = self.db.coverage()
             if not coverage["declared_table_set_verified"] or not coverage.get("append_only_guards_enabled"):
                 raise ObservationUnknown("Declared native trigger set or append-only guards are not verified")
@@ -634,8 +649,10 @@ class CaptureSession:
             try:
                 try:
                     response = call()
-                except NativeUnauthorized as exc:
-                    if exc.path == operation:
+                except (NativeUnauthorized, NativeRejected) as exc:
+                    authorization = isinstance(exc, NativeUnauthorized)
+                    pharmacy = scope.get("role") in {"cashier_npc", "pharmacy_npc"}
+                    if exc.path == operation and (authorization or pharmacy):
                         after = self.db.snapshot(scope)
                         events = self.db.request_events(self.session_id, request)
                         if after == before and not events:
@@ -653,13 +670,17 @@ class CaptureSession:
                             self.log(
                                 "business_request_outcome",
                                 request_id=request,
-                                status="authorization_rejected_no_write_observed",
-                                http_status=401,
+                                status="authorization_rejected_no_write_observed"
+                                if authorization
+                                else "pharmacy_refused_no_write_observed",
+                                **({"http_status": 401} if authorization else {"message": str(exc)}),
                                 after_hash=digest(after),
                                 observed_event_ids=[],
                                 native_effect=False,
                             )
                             self.db.clear_frame(self.session_id, request)
+                            if not authorization:
+                                raise ObservedPharmacyRejection(operation, str(exc)) from exc
                             raise ObservedAuthorizationRejection(operation) from exc
                     raise
                 # New object IDs augment observation scope only, never source facts.
@@ -703,7 +724,7 @@ class CaptureSession:
                 )
                 self.db.clear_frame(self.session_id, request)
                 return response
-            except ObservedAuthorizationRejection:
+            except (ObservedAuthorizationRejection, ObservedPharmacyRejection):
                 raise
             except BaseException as exc:
                 # Preserve the window for a late commit; releasing the OS lock does

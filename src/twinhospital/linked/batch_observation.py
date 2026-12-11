@@ -51,6 +51,12 @@ def observed_batch(args, batch_root):
         policy={
             "batch": args.batch,
             "engineering_only": not study,
+            **(
+                {"pharmacy_observation": True}
+                if getattr(args, "scenario_design", None) == "emergency-v4"
+                and not getattr(args, "no_pharmacy_npc", False)
+                else {}
+            ),
             **({"study_registration_sha256": args.study_registration_sha256} if study else {}),
             **metadata,
         }
@@ -111,6 +117,10 @@ def close_abandoned_capture(args, batch_root):
         capture = CaptureSession(
             folder, db=IsolatedObservationDB(args.observation_deploy), session_id=meta["session_id"]
         )
+        if meta["policy"].get("pharmacy_observation"):
+            from twinhospital.linked.native_observation import PHARMACY_TABLES, TABLES
+
+            capture.db.tables = TABLES + PHARMACY_TABLES
         _close_or_retain(capture, reason="runner_process_exit")
     return capture_summary(batch_root)
 

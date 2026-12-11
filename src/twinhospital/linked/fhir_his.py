@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 import requests
 
 from twinhospital.linked.native_his import NativeBlocked, NativeError, NativeRejected, NativeTransportError, digest
+from twinhospital.linked.native_pharmacy import OPERATORS
 
 VERSION = "twinhospital-fhir-r4-7"
 MEDIA_TYPE = "application/fhir+json"
@@ -46,6 +47,10 @@ OPERATIONS = {
         "considered_not_ordered": "Attachment",
     },
     "order.history": {"order_id": "Identifier"},
+    "charge.settle": {"order_id": "Identifier"},
+    "dispense.prepare": {"order_id": "Identifier"},
+    "dispense.issue": {"order_id": "Identifier"},
+    "dispense.read": {"order_id": "Identifier"},
     "order.attest": {"order_id": "Identifier", "signatory_id": "Identifier"},
     "order.review": {"order_id": "Identifier", "review": "Attachment"},
     "note.save": {
@@ -133,9 +138,11 @@ def contract(operation):
     return scope, OPERATIONS[operation]
 
 
-def operation_definitions():
+def operation_definitions(*, pharmacy_npc=False):
     definitions = {}
     for operation in OPERATIONS:
+        if operation in OPERATORS and not pharmacy_npc:
+            continue
         code = operation_code(operation)
         scope, payload = contract(operation)
         definitions[code] = {
@@ -147,13 +154,19 @@ def operation_definitions():
             "status": "active",
             "kind": "operation",
             "code": code,
-            "affectsState": operation not in {"diagnosis.catalogue", "order.history"},
+            "affectsState": operation not in {"diagnosis.catalogue", "order.history", "dispense.read"},
             "system": True,
             "type": False,
             "instance": False,
             "description": f"Execute the {operation} action on one isolated hospital assignment.",
             "parameter": [
-                {"name": name, "use": "in", "min": int(name not in OPTIONAL), "max": "1", "type": kind}
+                {
+                    "name": name,
+                    "use": "in",
+                    "min": int(name not in OPTIONAL or (operation in OPERATORS and name == "idempotency_key")),
+                    "max": "1",
+                    "type": kind,
+                }
                 for name, kind in {**scope, **payload}.items()
             ]
             + [
@@ -180,7 +193,7 @@ def operation_definitions():
     return definitions
 
 
-def capability_statement(base_url):
+def capability_statement(base_url, definitions=None):
     return {
         "resourceType": "CapabilityStatement",
         "status": "active",
@@ -195,18 +208,18 @@ def capability_statement(base_url):
                 "resource": [{"type": "OperationDefinition", "interaction": [{"code": "read"}]}],
                 "operation": [
                     {"name": code, "definition": definition["url"]}
-                    for code, definition in operation_definitions().items()
+                    for code, definition in (definitions or operation_definitions()).items()
                 ],
             }
         ],
     }
 
 
-def interface_contract():
+def interface_contract(*, pharmacy_npc=False):
     return {
         "version": VERSION,
         "fhir_version": "4.0.1",
-        "operation_definitions_sha256": digest(operation_definitions()),
+        "operation_definitions_sha256": digest(operation_definitions(pharmacy_npc=pharmacy_npc)),
         "bridge_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
     }
 
@@ -307,7 +320,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/fhir/metadata":
-            return self.reply(200, capability_statement(self.server.base_url))
+            return self.reply(200, capability_statement(self.server.base_url, self.server.definitions))
         code = self.path.removeprefix("/fhir/OperationDefinition/")
         if code != self.path and code in self.server.definitions:
             return self.reply(200, self.server.definitions[code])
@@ -336,6 +349,8 @@ class _Handler(BaseHTTPRequestHandler):
             ):
                 raise ValueError("Invalid explicit-null optional parameter list")
             values.update({name: None for name in nulls})
+            if operation in OPERATORS and not values.get("idempotency_key"):
+                raise ValueError("A pharmacy operation requires an idempotency key")
             context = {key: values[key] for key in scope if key in values}
             payload = {key: values[key] for key in payload_schema if key in values}
         except (KeyError, TypeError, ValueError) as exc:
@@ -369,6 +384,11 @@ class _Handler(BaseHTTPRequestHandler):
         except NativeTransportError as exc:
             return self.reply(503, outcome("transient", str(exc)))
         except NativeError as exc:
+            if operation in OPERATORS:
+                from twinhospital.linked.native_observation import ObservationUnknown
+
+                if isinstance(exc, ObservationUnknown):
+                    return self.reply(503, outcome("incomplete", str(exc)))
             return self.reply(502, outcome("exception", str(exc)))
         self.reply(200, {"resourceType": "Parameters", "parameter": [parameter("receipt", "Attachment", receipt)]})
 
@@ -401,6 +421,8 @@ class _FhirPort:
             return self.port.execute(operation, payload, context)
         scope, payload_schema = contract(operation)
         try:
+            if operation in OPERATORS and not context.get("idempotency_key"):
+                raise ValueError("A pharmacy operation requires an idempotency key")
             params = encode({key: context[key] for key in scope if key in context}, scope)
             params += encode(payload, payload_schema)
             nulls = [
@@ -443,6 +465,10 @@ class _FhirPort:
                     issue = issues[0]
                     diagnostics = issue.get("diagnostics")
                     details = issue.get("details")
+                    if operation in OPERATORS and response.status_code == 503 and issue.get("code") == "incomplete":
+                        from twinhospital.linked.native_observation import ObservationUnknown
+
+                        raise ObservationUnknown(diagnostics or "Unresolved pharmacy observation")
                     if response.status_code == 503 and issue.get("code") == "transient":
                         raise NativeTransportError(
                             diagnostics or "The connected OpenHIS service was temporarily unavailable"
@@ -465,7 +491,7 @@ class _FhirPort:
 
 
 @contextmanager
-def fhir_workflow(port, *, case_id, run_id):
+def fhir_workflow(port, *, case_id, run_id, pharmacy_npc=False):
     """Scope an actual loopback HTTP bridge to one execution assignment."""
     with cast("_BridgeServer", ThreadingHTTPServer(("127.0.0.1", 0), _Handler)) as server:
         authorization = "Bearer " + secrets.token_urlsafe(32)
@@ -473,8 +499,10 @@ def fhir_workflow(port, *, case_id, run_id):
         server.assignment = (case_id, run_id)
         server.port = port
         server.base_url = f"http://127.0.0.1:{server.server_port}/fhir"
-        server.definitions = operation_definitions()
-        server.routes = {f"/fhir/${operation_code(op)}": op for op in OPERATIONS}
+        server.definitions = operation_definitions(pharmacy_npc=pharmacy_npc)
+        server.routes = {
+            f"/fhir/${operation_code(op)}": op for op in OPERATIONS if operation_code(op) in server.definitions
+        }
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         client = _FhirPort(port, server.base_url, authorization)

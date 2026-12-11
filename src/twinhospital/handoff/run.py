@@ -52,6 +52,10 @@ class RunConfig:
             raise ValueError("Frozen-runtime configurations are no longer supported.")
         if self.scenario_design not in DESIGNS:
             raise ValueError("Unsupported scenario design.")
+        if "pharmacy_npc" in self.fields and (
+            self.scenario_design != "emergency-v4" or type(self.fields["pharmacy_npc"]) is not bool
+        ):
+            raise ValueError("pharmacy_npc requires a boolean and emergency-v4")
         if not re.fullmatch("[A-Za-z0-9_-]{1,90}", self.name):
             raise ValueError("Invalid batch name.")
         port = isolated_port()
@@ -120,6 +124,8 @@ class RunConfig:
             "--close-prescription-loop",
         ]
         command += ["--scenario-design", self.scenario_design, "--his-interface", self.his_interface]
+        if self.fields.get("pharmacy_npc") is False:
+            command += ["--no-pharmacy-npc"]
         if self.fields.get("medication_names_only"):
             command += ["--medication-names-only"]
         if self.fields.get("prescribing_diagnosis"):
@@ -446,6 +452,8 @@ def plan_recovery(
         for key, value in config.fields.items()
         if key not in {"launcher_state", "audit_output", "assignment_plan"}
     }
+    if config.scenario_design == "emergency-v4":
+        fields["pharmacy_npc"] = read(config.batch / "specification.json").get("pharmacy_npc", False)
     for key in SHARED_PATH_FIELDS:
         if key in fields:
             fields[key] = str(config.path(key))
@@ -541,6 +549,8 @@ def _run():
     )
     launch = actions.add_parser("run", help="Preflight by default; use --execute to launch.")
     launch.add_argument("--execute", action="store_true")
+    launch.add_argument("--no-pharmacy-npc", action="store_true", help="Disable post-closure dispensing in v4.")
+    actions.add_parser("fulfil", help="Complete eligible pharmacy work for this batch's closed v4 encounters.")
     audit_parser = actions.add_parser(
         "audit", help="Check the closed batch; output stays local. An ED batch gets its report without a reference."
     )
@@ -584,10 +594,24 @@ def _run():
             preview_release=args.preview_release,
         )
     cfg = RunConfig(args.config)
+    if (
+        args.action == "close"
+        and cfg.scenario_design == "emergency-v4"
+        and (cfg.batch / "specification.json").is_file()
+    ):
+        cfg.fields["pharmacy_npc"] = read(cfg.batch / "specification.json").get("pharmacy_npc", False)
+    if getattr(args, "no_pharmacy_npc", False):
+        if cfg.scenario_design != "emergency-v4":
+            raise ValueError("--no-pharmacy-npc requires emergency-v4")
+        cfg.fields["pharmacy_npc"] = False
     if "openhis_assets" in cfg.fields:
         os.environ["TH_OPENHIS_ASSETS"] = str(cfg.path("openhis_assets"))
     if args.action == "provision":
         return provision_his(cfg)
+    if args.action == "fulfil":
+        from twinhospital.handoff.pharmacy_fulfilment import fulfil_batch
+
+        return fulfil_batch(cfg)
     if args.action == "set-key":
         return save_key(cfg.path("key_file"))
     if args.action == "plan-recovery":

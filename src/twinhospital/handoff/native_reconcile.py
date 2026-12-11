@@ -16,11 +16,13 @@ from typing import Any, cast
 
 from twinhospital.linked.batch_observation import capture_summary, deployment_metadata
 from twinhospital.linked.native_his import digest, write_private
-from twinhospital.linked.native_observation import CaptureSession, q
+from twinhospital.linked.native_observation import PHARMACY_TABLES, TABLES, CaptureSession, q
 
 POLICY = "native_quarantine_reconciliation_v1"
 SETTLE_SECONDS = 600
-OBSERVED = frozenset({"response_and_readback_observed", "authorization_rejected_no_write_observed"})
+OBSERVED = frozenset(
+    {"response_and_readback_observed", "authorization_rejected_no_write_observed", "pharmacy_refused_no_write_observed"}
+)
 RELEASE = (
     "BEGIN; SELECT 1 FROM th_observation_v1.control WHERE singleton FOR UPDATE; "
     "DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM th_observation_v1.control WHERE singleton AND session_id={s} "
@@ -85,10 +87,14 @@ def no_native_effect(db, folder, session, intent, outcome, now):
     }
 
 
-def reconcile_batch(batch_root, specification, db, *, now=None):
+def reconcile_batch(batch_root, specification, db, *, now=None, pharmacy_session=None):
     """Release the quarantine a closed batch left, when no unresolved request left a native effect."""
     root = Path(batch_root)
     folder = root / "native_observation"
+    if pharmacy_session:
+        if Path(pharmacy_session).name != pharmacy_session or not pharmacy_session.startswith("capture_"):
+            raise ValueError("Invalid pharmacy observation session")
+        folder = root / "pharmacy_observation" / pharmacy_session
     summary_path, meta_path = root / "batch_summary.json", folder / "observation_session.json"
     if not summary_path.is_file():
         raise ValueError("The batch has no summary. If its runner exited, close it first.")
@@ -96,12 +102,21 @@ def reconcile_batch(batch_root, specification, db, *, now=None):
         raise ValueError("The batch has no observation session.")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     previous = meta.get("status")
-    if previous != "quarantined_unresolved":
+    policy = meta.get("policy", {})
+    if pharmacy_session and (
+        meta["session_id"] != pharmacy_session
+        or policy.get("purpose") != "post_closure_fulfilment"
+        or policy.get("batch") != root.name
+    ):
+        raise ValueError("Pharmacy observation belongs to another batch")
+    if previous != "quarantined_unresolved" and not (pharmacy_session and previous == "active"):
         raise ValueError(f"The batch left no quarantined observation session (status {previous}).")
-    expected = (specification.get("native_observation") or {}).get("source_hashes")
+    expected = (policy if pharmacy_session else specification.get("native_observation") or {}).get("source_hashes")
     if not expected or deployment_metadata(db.deployment_dir)["source_hashes"] != expected:
         raise ValueError("The OpenHIS deployment differs from the one that ran the batch.")
     session = meta["session_id"]
+    if policy.get("pharmacy_observation"):
+        db.tables = TABLES + PHARMACY_TABLES
     now = now or datetime.now(UTC)
     with (root / "batch.lock").open("a") as lock:
         # Fails at once while a runner still holds the batch.
@@ -109,7 +124,11 @@ def reconcile_batch(batch_root, specification, db, *, now=None):
         capture = CaptureSession(folder, db=db, session_id=session)
         with capture.lock():
             control = db.control()
-            if control.get("session_id") != session or not control.get("quarantined"):
+            if control.get("session_id") != session:
+                raise ValueError("The instance is not quarantined by this batch.")
+            if pharmacy_session and control.get("request_id") and not control.get("quarantined"):
+                db.quarantine(session, "pharmacy_process_exit")
+            elif not control.get("quarantined"):
                 raise ValueError("The instance is not quarantined by this batch.")
             pending = unresolved_requests(capture.journal)
             if not pending:
@@ -124,13 +143,14 @@ def reconcile_batch(batch_root, specification, db, *, now=None):
         closed = capture.close(reason="reconciled_no_native_effect")
         record = {"policy": POLICY, "previous_status": previous, "reconciled_at": now.isoformat(), "requests": evidence}
         write_private(meta_path, {**closed, "reconciliation": record})
-        summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        summary["native_observation"] = {
-            **cast(dict[str, Any], capture_summary(root)),
-            "reconciliation": {key: value for key, value in record.items() if key != "requests"}
-            | {"requests": len(evidence)},
-        }
-        write_private(summary_path, summary)
+        if not pharmacy_session:
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            summary["native_observation"] = {
+                **cast(dict[str, Any], capture_summary(root)),
+                "reconciliation": {key: value for key, value in record.items() if key != "requests"}
+                | {"requests": len(evidence)},
+            }
+            write_private(summary_path, summary)
     return {
         "status": closed["status"],
         "previous_status": previous,
@@ -144,6 +164,17 @@ def reconcile(config):
     from twinhospital.linked.native_observation import IsolatedObservationDB
 
     specification = json.loads((config.batch / "specification.json").read_bytes())
-    result = reconcile_batch(config.batch, specification, IsolatedObservationDB(config.deploy))
+    db = IsolatedObservationDB(config.deploy)
+    pharmacy_session = None
+    if (config.batch / "pharmacy_observation").is_dir():
+        session = db.control().get("session_id")
+        if (
+            isinstance(session, str)
+            and session.startswith("capture_")
+            and Path(session).name == session
+            and (config.batch / "pharmacy_observation" / session / "observation_session.json").is_file()
+        ):
+            pharmacy_session = session
+    result = reconcile_batch(config.batch, specification, db, pharmacy_session=pharmacy_session)
     print(json.dumps({"batch": config.name, **result}, ensure_ascii=False))
     return result

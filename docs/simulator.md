@@ -297,6 +297,18 @@ Configure each part with its chain environment and the full comparison flags sho
 
 To produce the cross-endpoint report, pass the first partition's terminal configuration with `--config` and each of the other eleven with `--merge`. Supply `--partition-plan "$PLAN"`, both registered references (`--reference` and `--medication-reference`), and a separate `--output` directory. The report checks each tip against the design, membership and route in its plan.
 
+V4 settles and dispenses after verified clinical closure by default. Add `--no-pharmacy-npc` to `configure` or to `run --execute` to freeze `pharmacy_npc: false` in the batch specification. The private run records the pharmacy status separately from clinical completion.
+
+After the batch closes, run `fulfil` with its original configuration and hospital instance.
+
+```sh
+uv run twinhospital-run --config "$RUN" fulfil
+```
+
+The command rechecks each eligible encounter's locked note, disposition and signed order. It uses the original operation keys, verifies each step and stores results in `fulfilment.private.sqlite` beside the batch summary. Completed run files retain their original contents. The report reads the private file automatically. If the runner exited during a pharmacy write, run `close` first to index the saved clinical closure.
+
+An order signed hours earlier can still be fulfilled. OpenHIS 2.0.5 counts a reservation against stock only while `limit_time` is in the future (`MedicationDispenseQueryService.sumDispenseExeReserveQuantityInSplitUnit`). Settlement checks the charge and request states. Its `promoteToPreparation` step advances a draft slip and gives it a twelve-hour reservation. Preparation checks the slip's `PREPARATION` status, amount and current stock. The original two-hour draft window can already have elapsed.
+
 ### Frozen emergency-v3 server run
 
 Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed plan pins the provider and data policy of each part. Giving `--scenario-design emergency-v3` or `--release-root` also binds the source manifest, per-part bundle receipts and runtime case hashes for partition reporting. Study registration requires the frozen release. For the 100-case paper comparison, run `python -m sandbox.experiments.linked.native_partition register-study --plan PLAN` from the installed release's simulator directory before starting any part. Supply the same `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)

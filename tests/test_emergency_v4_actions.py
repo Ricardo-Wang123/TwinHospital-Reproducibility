@@ -160,7 +160,7 @@ def test_cited_design_uses_same_role_prompts():
         assert "Existing items are kept automatically" in prompt and "return content.sections" not in prompt
 
 
-def test_fictional_v4_configuration(tmp_path, monkeypatch):
+def test_fictional_v4_configuration(tmp_path, monkeypatch, capsys):
     bundle, assets = packed_v3_bundle(tmp_path, monkeypatch)
     dest = tmp_path / "v4"
     configure_v3(monkeypatch, bundle, assets, dest, "--scenario-design", emergency.DESIGN_V4)
@@ -168,7 +168,19 @@ def test_fictional_v4_configuration(tmp_path, monkeypatch):
     assert cfg.scenario_design == emergency.DESIGN_V4
     spec = preflight(cfg, cfg.command(dest / "provider.local.json"), dest / "preflight.log")
     assert spec["scenario_design"] == emergency.DESIGN_V4
+    assert spec["pharmacy_npc"] is True
     assert spec["linked_acceptance"]["planned_unique_encounters"] == 27
+    disabled = tmp_path / "disabled"
+    configure_v3(monkeypatch, bundle, assets, disabled, "--scenario-design", emergency.DESIGN_V4, "--no-pharmacy-npc")
+    cfg = RunConfig(disabled / "run.local.json")
+    assert cfg.fields["pharmacy_npc"] is False
+    assert (
+        preflight(cfg, cfg.command(disabled / "provider.local.json"), disabled / "preflight.log")["pharmacy_npc"]
+        is False
+    )
+    with pytest.raises(SystemExit):
+        configure_v3(monkeypatch, bundle, assets, tmp_path / "invalid", "--no-pharmacy-npc")
+    assert "requires emergency-v4" in capsys.readouterr().err
 
 
 def test_provider_schema_uses_only_table_ids(tmp_path):
@@ -285,8 +297,14 @@ def test_assigned_diagnosis_needs_a_recorded_assessment(tmp_path, matches):
     case = soap_case(directory)
     if not matches:
         case["ed_prescribing_target"] = {**case["ed_prescribing_target"], "code": "J44.1", "display": "Fixture target"}
-    runner = soap_runner(tmp_path, setting="assigned", verify=True, directory=directory, actors=RoleActors(CitedRole))
-    runner.scenario_design = emergency.DESIGN_V4
+    runner = soap_runner(
+        tmp_path,
+        setting="assigned",
+        verify=True,
+        directory=directory,
+        actors=RoleActors(CitedRole),
+        design=emergency.DESIGN_V4,
+    )
     label, conditions = next(iter(profiles_v3().items()))
     run = runner.run_case(case, run_id="fixture-assigned", **conditions)
     if matches:

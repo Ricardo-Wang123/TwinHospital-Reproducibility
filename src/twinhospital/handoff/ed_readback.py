@@ -60,6 +60,13 @@ def verify_live(cfg):
 
     observed = 0
     specification = json.loads(read(cfg.batch / "specification.json"))
+    from twinhospital.handoff.pharmacy_fulfilment import effective, stored_results
+    from twinhospital.linked.emergency import DESIGN_V4
+    from twinhospital.linked.native_observation import IsolatedObservationDB
+    from twinhospital.linked.native_readback import verify_dispensing
+
+    pharmacy = stored_results(cfg.batch) if specification.get("scenario_design") == DESIGN_V4 else {}
+    observation_db = None
     for _, run, path, record in recorded_runs(
         cfg.batch,
         json.loads(read(cfg.path("manifest")))["cases"],
@@ -68,30 +75,37 @@ def verify_live(cfg):
         if classify(record).status_class != StatusClass.COMPLETED or record.get("invalidated"):
             continue
         native = NativeOpenHISPort(path.parents[2] / "native", credentials_path=cfg.credentials, base_url=cfg.his_url)
-        binding = native._binding(run)
-        evidence = verified_closure(run)
-        fresh = deepcopy(run)
-        order = binding["orders"][evidence["order_id"]]
-        rows = native._read_valid_signed_order(binding, order) if order["native_ids"] else []
-        doc = native._client("doctor").post("/document/getContent", {"documentId": evidence["document_id"]})
-        for event in fresh["events"]:
-            if event.get("event") == "business_operation":
-                if event["operation"] == "note.attest":
-                    event["response"]["readback"] = doc
-                elif event["operation"] == DISPOSITION_OPERATION and event["response"].get("data", {}).get(
-                    "document_id"
-                ):
-                    # The disposition is its own locked document; read it again as well.
-                    event["response"]["readback"] = native._client("doctor").post(
-                        "/document/getContent", {"documentId": event["response"]["data"]["document_id"]}
-                    )
-                elif (
-                    event["operation"] == "order.attest"
-                    and event["response"]["data"].get("order_id") == evidence["order_id"]
-                ):
-                    event["response"]["readback"] = rows
-        if verified_closure(fresh) != evidence:
-            raise ValueError("Live signed ED record differs from the run evidence")
+        signed = verify_live_closure(native, run)
+        if run["scenario_design"] == DESIGN_V4:
+            result, _ = effective(run, pharmacy)
+            if result["status"] == "completed":
+                if observation_db is None:
+                    observation_db = IsolatedObservationDB(cfg.deploy)
+                verify_dispensing(native, observation_db, run, result, signed)
         observed += 1
     print(f"Live ED closures verified: {observed}")
     return observed
+
+
+def verify_live_closure(native, run):
+    binding = native._binding(run)
+    evidence = verified_closure(run)
+    fresh = deepcopy(run)
+    order = binding["orders"][evidence["order_id"]]
+    rows = native._read_valid_signed_order(binding, order) if order["native_ids"] else []
+    doc = native._client("doctor").post("/document/getContent", {"documentId": evidence["document_id"]})
+    for event in fresh["events"]:
+        if event.get("event") != "business_operation":
+            continue
+        if event["operation"] == "note.attest":
+            event["response"]["readback"] = doc
+        elif event["operation"] == DISPOSITION_OPERATION and event["response"]["data"].get("document_id"):
+            doc_id = event["response"]["data"]["document_id"]
+            event["response"]["readback"] = native._client("doctor").post(
+                "/document/getContent", {"documentId": doc_id}
+            )
+        elif event["operation"] == "order.attest" and event["response"]["data"].get("order_id") == evidence["order_id"]:
+            event["response"]["readback"] = rows
+    if verified_closure(fresh) != evidence:
+        raise ValueError("Live signed ED record differs from the run evidence")
+    return rows

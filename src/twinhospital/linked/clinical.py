@@ -25,6 +25,7 @@ from twinhospital.linked import (
     evidence_ledger,
     medication_names,
     medication_rationale,
+    native_pharmacy,
     response_contracts,
     scenario_design,
     soap_visit,
@@ -475,12 +476,16 @@ class LinkedEncounterRunner:
         verify_document_facts: bool = False,
         scenario_design: str | None = None,
         prescribing_diagnosis: str | None = None,
+        pharmacy_npc: bool = True,
     ) -> None:
         self.factory, self.backend = actor_factory, backend
         if prescribing_diagnosis is not None and prescribing_diagnosis not in soap_visit.PRESCRIBING_DIAGNOSES:
             raise ValueError("prescribing_diagnosis must be one of " + ", ".join(soap_visit.PRESCRIBING_DIAGNOSES))
         self.prescribing_diagnosis = prescribing_diagnosis
         self.scenario_design = scenario_design or emergency.DESIGN_V3
+        if not pharmacy_npc and self.scenario_design != emergency.DESIGN_V4:
+            raise ValueError("--no-pharmacy-npc requires emergency-v4")
+        self.pharmacy_npc = pharmacy_npc
         self.medication_directory = medication_directory
         self.output_dir = Path(output_dir) if output_dir else None
         if limits and set(limits) - set(DEFAULT_LIMITS):
@@ -581,6 +586,26 @@ class LinkedEncounterRunner:
 
 class _Execution:
     soa_clinician_facts: list[dict[str, Any]]
+
+    @classmethod
+    def for_closed_pharmacy(cls, run, backend):
+        """Reopen only the business-operation journal with the original assignment's idempotency scope."""
+        if run["status"] != "completed" or run["scenario_design"] != emergency.DESIGN_V4:
+            raise ValueError("Expected a closed emergency-v4 encounter")
+        execution = cls.__new__(cls)
+        execution.runner = LinkedEncounterRunner(None, backend, scenario_design=emergency.DESIGN_V4)
+        execution.emergency = True
+        execution.ed_prescribing_phase = "closed"
+        execution.context = {k: run[k] for k in ("case_id", "run_id", "config_id", "patient_id", "encounter_id")}
+        execution.prefix = "th_" + digest({**execution.context, "patient_id": None, "encounter_id": None})[:22]
+        (closed,) = (i for i, e in enumerate(run["events"]) if e["event"] == "ed_encounter_closed")
+        execution.events = run["events"][: closed + 1]
+        execution.request_sequence = sum(e["event"] == "business_request_intent" for e in execution.events)
+        execution.clock_id = "workflow_" + uuid.uuid4().hex
+        execution.clock_origin = time.monotonic()
+        execution.directory = None
+        execution.result = {"artifacts": {"ed_closure": run["artifacts"]["ed_closure"]}}
+        return execution
 
     def __init__(self, runner: LinkedEncounterRunner, case: dict[str, Any], run_id: str, config_id: str) -> None:
         self.runner, self.case = runner, runtime_case(case)
@@ -806,6 +831,8 @@ class _Execution:
         self.events.append(row)
         if not replayed:
             self.journal("events.jsonl", row)
+        if fields.get("operation") in native_pharmacy.OPERATORS:
+            return
         from twinhospital.linked.workflow_events import observe_event, update_resolutions
 
         issue = observe_event(row, self.events, self.result["artifacts"])
@@ -3940,6 +3967,78 @@ class _Execution:
             disposition=evidence["disposition"],
         )
 
+    def record_history_coverage(self, result):
+        result["history_query_counts"] = deepcopy(self.history_query_counts)
+        if self.history is not None:
+            result["history_coverage"] = {
+                "status": "bounded_selected_records_not_a_complete_chart_read",
+                "queried_page_count": len(self.history["queried_pages"]),
+                "retained_record_refs": sorted(
+                    {
+                        record["record_ref"]
+                        for entry in self.history["queried_pages"]
+                        for record in entry["page"]["records"]
+                    }
+                ),
+                "budget_exhausted_phases": [
+                    phase
+                    for phase, used in self.history_query_counts.items()
+                    if not self.continuous and used >= self.runner.limits["history_queries_per_phase"]
+                ],
+                "unread_page_cursors": [
+                    {"section": entry["page"]["section"], "next_offset": entry["page"]["next_offset"]}
+                    for entry in self.history["queried_pages"]
+                    if entry["page"].get("next_offset") is not None
+                ],
+                "unknown_is_not_negative": True,
+            }
+
+    def checkpoint_closed_encounter(self, accounts):
+        """Give close/fulfil a verified clinical result even if the process dies during a pharmacy write."""
+        if self.directory is None:
+            return
+        from twinhospital.linked.native_his import write_private
+        from twinhospital.linked.workflow_events import summarize
+
+        record = dict(self.result)
+        record.update(
+            status=AttemptStatus.COMPLETED.value,
+            workflow_complete=True,
+            native_complete=self.native_completion(),
+            ended_at=_utc(),
+            wall_seconds=time.monotonic() - self.clock_origin,
+            call_count=len(self.calls),
+            activity_count=len(self.activities),
+            activities=self.activities,
+            events=self.events,
+            calls=self.calls,
+            artifacts={**record["artifacts"], "transcript": self.transcript},
+            fulfilment={
+                "status": "not_completed",
+                "reason": "interrupted",
+                "message": "Clinical closure verified before pharmacy completion",
+                "write_accounts": accounts,
+            },
+        )
+        self.record_history_coverage(record)
+        if self.runner.continuation:
+            record["continuation"] = {
+                key: deepcopy(self.runner.continuation.data[key])
+                for key in ("policy", "segments", "interruptions", "started_at")
+            }
+        record["workflow_event_summary"] = summarize(record.get("workflow_issues", []), self.events)
+        record["measurements"] = scenario_design.measurements(record)
+        write_private(self.directory / "run.json", record, indent=None)
+
+    def native_completion(self):
+        native = [
+            e
+            for e in self.events
+            if e["event"] == "business_operation"
+            and (e["operation"] == "registration.create" or e["operation"].startswith(("order.", "note.", "payment.")))
+        ]
+        return bool(native and all(e["response"].get("native_effect") is True for e in native))
+
     def execute(
         self, function: Callable[..., Any], *, conditions: dict[str, Any], complete: bool = True
     ) -> dict[str, Any]:
@@ -3954,17 +4053,24 @@ class _Execution:
             function()
             self.result["status"] = AttemptStatus.COMPLETED.value
             self.result["workflow_complete"] = complete
-            operations = [e for e in self.events if e["event"] == "business_operation"]
-            native = [
-                e
-                for e in operations
-                if e["operation"] == "registration.create" or e["operation"].startswith(("order.", "note.", "payment."))
-            ]
-            self.result["native_complete"] = bool(
-                complete and native and all(e["response"].get("native_effect") is True for e in native)
-            )
+            self.result["native_complete"] = complete and self.native_completion()
             self.event("run_completed", native_complete=self.result["native_complete"])
         except KeyboardInterrupt:
+            if self.design == emergency.DESIGN_V4 and self.result["artifacts"].get("ed_closure"):
+                from twinhospital.linked.fulfilment import account_evidence
+
+                self.result.update(
+                    status=AttemptStatus.COMPLETED.value,
+                    workflow_complete=True,
+                    native_complete=self.native_completion(),
+                    fulfilment={
+                        "status": "not_completed",
+                        "reason": "interrupted",
+                        "message": "Operator interrupted pharmacy work",
+                        "write_accounts": account_evidence(self),
+                    },
+                )
+                raise
             self.result.update(
                 status=AttemptStatus.FAILED.value,
                 workflow_complete=False,
@@ -4092,30 +4198,7 @@ class _Execution:
                                     resolution_event_sequence=observation["sequence"],
                                     resolution_execution_segment=observation["execution_segment"],
                                 )
-            self.result["history_query_counts"] = deepcopy(self.history_query_counts)
-            if self.history is not None:
-                self.result["history_coverage"] = {
-                    "status": "bounded_selected_records_not_a_complete_chart_read",
-                    "queried_page_count": len(self.history["queried_pages"]),
-                    "retained_record_refs": sorted(
-                        {
-                            record["record_ref"]
-                            for entry in self.history["queried_pages"]
-                            for record in entry["page"]["records"]
-                        }
-                    ),
-                    "budget_exhausted_phases": [
-                        phase
-                        for phase, used in self.history_query_counts.items()
-                        if not self.continuous and used >= self.runner.limits["history_queries_per_phase"]
-                    ],
-                    "unread_page_cursors": [
-                        {"section": entry["page"]["section"], "next_offset": entry["page"]["next_offset"]}
-                        for entry in self.history["queried_pages"]
-                        if entry["page"].get("next_offset") is not None
-                    ],
-                    "unknown_is_not_negative": True,
-                }
+            self.record_history_coverage(self.result)
             self.result["artifacts"]["transcript"] = deepcopy(self.transcript)
             self.result["activities"] = deepcopy(self.activities)
             self.result["events"] = deepcopy(self.events)
@@ -4129,7 +4212,7 @@ class _Execution:
         return deepcopy(self.result)
 
     def write(self) -> None:
-        if self.runner.output_dir is None:
+        if self.directory is None:
             return
         directory = self.directory
 
@@ -4138,7 +4221,12 @@ class _Execution:
             path.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
             os.chmod(path, 0o600)
 
-        write("run.json", self.result)
+        if self.design == emergency.DESIGN_V4 and self.runner.pharmacy_npc:
+            from twinhospital.linked.native_his import write_private
+
+            write_private(directory / "run.json", self.result)
+        else:
+            write("run.json", self.result)
         # Appendix trace excludes dialogue, facts, native identifiers and raw backend bodies.
         summary = {
             k: self.result[k]

@@ -351,7 +351,7 @@ def verified_audits(run, *, policy, assisted):
     if run.get("scenario_design") == emergency.DESIGN_V4:
         from twinhospital.linked import v4_checks
 
-        if not all(v4_checks.execution_checks(run).values()):
+        if not all(v4_checks.execution_checks(run, v4_checks.CLINICAL_CHECKS).values()):
             raise ValueError("The cited note differs from its trace or locked readback.")
         return {
             **intake_audit,

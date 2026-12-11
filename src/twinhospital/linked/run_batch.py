@@ -24,7 +24,7 @@ from threading import Event, Lock
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from twinhospital.linked import batch_recovery, technical_attempts
+from twinhospital.linked import batch_recovery, emergency, technical_attempts
 from twinhospital.linked import scenario_design as scenarios
 from twinhospital.linked.camel_provider import MEMORY_POLICY, BudgetedCamelFactory
 from twinhospital.linked.campaign import admission_status, unadmitted_record, validate_window
@@ -355,6 +355,11 @@ def _settle_attempt(record, ref, profile, specification, recovery_policy, on_ano
             on_anomaly(terminal_anomaly(run, model_call_failures))
         if record["status"] == "completed":
             record["progression_checks"] = _acceptance_progression_checks(ref, record, profile, specification, run=run)
+            if specification.get("scenario_design") == emergency.DESIGN_V4:
+                from twinhospital.linked.v4_checks import PHARMACY_CHECKS
+
+                clinical = record["progression_checks"]
+                record["pharmacy_checks"] = {name: clinical.pop(name) for name in PHARMACY_CHECKS if name in clinical}
             if recovery_policy and not all(record["progression_checks"].values()):
                 record["invalidated"] = True
     except Exception as exc:
@@ -468,6 +473,8 @@ def execute_case(
                     diagnosis_mapping=getattr(args, "diagnosis_mapping", None),
                     credentials_path=args.his_credentials,
                     base_url=args.his_url,
+                    audit_accounts=expected["scenario_design"] == emergency.DESIGN_V4,
+                    observation_deploy=getattr(args, "observation_deploy", None),
                 )
             )
             if getattr(args, "active_native_capture", None) is not None:
@@ -478,7 +485,13 @@ def execute_case(
             if getattr(args, "his_interface", "native") == "fhir-r4":
                 from twinhospital.linked.fhir_his import fhir_workflow
 
-                interface = fhir_workflow(backend, case_id=case["case_id"], run_id=run_id)
+                interface = fhir_workflow(
+                    backend,
+                    case_id=case["case_id"],
+                    run_id=run_id,
+                    pharmacy_npc=expected["scenario_design"] == emergency.DESIGN_V4
+                    and not getattr(args, "no_pharmacy_npc", False),
+                )
             with interface as his:
                 runner = LinkedEncounterRunner(
                     factory,
@@ -491,6 +504,7 @@ def execute_case(
                     medication_names_only=getattr(args, "medication_names_only", False),
                     verify_document_facts=getattr(args, "verify_document_facts", False),
                     scenario_design=getattr(args, "scenario_design", None),
+                    pharmacy_npc=not getattr(args, "no_pharmacy_npc", False),
                     prescribing_diagnosis=getattr(args, "prescribing_diagnosis", None),
                     medication_directory=medication_directory,
                     historical_examples=getattr(args, "historical_examples", None),
@@ -1035,6 +1049,7 @@ def main() -> Any:
     )
     parser.add_argument("--mode", choices=("linked-acceptance",), default="linked-acceptance")
     parser.add_argument("--scenario-design", choices=scenarios.DESIGNS, default=scenarios.EMERGENCY_V3)
+    parser.add_argument("--no-pharmacy-npc", action="store_true")
     parser.add_argument(
         "--assignment-plan", type=Path, help="Repeat a frozen subset of prior whole-encounter assignments once each."
     )
@@ -1123,6 +1138,8 @@ def main() -> Any:
         help="Write the summary of a batch whose runner exited without one. Dispatches nothing.",
     )
     args = parser.parse_args()
+    if args.no_pharmacy_npc and args.scenario_design != emergency.DESIGN_V4:
+        parser.error("--no-pharmacy-npc requires emergency-v4")
     args.prescribing_diagnosis = args.prescribing_diagnosis or DEFAULT_PRESCRIBING_DIAGNOSIS
     args.workflow_policy_data = (
         validate_window(_read(args.workflow_policy), workers=args.workers, scenario_design=args.scenario_design)
@@ -1331,10 +1348,16 @@ def main() -> Any:
     if args.his_interface == "fhir-r4":
         from twinhospital.linked.fhir_his import interface_contract
 
-        specification["his_interface"] = interface_contract()
+        specification["his_interface"] = interface_contract(
+            pharmacy_npc=args.scenario_design == emergency.DESIGN_V4 and not args.no_pharmacy_npc
+        )
+    if args.scenario_design == emergency.DESIGN_V4:
+        specification.update(
+            pharmacy_npc=not args.no_pharmacy_npc,
+            pharmacy_his_url=args.his_url,
+            pharmacy_his_project=os.environ.get("TH_OPENHIS_PROJECT", "twinhospital-exp"),
+        )
     if scenarios.is_emergency(args.scenario_design):
-        from twinhospital.linked import emergency
-
         endpoint = emergency.ENDPOINT
         if args.medication_names_only:
             from twinhospital.linked.medication_names import ENDPOINT

@@ -58,6 +58,7 @@ Below, a bare module name such as `clinical.py` is in `src/twinhospital/linked/`
 3. `medication_names.sign_and_review()` binds each name to a recorded problem, or to the assigned diagnosis `t1` under `assigned`, and signs the names with the disposition. A name missing from the listed names is accepted if it is an exact catalogue name; any other name is looked up once, and the prescriber decides again. On approval it issues the order and records the disposition (`encounter.record_disposition`).
 4. `lock_note()` writes the Plan from the approved order and the disposition, then locks the note.
 5. `close_ed_encounter()` verifies the result (`soap_visit.verified_closure`).
+6. In v4, the cashier settles the signed medication charges. The dispensing pharmacist names the independent preparer, submits the reserved lots and dispenses. `fulfilment.py` verifies every line from OpenHIS. `--no-pharmacy-npc` disables this stage. A closed batch can finish eligible encounters with `twinhospital-run --config RUN fulfil`.
 
 `soap_visit.execution_checks` adds ten trace checks (`soap_visit.CHECKS`). V4 also verifies item citations, source links and physician edits. [Cited visit](study/EMERGENCY_V4.md)
 
