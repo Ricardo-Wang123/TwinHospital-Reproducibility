@@ -33,7 +33,7 @@ def test_v3_covers_all_workflows_once():
     assert len(profiles) == len(levels) == 27
     assert levels == set(product(*(design.WORKFLOWS[task] for task in tasks)))
     ed = {"encounter_setting": "emergency"}
-    assert design.DESIGNS == (design.EMERGENCY_V3,)
+    assert design.DESIGNS == (design.EMERGENCY_V3, emergency.DESIGN_V4)
     assert design.design_for(ed) == design.EMERGENCY_V3
     for retired in ("emergency-v1", "emergency-v2", "outpatient-v2"):
         with pytest.raises(ValueError):

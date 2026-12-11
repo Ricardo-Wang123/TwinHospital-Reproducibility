@@ -6,7 +6,8 @@ from collections.abc import Callable
 from typing import Any, Literal, Never, cast, overload
 
 DESIGN_V3 = "emergency-v3"
-DESIGNS = SOAP_DESIGNS = (DESIGN_V3,)
+DESIGN_V4 = "emergency-v4"
+DESIGNS = SOAP_DESIGNS = (DESIGN_V3, DESIGN_V4)
 DISPOSITIONS = ("admit", "discharge", "transfer", "observation", "other")
 ENDPOINT = "signed_ed_note_signed_medication_orders_and_documented_disposition"
 WINDOW_END = "signed_ed_note_readback"

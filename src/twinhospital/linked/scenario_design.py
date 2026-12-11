@@ -17,9 +17,9 @@ INTAKE_DIALOGUE_VERSION = "first_targeted_followup_v1"
 
 
 def design_for(case: dict[str, Any], requested: str | None = None) -> str:
-    if case.get("encounter_setting") != "emergency" or requested not in (None, EMERGENCY_V3):
-        raise ValueError("Expected an emergency-v3 ED case")
-    return EMERGENCY_V3
+    if case.get("encounter_setting") != "emergency" or requested not in (None, *DESIGNS):
+        raise ValueError("Expected a supported emergency ED case")
+    return requested or EMERGENCY_V3
 
 
 def is_emergency(design: str | None) -> bool:
