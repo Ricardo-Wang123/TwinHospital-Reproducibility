@@ -13,9 +13,9 @@ const SPRITES = ['patient', 'doctor', 'pharmacist', 'preconsult_ai', 'scribe', '
 const SPRITE_IDX = Object.fromEntries(SPRITES.map((r, i) => [r, i]));
 const TOOLS = new Set(['preconsult_ai', 'scribe', 'rx_ai']);
 const FACTORS = [
-  {key: 'A', name: '问诊', short: ['直接问诊', '诊前读报告', '诊中读报告'], full: ['医生直接问诊', '问诊前先读预问诊报告', '首轮追问后再读预问诊报告']},
-  {key: 'B', name: '病历', short: ['医生自写', '摘要交 AI', '对话交 AI'], full: ['医生自己写 S/O/A', '医生口述摘要，文书 AI 成稿', '完整对话加医生补充，文书 AI 成稿']},
-  {key: 'C', name: '开药', short: ['医生自开', 'AI 先拟', '医生先拟'], full: ['医生独立开药', '处方 AI 先拟，医生决定', '医生先拟，处方 AI 给建议']},
+  {key: 'A', name: '问诊', short: ['直接', '诊前报告', '诊中报告'], full: ['医生直接问诊', '问诊前先读预问诊报告', '首轮追问后再读预问诊报告']},
+  {key: 'B', name: '病历', short: ['自写', '摘要 AI', '对话 AI'], full: ['医生自己写 S/O/A', '医生口述摘要，文书 AI 成稿', '完整对话加医生补充，文书 AI 成稿']},
+  {key: 'C', name: '开药', short: ['自开', 'AI 先拟', '医先拟'], full: ['医生独立开药', '处方 AI 先拟，医生决定', '医生先拟，处方 AI 给建议']},
 ];
 const STAGES = [
   {key: 'registration', name: '挂号接诊', note: '挂号、排队、医生读开诊摘要'},
@@ -183,7 +183,6 @@ function proof(F, e) {
   return ['', ''];
 }
 
-// Places where the patient and the physician stand after event k.
 function sceneAt(F, k) {
   let patient = 'door', left = false;
   for (let i = 0; i <= k; i++) {
@@ -199,6 +198,7 @@ function spotOf(scene, role) { return scene[role] || FIXED[role]; }
 // ---- state -------------------------------------------------------------------------------------------------
 let cur = null, cursor = 0, epoch = 0, running = [], shown = {}, playing = false, playToken = 0, speed = 1;
 let marks = [], overlay = null, followCam = false, pinnedRoom = null, activeRoom = null;
+let manualCam = {s: 1, x: 0, y: 0, active: false};
 const actorNodes = {};
 
 function buildActors() {
@@ -257,27 +257,80 @@ function cancelRunning() {
   for (const n of Object.values(actorNodes)) n.classList.remove('walking');
 }
 
-// Camera focus: smoothly zooms stageInner onto a room without ever revealing out-of-bounds edges.
-function applyCamera() {
+// Camera system: supports Director Follow, Room Pin, AND Free Wheel Zoom + Drag Pan.
+function clampShift(s, v) { const lim = 50 * Math.max(0, 1 - 1 / s); return Math.max(-lim, Math.min(lim, v)); }
+function setCamTransform(s, x, y) {
   const inner = q('stageInner');
-  const target = pinnedRoom || (followCam ? activeRoom : null);
-  const pos = target && ROOM_GLOW[target];
+  inner.style.setProperty('--cam-s', s.toFixed(3));
+  inner.style.setProperty('--cam-x', clampShift(s, x).toFixed(2) + '%');
+  inner.style.setProperty('--cam-y', clampShift(s, y).toFixed(2) + '%');
+  q('resetcam').textContent = Math.round(s * 100) + '%';
+}
+function applyCamera() {
   document.querySelectorAll('.rooms button').forEach(b => b.classList.toggle('pinned', b.dataset.room === pinnedRoom));
-  if (!pos) {
-    inner.style.setProperty('--cam-s', '1');
-    inner.style.setProperty('--cam-x', '0%');
-    inner.style.setProperty('--cam-y', '0%');
+  if (manualCam.active) {
+    setCamTransform(manualCam.s, manualCam.x, manualCam.y);
     return;
   }
-  const s = CAM_ZOOM, maxShift = 50 * (1 - 1 / s);
-  const dx = Math.max(-maxShift, Math.min(maxShift, 50 - pos.x));
-  const dy = Math.max(-maxShift, Math.min(maxShift, 50 - pos.y));
-  inner.style.setProperty('--cam-s', String(s));
-  inner.style.setProperty('--cam-x', dx.toFixed(2) + '%');
-  inner.style.setProperty('--cam-y', dy.toFixed(2) + '%');
+  const target = pinnedRoom || (followCam ? activeRoom : null);
+  const pos = target && ROOM_GLOW[target];
+  if (!pos) { setCamTransform(1, 0, 0); return; }
+  setCamTransform(CAM_ZOOM, 50 - pos.x, 50 - pos.y);
+}
+function resetCamera() {
+  manualCam = {s: 1, x: 0, y: 0, active: false};
+  pinnedRoom = null;
+  if (followCam) { followCam = false; q('camtoggle').setAttribute('aria-pressed', 'false'); q('camtoggle').textContent = '◎ 跟随镜头'; }
+  applyCamera();
 }
 
-// Point on an actor (or a named spot) in stage-inner percentages [0..100], invariant to CSS camera zoom.
+// Free Pan & Wheel Zoom on #ward
+(function initPanZoom() {
+  const ward = q('ward'), inner = q('stageInner');
+  let drag = null;
+  ward.addEventListener('wheel', ev => {
+    if (!ev.ctrlKey && !ev.shiftKey && Math.abs(ev.deltaY) < 1) return;
+    ev.preventDefault();
+    const curS = manualCam.active ? manualCam.s : parseFloat(getComputedStyle(inner).getPropertyValue('--cam-s')) || 1;
+    const curX = manualCam.active ? manualCam.x : parseFloat(getComputedStyle(inner).getPropertyValue('--cam-x')) || 0;
+    const curY = manualCam.active ? manualCam.y : parseFloat(getComputedStyle(inner).getPropertyValue('--cam-y')) || 0;
+    const factor = ev.deltaY < 0 ? 1.14 : 1 / 1.14;
+    const nextS = Math.max(1, Math.min(2.4, curS * factor));
+    followCam = false; pinnedRoom = null;
+    q('camtoggle').setAttribute('aria-pressed', 'false'); q('camtoggle').textContent = '◎ 跟随镜头';
+    if (nextS <= 1.02) { manualCam = {s: 1, x: 0, y: 0, active: false}; applyCamera(); return; }
+    manualCam = {s: nextS, x: clampShift(nextS, curX), y: clampShift(nextS, curY), active: true};
+    applyCamera();
+  }, {passive: false});
+  ward.addEventListener('pointerdown', ev => {
+    if (ev.button !== 0 || ev.target.closest('button, a')) return;
+    const s = manualCam.active ? manualCam.s : parseFloat(getComputedStyle(inner).getPropertyValue('--cam-s')) || 1;
+    if (s <= 1.02) return;
+    const x = manualCam.active ? manualCam.x : parseFloat(getComputedStyle(inner).getPropertyValue('--cam-x')) || 0;
+    const y = manualCam.active ? manualCam.y : parseFloat(getComputedStyle(inner).getPropertyValue('--cam-y')) || 0;
+    drag = {id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, x, y, s};
+    ward.setPointerCapture(ev.pointerId);
+    ward.classList.add('dragging'); inner.classList.add('dragging');
+  });
+  ward.addEventListener('pointermove', ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const frame = q('stageFrame').getBoundingClientRect();
+    const dx = (ev.clientX - drag.sx) / (frame.width * drag.s) * 100;
+    const dy = (ev.clientY - drag.sy) / (frame.height * drag.s) * 100;
+    followCam = false; pinnedRoom = null;
+    q('camtoggle').setAttribute('aria-pressed', 'false'); q('camtoggle').textContent = '◎ 跟随镜头';
+    manualCam = {s: drag.s, x: clampShift(drag.s, drag.x + dx), y: clampShift(drag.s, drag.y + dy), active: true};
+    applyCamera();
+  });
+  function endDrag(ev) {
+    if (!drag || ev.pointerId !== drag.id) return;
+    drag = null; ward.classList.remove('dragging'); inner.classList.remove('dragging');
+  }
+  ward.addEventListener('pointerup', endDrag);
+  ward.addEventListener('pointercancel', endDrag);
+  ward.addEventListener('dblclick', ev => { if (!ev.target.closest('button, a')) resetCamera(); });
+})();
+
 function pointPct(ref, where) {
   if (ref.startsWith('spot:')) { const p = SPOT[ref.slice(5)]; return {x: p[0], y: p[1]}; }
   const box = q('stageInner').getBoundingClientRect();
@@ -371,9 +424,8 @@ function setRoomGlow(room, t) {
   g.classList.add('on');
   applyCamera();
 }
-function hideOverlays() { q('bubble').hidden = true; q('packet').hidden = true; q('trail').replaceChildren(); overlay = null; }
+function hideOverlays() { q('bubble').hidden = true; q('packet').hidden = true; q('histicker').hidden = true; q('trail').replaceChildren(); overlay = null; }
 
-// Bubble and trail for event k, drawn once the actors stand still.
 function showOverlay(F, k) {
   const e = F.es[k], h = handoff(F, e);
   h.tone = tone(e);
@@ -381,8 +433,14 @@ function showOverlay(F, k) {
   if (speaker) showBubble(speaker, label(F, e) + (e.kind === 'his' && e.verified ? ' ✓' : ''), h.tone);
   const activeSpot = speaker && shown[speaker] ? shown[speaker] : (h.to && shown[h.to]);
   setRoomGlow(activeSpot ? SPOT_ROOM[activeSpot] : null, h.tone);
-  q('ward').classList.toggle('his-pulse', e.kind === 'his' || e.act === 'ed_encounter_closed');
-  const rippleRole = (e.kind === 'his' || e.act === 'ed_encounter_closed') ? 'his' : (isChange(e) ? speaker : null);
+  const isHis = e.kind === 'his' || e.act === 'ed_encounter_closed';
+  q('ward').classList.toggle('his-pulse', isHis);
+  const ticker = q('histicker');
+  if (isHis) {
+    ticker.textContent = e.act === 'ed_encounter_closed' ? '✓ OpenHIS 闭环回读通过' : '✓ OpenHIS · ' + e.act + ' · #' + e.seq;
+    ticker.hidden = false;
+  } else ticker.hidden = true;
+  const rippleRole = isHis ? 'his' : (isChange(e) ? speaker : null);
   if ((h.from && h.to && h.from !== h.to) || rippleRole) drawTrail(h, false, rippleRole);
   overlay = {k, h, rippleRole};
   return h;
@@ -400,7 +458,7 @@ function buildFactors() {
       b.onclick = () => { const lv = cur.lv.slice(); lv[fi] = li + 1; const id = `A${lv[0]}-B${lv[1]}-C${lv[2]}`; const st = cur.es[cursor].stage; go(id, FLOWS[id].starts[st]); };
       seg.append(b);
     });
-    row.append(el('span', 'flabel', f.key + ' ' + f.name), seg); q('factors').append(row);
+    row.append(el('span', 'flabel', f.key), seg); q('factors').append(row);
   });
 }
 function buildStepper(F) {
@@ -462,21 +520,20 @@ function buildMatrix() {
         bt.style.setProperty('--pct', Math.max(22, Math.round(F.es.length / maxSteps * 100)) + '%');
         bt.title = id + ' · 药审 ' + F.reviews + ' 轮' + (F.returns ? '，药师退回 ' + F.returns + ' 次' : '') + (F.noteBack ? '，病历退修 ' + F.noteBack + ' 次' : '') + ' · 共 ' + F.es.length + ' 步';
         bt.setAttribute('aria-label', bt.title);
-        bt.onclick = () => { go(id, 0); q('flowname').scrollIntoView({block: 'start', behavior: reduceMotion ? 'auto' : 'smooth'}); };
+        bt.onclick = () => { go(id, 0); q('theater').scrollIntoView({block: 'start', behavior: reduceMotion ? 'auto' : 'smooth'}); };
         grid.append(bt);
       }
     }
     card.append(grid); q('matrix').append(card);
   }
 }
-// The optional full-record page takes the anchor #flow/WORKFLOW/STAGE.
 function href(F, stage) { return RAW.recordPage ? RAW.recordPage + '#flow/' + F.id + '/' + stage : ''; }
 
 function setFlow(id) {
   stopPlay(); cancelRunning(); hideOverlays();
   cur = FLOWS[id] || FLOWS['A3-B2-C1']; const F = cur;
   q('flowname').textContent = F.id;
-  q('runstat').textContent = F.es.length + ' 步 · OpenHIS 操作 ' + F.hisTotal + ' 项全部回读 · 药审 ' + F.reviews + ' 轮' + (F.returns ? '（退回 ' + F.returns + ' 次）' : '') + (F.disposition ? ' · 去向 ' + DISPOSITION[F.disposition] : '');
+  q('runstat').textContent = F.es.length + ' 步 · OpenHIS ' + F.hisTotal + ' 项全回读 · 药审 ' + F.reviews + ' 轮' + (F.returns ? '（退回 ' + F.returns + '）' : '') + (F.disposition ? ' · ' + DISPOSITION[F.disposition] : '');
   q('full').href = href(F, 'registration');
   document.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', String(F.lv[+b.dataset.f] === +b.dataset.l)));
   document.querySelectorAll('[data-flow]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.flow === F.id)));
@@ -498,26 +555,18 @@ function showPrescriptionChange(event) {
   box.replaceChildren();
   box.hidden = !isReturn(event);
   if (box.hidden) return;
-
   const change = event.prescription_change;
-  if (!change) {
-    box.append(el('p', null, '此回放缺少两版签署药单的对照数据。'));
-    return;
-  }
+  if (!change) { box.append(el('p', null, '此回放缺少两版签署药单的对照数据。')); return; }
   const version = change.from_version;
   box.append(el('h4', null, `退回后重签 · 第 ${version} 版 → 第 ${version + 1} 版`));
-  if (!change.added.length && !change.removed.length) {
-    box.append(el('p', null, '两版签署的药名相同。'));
-    return;
-  }
+  if (!change.added.length && !change.removed.length) { box.append(el('p', null, '两版签署的药名相同。')); return; }
   const groups = el('dl');
   for (const [key, labelText] of [['added', '新增'], ['removed', '移除']]) {
     const names = change[key];
     if (!names.length) continue;
     const list = el('ul');
     for (const name of names) list.append(el('li', null, name));
-    const value = el('dd');
-    value.append(list);
+    const value = el('dd'); value.append(list);
     groups.append(el('dt', key, labelText), value);
   }
   box.append(groups);
@@ -533,7 +582,7 @@ function updateChrome(F, k, flash) {
     li.firstChild.style.setProperty('--fill', si === e.stage ? ((k - a + 1) / (b - a) * 100) + '%' : '0%');
     if (si === e.stage) li.firstChild.setAttribute('aria-current', 'step'); else li.firstChild.removeAttribute('aria-current');
   });
-  const card = q('stagecard'); card.replaceChildren(el('small', null, '当前阶段 · 第 ' + (k + 1) + ' / ' + n + ' 步'), el('strong', null, STAGES[e.stage].name), el('span', null, levelText(F, e.stage)));
+  const card = q('stagecard'); card.replaceChildren(el('small', null, '第 ' + (k + 1) + ' / ' + n + ' 步'), el('strong', null, STAGES[e.stage].name), el('span', null, levelText(F, e.stage)));
   if (e.who === 'system') card.append(el('em', null, '流程：' + label(F, e)));
   if (flash && !reduceMotion) { card.classList.remove('flash'); void card.offsetWidth; card.classList.add('flash'); }
   const answers = done.filter(x => x.act === 'answer').length, back = done.filter(x => x.act === 'note_returned_for_revision').length;
@@ -546,7 +595,7 @@ function updateChrome(F, k, flash) {
   const h = handoff(F, e), [pt, pc] = proof(F, e);
   q('stepcard').className = 'card ' + t;
   q('stagechip').textContent = STAGES[e.stage].name;
-  q('seq').textContent = '第 ' + (k + 1) + ' / ' + n + ' 步 · 日志 #' + e.seq;
+  q('seq').textContent = '第 ' + (k + 1) + ' / ' + n + ' 步 · #' + e.seq;
   const avatar = q('roleavatar');
   if (SPRITE_IDX[e.who] !== undefined) {
     avatar.className = 'roleavatar';
@@ -578,7 +627,7 @@ function updateChrome(F, k, flash) {
   const m = marks[k], ph = q('playhead');
   if (m) {
     ph.style.left = (m.offsetLeft + m.offsetWidth / 2) + 'px';
-    const box = q('railbox'), lab = 112, x = m.offsetLeft;
+    const box = q('railbox'), lab = 116, x = m.offsetLeft;
     if (x + m.offsetWidth > box.scrollLeft + box.clientWidth - 8) box.scrollLeft = x + m.offsetWidth - box.clientWidth + 40;
     else if (x < box.scrollLeft + lab + 4) box.scrollLeft = Math.max(0, x - lab - 30);
   }
@@ -591,7 +640,6 @@ function updateChrome(F, k, flash) {
   try { history.replaceState(null, '', '#' + F.id + '/' + (k + 1)); } catch (err) { /* file pages may refuse */ }
 }
 
-// ---- rendering one step --------------------------------------------------------------------------------------
 async function render(k, opts = {}) {
   const F = cur, my = ++epoch;
   k = Math.max(0, Math.min(F.es.length - 1, k));
@@ -611,8 +659,7 @@ async function render(k, opts = {}) {
     q('trail').classList.add('settled');
   } else if (h.from && h.to && h.from !== h.to) q('trail').classList.add('settled');
 }
-function redraw() { if (!cur) return; const k = cursor; if (overlay && overlay.k === k && !running.length) { hideOverlays(); showOverlay(cur, k); q('trail').classList.add('settled'); } syncSide(); }
-function syncSide() { const side = q('side'); side.style.height = innerWidth > 1060 ? q('ward').getBoundingClientRect().height + 'px' : 'auto'; }
+function redraw() { if (!cur) return; const k = cursor; if (overlay && overlay.k === k && !running.length) { hideOverlays(); showOverlay(cur, k); q('trail').classList.add('settled'); } }
 
 function setPlayLabel() { q('play').textContent = playing ? '⏸ 暂停' : '▶ 播放'; q('play').setAttribute('aria-pressed', String(playing)); }
 function stopPlay() { playing = false; playToken++; setPlayLabel(); }
@@ -630,7 +677,7 @@ async function play() {
 function togglePlay() { if (playing) stopPlay(); else play(); }
 function toggleFollowCam() {
   followCam = !followCam;
-  if (followCam) pinnedRoom = null;
+  if (followCam) { pinnedRoom = null; manualCam.active = false; }
   q('camtoggle').setAttribute('aria-pressed', String(followCam));
   q('camtoggle').textContent = followCam ? '◎ 退出跟随' : '◎ 跟随镜头';
   applyCamera();
@@ -639,8 +686,25 @@ function toggleTheme() {
   const dark = document.documentElement.dataset.theme !== 'dark';
   document.documentElement.dataset.theme = dark ? 'dark' : '';
   q('themetoggle').setAttribute('aria-pressed', String(dark));
-  q('themetoggle').textContent = dark ? '学术亮色' : '剧场暗色';
+  q('themetoggle').textContent = dark ? '日间院区' : '夜班剧场';
 }
+function toggleDrawer() {
+  const closed = q('theater').classList.toggle('drawer-closed');
+  q('drawertoggle').setAttribute('aria-pressed', String(!closed));
+  q('drawertoggle').textContent = closed ? '检视面板' : '收起面板';
+  setTimeout(redraw, 360);
+}
+function toggleFullscreen() {
+  const th = q('theater');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else if (th.requestFullscreen) th.requestFullscreen().catch(() => {});
+}
+document.addEventListener('fullscreenchange', () => {
+  const on = !!document.fullscreenElement;
+  q('fstoggle').setAttribute('aria-pressed', String(on));
+  q('fstoggle').textContent = on ? '退出全屏' : '全屏';
+  setTimeout(redraw, 120);
+});
 
 q('play').onclick = togglePlay;
 q('prev').onclick = () => { stopPlay(); render(cursor - 1); };
@@ -649,12 +713,16 @@ q('restart').onclick = () => { stopPlay(); render(0); };
 q('scrub').oninput = () => { stopPlay(); render(+q('scrub').value); };
 q('speed').onchange = () => { speed = +q('speed').value; };
 q('camtoggle').onclick = toggleFollowCam;
+q('resetcam').onclick = resetCamera;
 q('themetoggle').onclick = toggleTheme;
+q('drawertoggle').onclick = toggleDrawer;
+q('fstoggle').onclick = toggleFullscreen;
 q('returned').onclick = () => { stopPlay(); render(cur.es.findIndex(isReturn)); };
 q('closed').onclick = () => { stopPlay(); render(cur.es.findIndex(e => e.act === 'ed_encounter_closed')); };
 document.querySelectorAll('.rooms button').forEach(btn => {
   btn.onclick = () => {
     const r = btn.dataset.room;
+    manualCam.active = false;
     pinnedRoom = pinnedRoom === r ? null : r;
     if (pinnedRoom && followCam) {
       followCam = false;
@@ -674,9 +742,11 @@ document.addEventListener('keydown', ev => {
   else if (ev.key === 'Home') { ev.preventDefault(); stopPlay(); render(0); }
   else if (ev.key === 'End') { ev.preventDefault(); stopPlay(); render(cur.es.length - 1); }
   else if (ev.key === 'f' || ev.key === 'F') { ev.preventDefault(); toggleFollowCam(); }
+  else if (ev.key === 'i' || ev.key === 'I') { ev.preventDefault(); toggleDrawer(); }
+  else if (ev.key === 'z' || ev.key === 'Z') { ev.preventDefault(); toggleFullscreen(); }
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopPlay(); });
-new ResizeObserver(() => redraw()).observe(q('ward'));
+new ResizeObserver(() => redraw()).observe(q('stageFrame'));
 
 function fromHash() {
   const [r, step] = decodeURIComponent(location.hash.slice(1)).split('/');

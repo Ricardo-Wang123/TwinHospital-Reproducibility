@@ -1,186 +1,184 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__SHA__'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
-<title>TwinHospital · 虚拟急诊仿真回放</title>
+<title>TwinHospital · 沉浸式虚拟急诊剧场</title>
 <style>
 :root{--sprites:url("__SPRITES__")}
 __STYLE__
 </style>
 </head>
 <body>
-<nav class="masthead-bar" aria-label="页面导航">
-  <div class="shell bar-inner">
-    <div class="wordmark">
-      <span class="brandmark" aria-hidden="true"></span>
-      <span class="wm-name">TwinHospital</span>
-      <span class="wm-sep" aria-hidden="true">/</span>
-      <span class="wm-sub">Interactive ED Replay</span>
+<nav class="masthead-bar" aria-label="顶栏控制">
+  <div class="bar-inner">
+    <div class="bar-left">
+      <div class="wordmark">
+        <span class="brandmark" aria-hidden="true"></span>
+        <span class="wm-name">TwinHospital</span>
+      </div>
+      <span id="flowname" class="flowpill" title="当前工作流组合"></span>
+      <div id="factors" class="factors" role="group" aria-label="选择工作流：分别选 A、B、C 的条件"></div>
     </div>
     <div class="topactions">
-      <button id="themetoggle" type="button" class="topbtn" aria-pressed="false" title="切换学术亮色与剧场暗色">剧场暗色</button>
-      <a id="full" class="toplink" target="_blank" rel="noopener">完整病历记录 ↗</a>
+      <button id="themetoggle" type="button" class="topbtn" aria-pressed="true" title="切换夜班剧场与日间院区光影">日间院区</button>
+      <button id="drawertoggle" type="button" class="topbtn" aria-pressed="false" title="展开或收起右侧检视面板（快捷键 I）">检视面板</button>
+      <button id="fstoggle" type="button" class="topbtn" aria-pressed="false" title="进入或退出全屏剧场（快捷键 Z）">全屏</button>
+      <a id="full" class="toplink" target="_blank" rel="noopener">完整病历 ↗</a>
     </div>
   </div>
 </nav>
 
-<header class="editorial-head">
-  <div class="shell head-grid">
-    <div class="head-copy">
-      <h1>真实 HIS 数据流下的急诊多智能体仿真回放</h1>
-      <p class="dek">在同一病例上对照 3 × 3 × 3 共 27 种人机协作拓扑，逐步检视患者、医生、药师、三类 AI 工具的交互轨迹与 OpenHIS 读写闭环。</p>
-    </div>
-    <div class="head-flow">
-      <div class="flow-id-row">
-        <span id="flowname" class="flowcode"></span>
-      </div>
-      <p id="runstat" class="runstat"></p>
-    </div>
-  </div>
-</header>
-
-<main class="shell">
-<section class="workbench" aria-labelledby="flowname">
-  <div class="factorbar">
-    <div id="factors" class="factors" role="group" aria-label="选择工作流：分别选 A、B、C 的条件"></div>
-  </div>
-  <ol id="stepper" class="stepper" aria-label="就诊阶段，点击跳到该阶段开头"></ol>
-  <div class="ctrl" role="toolbar" aria-label="回放控制">
-    <div class="ctrlgroup">
-      <button id="restart" type="button" class="iconbtn" title="回到第一步（Home）" aria-label="回到第一步">⏮</button>
-      <button id="prev" type="button" title="上一步（←）">上一步</button>
-      <button id="play" type="button" class="primary" title="播放或暂停（空格）">▶ 播放</button>
-      <button id="next" type="button" title="下一步（→）">下一步</button>
-    </div>
-    <label class="speed">倍速 <select id="speed" aria-label="播放速度"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
-    <div class="scrubwrap">
-      <input id="scrub" type="range" min="0" step="1" value="0" aria-label="定位到某一步">
-      <span id="pos" class="pos" aria-hidden="true"></span>
-    </div>
-    <div class="ctrlgroup jumps">
-      <button id="camtoggle" type="button" class="jump cambtn" aria-pressed="false" title="平滑放大聚焦当前活跃房间（快捷键 F）">◎ 跟随镜头</button>
-      <button id="returned" type="button" class="jump warnbtn">↩ 药师退回</button>
-      <button id="closed" type="button" class="jump okbtn">✓ 闭环回读</button>
-    </div>
-  </div>
-
-  <div class="wardgrid">
-    <figure class="stagefig">
-      <div class="ward" id="ward" role="group" aria-label="示意急诊楼层：角色按日志顺序行动，发光弧线表示交接与数据写入">
-        <div class="stage-inner" id="stageInner">
-          <img class="floor" src="__FLOOR__" alt="">
-          <svg id="ambient" class="ambient" viewBox="0 0 1672 941" preserveAspectRatio="none" aria-hidden="true">
-            <defs>
-              <linearGradient id="ecgGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color="#3ce896" stop-opacity=".18"/>
-                <stop offset="72%" stop-color="#58ffb0" stop-opacity=".95"/>
-                <stop offset="100%" stop-color="#d2ffea" stop-opacity="1"/>
-              </linearGradient>
-            </defs>
-            <g class="ecg-group">
-              <path class="ecg-line" d="M533 333 L539 333 L541 330 L543 336 L545 325 L547 338 L549 332 L554 333 L556 331 L560 333"/>
-              <path class="spo2-line" d="M533 343 Q537 339 540 343 T548 343 T556 343 L560 342"/>
-            </g>
-            <g class="rack-leds">
-              <rect class="led d1" x="1460" y="446" width="5" height="2.4" rx="1"/>
-              <rect class="led d2" x="1474" y="462" width="6" height="2.4" rx="1"/>
-              <rect class="led d3" x="1463" y="476" width="7" height="2.4" rx="1"/>
-              <rect class="led d4" x="1467" y="505" width="9" height="2.6" rx="1"/>
-              <rect class="led d2" x="1460" y="524" width="6" height="2.4" rx="1"/>
-              <rect class="led d1" x="1471" y="538" width="8" height="2.4" rx="1"/>
-              <rect class="led d3" x="1518" y="446" width="6" height="2.4" rx="1"/>
-              <rect class="led d1" x="1528" y="462" width="7" height="2.4" rx="1"/>
-              <rect class="led d4" x="1516" y="476" width="8" height="2.4" rx="1"/>
-              <rect class="led d2" x="1523" y="505" width="9" height="2.6" rx="1"/>
-              <rect class="led d3" x="1517" y="524" width="7" height="2.4" rx="1"/>
-              <rect class="led d1" x="1529" y="538" width="6" height="2.4" rx="1"/>
-              <rect class="led d2" x="1576" y="492" width="5" height="2.4" rx="1"/>
-              <rect class="led d4" x="1583" y="522" width="6" height="2.4" rx="1"/>
-              <rect class="led d1" x="1596" y="556" width="6" height="2.4" rx="1"/>
-              <rect class="led d3" x="1601" y="586" width="5" height="2.4" rx="1"/>
-            </g>
-          </svg>
-          <div id="roomglow" class="roomglow" aria-hidden="true"></div>
-          <svg id="trail" viewBox="0 0 1672 941" preserveAspectRatio="none" aria-hidden="true"></svg>
-          <div class="rooms" aria-hidden="true">
-            <button type="button" data-room="triage" style="left:14.2%;top:20.2%" title="点击聚焦分诊台">分诊台</button>
-            <button type="button" data-room="consult" style="left:37.2%;top:22.8%" title="点击聚焦诊室">诊室</button>
-            <button type="button" data-room="doc" style="left:56%;top:3.8%" title="点击聚焦文书台">文书台</button>
-            <button type="button" data-room="pharmacy" style="left:69.5%;top:28.2%" title="点击聚焦药房">药房</button>
-            <button type="button" data-room="his" style="left:90.2%;top:34.2%" title="点击聚焦 OpenHIS 机房">机房 · OpenHIS</button>
-            <button type="button" data-room="entrance" style="left:50%;top:96.8%" title="点击聚焦急诊入口">急诊入口</button>
-          </div>
-          <div id="actors"></div>
-          <div id="packet" class="packet" hidden></div>
-          <div id="bubble" class="bubble" hidden></div>
+<section class="theater drawer-closed" id="theater" aria-label="沉浸式急诊剧场">
+  <div class="ward" id="ward" role="group" aria-label="交互式急诊建筑剖面：滚轮缩放，拖拽漫游，双击复位">
+    <div class="stage-frame" id="stageFrame">
+      <div class="stage-inner" id="stageInner">
+        <img class="floor floor-day" src="__FLOOR__" alt="">
+        <img class="floor floor-night" src="__FLOORNIGHT__" alt="">
+        <svg id="ambient" class="ambient" viewBox="0 0 1672 941" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="ecgGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#3ce896" stop-opacity=".18"/>
+              <stop offset="72%" stop-color="#58ffb0" stop-opacity=".95"/>
+              <stop offset="100%" stop-color="#d2ffea" stop-opacity="1"/>
+            </linearGradient>
+          </defs>
+          <g class="ecg-group">
+            <path class="ecg-line" d="M533 333 L539 333 L541 330 L543 336 L545 325 L547 338 L549 332 L554 333 L556 331 L560 333"/>
+            <path class="spo2-line" d="M533 343 Q537 339 540 343 T548 343 T556 343 L560 342"/>
+          </g>
+          <g class="rack-leds">
+            <rect class="led d1" x="1460" y="446" width="5" height="2.4" rx="1"/>
+            <rect class="led d2" x="1474" y="462" width="6" height="2.4" rx="1"/>
+            <rect class="led d3" x="1463" y="476" width="7" height="2.4" rx="1"/>
+            <rect class="led d4" x="1467" y="505" width="9" height="2.6" rx="1"/>
+            <rect class="led d2" x="1460" y="524" width="6" height="2.4" rx="1"/>
+            <rect class="led d1" x="1471" y="538" width="8" height="2.4" rx="1"/>
+            <rect class="led d3" x="1518" y="446" width="6" height="2.4" rx="1"/>
+            <rect class="led d1" x="1528" y="462" width="7" height="2.4" rx="1"/>
+            <rect class="led d4" x="1516" y="476" width="8" height="2.4" rx="1"/>
+            <rect class="led d2" x="1523" y="505" width="9" height="2.6" rx="1"/>
+            <rect class="led d3" x="1517" y="524" width="7" height="2.4" rx="1"/>
+            <rect class="led d1" x="1529" y="538" width="6" height="2.4" rx="1"/>
+            <rect class="led d2" x="1576" y="492" width="5" height="2.4" rx="1"/>
+            <rect class="led d4" x="1583" y="522" width="6" height="2.4" rx="1"/>
+            <rect class="led d1" x="1596" y="556" width="6" height="2.4" rx="1"/>
+            <rect class="led d3" x="1601" y="586" width="5" height="2.4" rx="1"/>
+          </g>
+        </svg>
+        <div id="roomglow" class="roomglow" aria-hidden="true"></div>
+        <svg id="trail" viewBox="0 0 1672 941" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div class="rooms" aria-hidden="true">
+          <button type="button" data-room="triage" style="left:14.2%;top:20.2%" title="点击聚焦分诊台">分诊台</button>
+          <button type="button" data-room="consult" style="left:37.2%;top:22.8%" title="点击聚焦诊室">诊室</button>
+          <button type="button" data-room="doc" style="left:56%;top:3.8%" title="点击聚焦文书台">文书台</button>
+          <button type="button" data-room="pharmacy" style="left:69.5%;top:28.2%" title="点击聚焦药房">药房</button>
+          <button type="button" data-room="his" style="left:90.2%;top:34.2%" title="点击聚焦 OpenHIS 机房">机房 · OpenHIS</button>
+          <button type="button" data-room="entrance" style="left:50%;top:96.8%" title="点击聚焦急诊入口">急诊入口</button>
         </div>
-        <div class="vignette" aria-hidden="true"></div>
-        <div id="hud" class="hud" aria-hidden="true"></div>
-        <div id="stagecard" class="stagecard" aria-hidden="true"></div>
-        <div class="wardfoot">交互式建筑剖面 · 点击任意房牌可局部聚焦，按 F 切换跟随镜头</div>
+        <div id="actors"></div>
+        <div id="packet" class="packet" hidden></div>
+        <div id="bubble" class="bubble" hidden></div>
+        <div id="histicker" class="histicker" hidden aria-hidden="true"></div>
       </div>
-    </figure>
+    </div>
+    <div class="vignette" aria-hidden="true"></div>
+  </div>
 
-    <aside class="side" id="side" aria-label="当前步骤解析">
-      <div class="card" id="stepcard" aria-live="polite">
-        <div class="cardtop"><span id="stagechip" class="chip"></span><span id="seq" class="meta"></span></div>
-        <div class="stephead">
-          <span id="roleavatar" class="roleavatar" aria-hidden="true"></span>
-          <div class="steptitlewrap">
-            <strong id="title"></strong>
-            <p id="proof" class="proof"></p>
-          </div>
+  <div class="hudstack" aria-hidden="true">
+    <div id="stagecard" class="stagecard"></div>
+    <div id="hud" class="hud"></div>
+  </div>
+
+  <aside class="side drawer" id="side" aria-label="当前步骤与 OpenHIS 回读面板">
+    <div class="card" id="stepcard" aria-live="polite">
+      <div class="cardtop"><span id="stagechip" class="chip"></span><span id="seq" class="meta"></span></div>
+      <div class="stephead">
+        <span id="roleavatar" class="roleavatar" aria-hidden="true"></span>
+        <div class="steptitlewrap">
+          <strong id="title"></strong>
+          <p id="proof" class="proof"></p>
         </div>
-        <p id="desc"></p>
-        <section id="rxchange" class="rxchange" aria-label="退回后重签的药名变化" hidden></section>
-        <a id="source" class="sourcelink" target="_blank" rel="noopener">查看这一环节的原文 ↗</a>
       </div>
-      <div class="ledger">
-        <h3><span>OpenHIS 写入与回读账本</span><span id="ledgercount" class="meta"></span></h3>
-        <ol id="ledger"></ol>
+      <p id="desc"></p>
+      <section id="rxchange" class="rxchange" aria-label="退回后重签的药名变化" hidden></section>
+      <a id="source" class="sourcelink" target="_blank" rel="noopener">查看这一环节的原文 ↗</a>
+    </div>
+    <div class="ledger">
+      <h3><span>OpenHIS 写入与回读账本</span><span id="ledgercount" class="meta"></span></h3>
+      <ol id="ledger"></ol>
+    </div>
+    <p id="runstat" class="runstat"></p>
+  </aside>
+
+  <div class="dock" role="toolbar" aria-label="剧场回放控制">
+    <ol id="stepper" class="stepper" aria-label="就诊阶段，点击跳到该阶段开头"></ol>
+    <div class="ctrl">
+      <div class="ctrlgroup">
+        <button id="restart" type="button" class="iconbtn" title="回到第一步（Home）" aria-label="回到第一步">⏮</button>
+        <button id="prev" type="button" title="上一步（←）">◀</button>
+        <button id="play" type="button" class="primary" title="播放或暂停（空格）">▶ 播放</button>
+        <button id="next" type="button" title="下一步（→）">▶</button>
       </div>
-    </aside>
+      <label class="speed"><select id="speed" aria-label="播放速度"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+      <div class="scrubwrap">
+        <input id="scrub" type="range" min="0" step="1" value="0" aria-label="定位到某一步">
+        <span id="pos" class="pos" aria-hidden="true"></span>
+      </div>
+      <div class="ctrlgroup jumps">
+        <button id="camtoggle" type="button" class="jump cambtn" aria-pressed="false" title="导演自动跟随当前活跃房间（快捷键 F）">◎ 跟随镜头</button>
+        <button id="resetcam" type="button" class="jump" title="重置缩放和平移（双击画面）">100%</button>
+        <button id="returned" type="button" class="jump warnbtn">↩ 退回</button>
+        <button id="closed" type="button" class="jump okbtn">✓ 闭环</button>
+        <a href="#analysis" class="jump anchorbtn" title="向下滚动查看时间轨与 27 种工作流全景">时间轨 ↓</a>
+      </div>
+    </div>
   </div>
 </section>
 
-<section class="section-block" aria-labelledby="railh">
-  <div class="railheader">
-    <div>
-      <h2 id="railh">按角色展开的事件时间轨</h2>
-      <p class="caption">横轴为日志顺序（非真实用时）。点击任意节点、角色或阶段可立即跳转；快捷键：空格播放/暂停，← → 单步，F 跟随镜头，Home / End 到首尾。</p>
-    </div>
-    <div class="legend">
-      <span><i class="lg"></i>角色动作</span>
-      <span><i class="lg his"></i>OpenHIS 回读</span>
-      <span><i class="lg marker"></i>流程节点</span>
-      <span><i class="lg change"></i>退回或修订</span>
-      <span class="legnote">竖线为当前步</span>
-    </div>
-  </div>
-  <div class="railbox" id="railbox"><div class="rail" id="rail"></div></div>
-</section>
+<main class="shell analysis-shell" id="analysis">
+  <header class="editorial-head">
+    <h1>真实 HIS 数据流下的急诊多智能体仿真分析</h1>
+    <p class="dek">在同一病例上对照 3 × 3 × 3 共 27 种人机协作拓扑，结合角色时间轨与药审/病历修订全景，检视不同 AI 介入时点对临床信息流与 OpenHIS 闭环的影响。</p>
+  </header>
 
-<section class="section-block" id="workflows" aria-labelledby="wfh">
-  <div class="wfhead">
-    <div>
-      <h2 id="wfh">27 种人机协作工作流全景</h2>
-      <p class="caption">每格标注药师审核轮数与底部相对步数条；↩ 表示药师退回过药单，✎ 表示病历草稿退回修订过。行是 B（病历），列是 C（开药），点击任意格切换。</p>
+  <section class="section-block" aria-labelledby="railh">
+    <div class="railheader">
+      <div>
+        <h2 id="railh">按角色展开的事件时间轨</h2>
+        <p class="caption">横轴为日志顺序（非真实用时）。点击任意节点、角色或阶段可立即跳转并在上方剧场定位；快捷键：空格播放/暂停，← → 单步，F 跟随镜头，I 面板，Z 全屏，滚轮缩放，拖拽漫游。</p>
+      </div>
+      <div class="legend">
+        <span><i class="lg"></i>角色动作</span>
+        <span><i class="lg his"></i>OpenHIS 回读</span>
+        <span><i class="lg marker"></i>流程节点</span>
+        <span><i class="lg change"></i>退回或修订</span>
+        <span class="legnote">竖线为当前步</span>
+      </div>
     </div>
-    <p id="wfsummary" class="wfsummary"></p>
-  </div>
-  <div id="matrix" class="matrix"></div>
-</section>
+    <div class="railbox" id="railbox"><div class="rail" id="rail"></div></div>
+  </section>
 
-<footer class="doc-footer">
-  <details class="notes"><summary>回放数据口径与使用限制</summary>
-    <p>同一病例在 27 种工作流下的最终运行，每组都已完成，OpenHIS 写入都经回读核验。回放展示角色动作、决定、OpenHIS 操作、日志顺序和去向类别。药师退回时，对照本版与下一次医生签署的目录药名。</p>
-    <p>A2、A3 各组读取同一份已保存的预问诊报告，只有生成它的那一组有预问诊 AI 与患者的问答。横轴和步进都是日志顺序，不代表真实用时。楼层与人物位置是示意。</p>
-    <p>本页由 MIMIC 派生日志生成，只在授权环境内查看，不要上传或外发。</p>
-  </details>
-</footer>
+  <section class="section-block" id="workflows" aria-labelledby="wfh">
+    <div class="wfhead">
+      <div>
+        <h2 id="wfh">27 种人机协作工作流全景</h2>
+        <p class="caption">每格标注药师审核轮数与底部相对步数条；↩ 表示药师退回过药单，✎ 表示病历草稿退回修订过。行是 B（病历），列是 C（开药），点击任意格切换并回到剧场。</p>
+      </div>
+      <p id="wfsummary" class="wfsummary"></p>
+    </div>
+    <div id="matrix" class="matrix"></div>
+  </section>
+
+  <footer class="doc-footer">
+    <details class="notes"><summary>回放数据口径与使用限制</summary>
+      <p>同一病例在 27 种工作流下的最终运行，每组都已完成，OpenHIS 写入都经回读核验。回放展示角色动作、决定、OpenHIS 操作、日志顺序和去向类别。药师退回时，对照本版与下一次医生签署的目录药名。</p>
+      <p>A2、A3 各组读取同一份已保存的预问诊报告，只有生成它的那一组有预问诊 AI 与患者的问答。横轴和步进都是日志顺序，不代表真实用时。建筑剖面与人物位置为示意。</p>
+      <p>本页由 MIMIC 派生日志生成，只在授权环境内查看，不要上传或外发。</p>
+    </details>
+  </footer>
 </main>
 <script type="application/json" id="data">__DATA__</script>
 <script>__SCRIPT__</script>
