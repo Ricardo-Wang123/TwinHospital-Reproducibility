@@ -7,9 +7,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
 
 const ROLES = {patient: '患者', doctor: '医生', pharmacist: '药师', preconsult_ai: '预问诊 AI', scribe: '文书 AI', rx_ai: '处方 AI', his: 'OpenHIS', system: '流程'};
-const ROLE_COLORS = {patient: '#e59462', doctor: '#45cbb9', pharmacist: '#a793e6', preconsult_ai: '#56dbb2', scribe: '#6bb4f8', rx_ai: '#f2a64d', his: '#46d2ee', system: '#7a959c'};
+const ROLE_COLORS = {patient: '#e59462', doctor: '#2fb8a6', pharmacist: '#9681dc', preconsult_ai: '#42c49e', scribe: '#529ee8', rx_ai: '#e6943c', his: '#2bb7d6', system: '#7a959c'};
 const LANE_GROUPS = [['patient', 'doctor', 'pharmacist'], ['preconsult_ai', 'scribe', 'rx_ai'], ['his', 'system']];
 const SPRITES = ['patient', 'doctor', 'pharmacist', 'preconsult_ai', 'scribe', 'rx_ai', 'his'];
+const SPRITE_IDX = Object.fromEntries(SPRITES.map((r, i) => [r, i]));
 const TOOLS = new Set(['preconsult_ai', 'scribe', 'rx_ai']);
 const FACTORS = [
   {key: 'A', name: '问诊', short: ['直接问诊', '诊前读报告', '诊中读报告'], full: ['医生直接问诊', '问诊前先读预问诊报告', '首轮追问后再读预问诊报告']},
@@ -52,12 +53,12 @@ const SPOT_ROOM = {
   rxSpot: 'pharmacy', pharm: 'pharmacy', hisSpot: 'his',
 };
 const ROOM_GLOW = {
-  triage:   {x: '15.5%', y: '56%', rx: '15%', ry: '24%'},
-  consult:  {x: '38.5%', y: '46%', rx: '15%', ry: '23%'},
-  doc:      {x: '57.5%', y: '20%', rx: '16%', ry: '15%'},
-  pharmacy: {x: '69.5%', y: '47%', rx: '14%', ry: '22%'},
-  his:      {x: '90.2%', y: '57%', rx: '11%', ry: '23%'},
-  entrance: {x: '50.0%', y: '86%', rx: '14%', ry: '13%'},
+  triage:   {x: 16.5, y: 56, rx: '15%', ry: '24%'},
+  consult:  {x: 38.5, y: 46, rx: '15%', ry: '23%'},
+  doc:      {x: 57.5, y: 20, rx: '16%', ry: '15%'},
+  pharmacy: {x: 69.5, y: 47, rx: '14%', ry: '22%'},
+  his:      {x: 89.5, y: 57, rx: '11%', ry: '23%'},
+  entrance: {x: 50.0, y: 86, rx: '14%', ry: '13%'},
 };
 const EDGES = [['door', 'lobby'], ['lobby', 'hallW'], ['hallW', 'triage'], ['hallW', 'consultFront'], ['lobby', 'consultFront'], ['consultFront', 'stool'],
   ['consultFront', 'deskFront'], ['deskFront', 'desk'], ['deskFront', 'corridor'], ['lobby', 'corridor'], ['corridor', 'corridorUp'], ['corridorUp', 'docDoor'], ['docDoor', 'docSeat']];
@@ -65,7 +66,7 @@ const GRAPH = {};
 for (const [a, b] of EDGES) { (GRAPH[a] ||= []).push(b); (GRAPH[b] ||= []).push(a); }
 const FIXED = {pharmacist: 'pharm', preconsult_ai: 'precon', scribe: 'scribeSeat', rx_ai: 'rxSpot', his: 'hisSpot'};
 const CLIP = {pharm: '28%', rxSpot: '20%', precon: '16%'};
-const IMG_W = 1672, IMG_H = 941, WALK_PX_S = 760, FLY_MS = 620, HOLD_MS = 560;
+const IMG_W = 1672, IMG_H = 941, WALK_PX_S = 760, FLY_MS = 620, HOLD_MS = 560, CAM_ZOOM = 1.44;
 
 function isReturn(e) { return e.act === 'review_medication_names' && e.decision === 'return'; }
 function isChange(e) { return isReturn(e) || e.decision === 'revise' || e.decision === 'reject' || e.act === 'note_returned_for_revision'; }
@@ -197,7 +198,7 @@ function spotOf(scene, role) { return scene[role] || FIXED[role]; }
 
 // ---- state -------------------------------------------------------------------------------------------------
 let cur = null, cursor = 0, epoch = 0, running = [], shown = {}, playing = false, playToken = 0, speed = 1;
-let marks = [], overlay = null;
+let marks = [], overlay = null, followCam = false, pinnedRoom = null, activeRoom = null;
 const actorNodes = {};
 
 function buildActors() {
@@ -256,37 +257,84 @@ function cancelRunning() {
   for (const n of Object.values(actorNodes)) n.classList.remove('walking');
 }
 
-// Point on an actor (or a named spot) in pixels inside the ward.
-function point(ref, where) {
-  const box = q('ward').getBoundingClientRect();
-  if (ref.startsWith('spot:')) { const p = SPOT[ref.slice(5)]; return {x: p[0] / 100 * box.width, y: p[1] / 100 * box.height}; }
+// Camera focus: smoothly zooms stageInner onto a room without ever revealing out-of-bounds edges.
+function applyCamera() {
+  const inner = q('stageInner');
+  const target = pinnedRoom || (followCam ? activeRoom : null);
+  const pos = target && ROOM_GLOW[target];
+  document.querySelectorAll('.rooms button').forEach(b => b.classList.toggle('pinned', b.dataset.room === pinnedRoom));
+  if (!pos) {
+    inner.style.setProperty('--cam-s', '1');
+    inner.style.setProperty('--cam-x', '0%');
+    inner.style.setProperty('--cam-y', '0%');
+    return;
+  }
+  const s = CAM_ZOOM, maxShift = 50 * (1 - 1 / s);
+  const dx = Math.max(-maxShift, Math.min(maxShift, 50 - pos.x));
+  const dy = Math.max(-maxShift, Math.min(maxShift, 50 - pos.y));
+  inner.style.setProperty('--cam-s', String(s));
+  inner.style.setProperty('--cam-x', dx.toFixed(2) + '%');
+  inner.style.setProperty('--cam-y', dy.toFixed(2) + '%');
+}
+
+// Point on an actor (or a named spot) in stage-inner percentages [0..100], invariant to CSS camera zoom.
+function pointPct(ref, where) {
+  if (ref.startsWith('spot:')) { const p = SPOT[ref.slice(5)]; return {x: p[0], y: p[1]}; }
+  const box = q('stageInner').getBoundingClientRect();
   const c = actorNodes[ref].querySelector('.sprite').getBoundingClientRect();
   const visible = CLIP[shown[ref]] ? .62 : 1;
-  return {x: c.left + c.width / 2 - box.left, y: c.top - box.top + c.height * (where === 'head' ? 0 : .42 * visible)};
+  return {
+    x: (c.left + c.width / 2 - box.left) / box.width * 100,
+    y: (c.top - box.top + c.height * (where === 'head' ? 0 : .42 * visible)) / box.height * 100,
+  };
 }
-function curve(h) {
-  const A = point(h.from, 'chest'), B = point(h.to, 'chest');
-  const lift = Math.min(96, Math.hypot(B.x - A.x, B.y - A.y) * .22 + 20);
-  return {A, B, C: {x: (A.x + B.x) / 2, y: Math.min(A.y, B.y) - lift}};
+function curvePct(h) {
+  const A = pointPct(h.from, 'chest'), B = pointPct(h.to, 'chest');
+  const pxDist = Math.hypot((B.x - A.x) * IMG_W / 100, (B.y - A.y) * IMG_H / 100);
+  const liftPct = Math.min(96, pxDist * .22 + 20) / IMG_H * 100;
+  return {A, B, C: {x: (A.x + B.x) / 2, y: Math.min(A.y, B.y) - liftPct}};
 }
-function drawTrail(h, settled) {
+function drawTrail(h, settled, rippleRole) {
   const svg = q('trail'); svg.replaceChildren(); svg.setAttribute('class', (h.tone || '') + (settled ? ' settled' : ''));
-  const box = q('ward').getBoundingClientRect(), sx = IMG_W / box.width, sy = IMG_H / box.height;
-  const {A, B, C} = curve(h);
-  const d = `M${A.x * sx} ${A.y * sy} Q${C.x * sx} ${C.y * sy} ${B.x * sx} ${B.y * sy}`;
-  for (const cls of ['under', 'glow', 'line']) { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('class', cls); svg.append(p); }
-  const startDot = document.createElementNS(NS, 'circle');
-  startDot.setAttribute('cx', A.x * sx); startDot.setAttribute('cy', A.y * sy); startDot.setAttribute('r', '7'); startDot.setAttribute('class', 'origin');
-  svg.append(startDot);
-  const ang = Math.atan2(B.y - C.y, B.x - C.x), L = 24, tip = [B.x * sx, B.y * sy];
-  const pts = [tip, [tip[0] - L * Math.cos(ang - .4), tip[1] - L * Math.sin(ang - .4)], [tip[0] - L * Math.cos(ang + .4), tip[1] - L * Math.sin(ang + .4)]];
-  const head = document.createElementNS(NS, 'polygon'); head.setAttribute('points', pts.map(p => p.join(',')).join(' ')); head.setAttribute('class', 'head'); svg.append(head);
+  if (h.from && h.to && h.from !== h.to) {
+    const {A, B, C} = curvePct(h);
+    const ax = A.x / 100 * IMG_W, ay = A.y / 100 * IMG_H;
+    const cx = C.x / 100 * IMG_W, cy = C.y / 100 * IMG_H;
+    const bx = B.x / 100 * IMG_W, by = B.y / 100 * IMG_H;
+    const d = `M${ax.toFixed(1)} ${ay.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${bx.toFixed(1)} ${by.toFixed(1)}`;
+    for (const cls of ['under', 'glow', 'line']) { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('class', cls); svg.append(p); }
+    const startDot = document.createElementNS(NS, 'circle');
+    startDot.setAttribute('cx', ax.toFixed(1)); startDot.setAttribute('cy', ay.toFixed(1)); startDot.setAttribute('r', '7'); startDot.setAttribute('class', 'origin');
+    svg.append(startDot);
+    const ang = Math.atan2(by - cy, bx - cx), L = 24;
+    const pts = [[bx, by], [bx - L * Math.cos(ang - .4), by - L * Math.sin(ang - .4)], [bx - L * Math.cos(ang + .4), by - L * Math.sin(ang + .4)]];
+    const head = document.createElementNS(NS, 'polygon'); head.setAttribute('points', pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ')); head.setAttribute('class', 'head'); svg.append(head);
+    if (!reduceMotion) {
+      const comet = document.createElementNS(NS, 'circle');
+      comet.setAttribute('r', '5.5'); comet.setAttribute('class', 'comet');
+      const motion = document.createElementNS(NS, 'animateMotion');
+      motion.setAttribute('dur', '1.45s'); motion.setAttribute('repeatCount', 'indefinite'); motion.setAttribute('path', d);
+      comet.append(motion); svg.append(comet);
+    }
+  }
+  if (rippleRole && !reduceMotion) {
+    const rp = pointPct(rippleRole, 'chest');
+    const rx = rp.x / 100 * IMG_W, ry = rp.y / 100 * IMG_H;
+    for (const cls of ['ripple', 'ripple r2']) {
+      const ring = document.createElementNS(NS, 'circle');
+      ring.setAttribute('cx', rx.toFixed(1)); ring.setAttribute('cy', ry.toFixed(1)); ring.setAttribute('r', '26'); ring.setAttribute('class', cls);
+      svg.append(ring);
+    }
+  }
 }
 function fly(h) {
   const p = q('packet'); p.textContent = h.chip || '·'; p.className = 'packet ' + (h.tone || ''); p.hidden = false;
-  const {A, B, C} = curve(h), frames = [];
-  for (let i = 0; i <= 18; i++) { const t = i / 18, u = 1 - t; frames.push({left: (u * u * A.x + 2 * u * t * C.x + t * t * B.x) + 'px', top: (u * u * A.y + 2 * u * t * C.y + t * t * B.y) + 'px'}); }
-  p.style.left = B.x + 'px'; p.style.top = B.y + 'px';
+  const {A, B, C} = curvePct(h), frames = [];
+  for (let i = 0; i <= 18; i++) {
+    const t = i / 18, u = 1 - t;
+    frames.push({left: (u * u * A.x + 2 * u * t * C.x + t * t * B.x).toFixed(2) + '%', top: (u * u * A.y + 2 * u * t * C.y + t * t * B.y).toFixed(2) + '%'});
+  }
+  p.style.left = B.x.toFixed(2) + '%'; p.style.top = B.y.toFixed(2) + '%';
   const anim = p.animate(frames, {duration: FLY_MS / speed, easing: 'cubic-bezier(.4,.05,.3,1)'});
   running.push(anim);
   return anim.finished.then(() => {
@@ -297,26 +345,31 @@ function fly(h) {
 }
 function showBubble(role, text, t) {
   const b = q('bubble'); b.textContent = text; b.className = 'bubble ' + (t || ''); b.hidden = false;
-  const box = q('ward').getBoundingClientRect(), head = point(role, 'head');
-  const tagH = actorNodes[role].querySelector('.tag').offsetHeight;
-  const w = b.offsetWidth, x = Math.min(box.width - w / 2 - 8, Math.max(w / 2 + 8, head.x));
-  b.style.left = x + 'px'; b.style.top = Math.max(b.offsetHeight + 8, head.y - tagH - 10) + 'px';
-  b.style.setProperty('--tail', Math.min(88, Math.max(12, 50 + (head.x - x) / w * 100)) + '%');
+  const box = q('stageInner').getBoundingClientRect(), head = pointPct(role, 'head');
+  const tagH = actorNodes[role].querySelector('.tag').getBoundingClientRect().height / box.height * 100;
+  const bwPct = b.getBoundingClientRect().width / box.width * 100;
+  const bhPct = b.getBoundingClientRect().height / box.height * 100;
+  const x = Math.min(99 - bwPct / 2, Math.max(1 + bwPct / 2, head.x));
+  const y = Math.max(bhPct + 1.4, head.y - tagH - 1.4);
+  b.style.left = x.toFixed(2) + '%'; b.style.top = y.toFixed(2) + '%';
+  b.style.setProperty('--tail', Math.min(88, Math.max(12, 50 + (head.x - x) / Math.max(1, bwPct) * 100)).toFixed(1) + '%');
   if (!reduceMotion) { b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); }
 }
 function setRoomGlow(room, t) {
+  activeRoom = room;
   const g = q('roomglow');
-  document.querySelectorAll('.rooms b').forEach(b => {
+  document.querySelectorAll('.rooms button').forEach(b => {
     const on = b.dataset.room === room;
     b.classList.toggle('lit', on);
     b.classList.toggle('warn', on && t === 'warn');
   });
   const pos = room && ROOM_GLOW[room];
-  if (!pos) { g.classList.remove('on'); return; }
-  g.style.setProperty('--gx', pos.x); g.style.setProperty('--gy', pos.y);
+  if (!pos) { g.classList.remove('on'); applyCamera(); return; }
+  g.style.setProperty('--gx', pos.x + '%'); g.style.setProperty('--gy', pos.y + '%');
   g.style.setProperty('--grx', pos.rx); g.style.setProperty('--gry', pos.ry);
-  g.style.setProperty('--gc', t === 'warn' ? 'rgba(255,152,78,.28)' : t === 'ok' ? 'rgba(84,238,176,.26)' : 'rgba(94,218,245,.24)');
+  g.style.setProperty('--gc', t === 'warn' ? 'rgba(255,152,78,.3)' : t === 'ok' ? 'rgba(84,238,176,.28)' : 'rgba(94,218,245,.26)');
   g.classList.add('on');
+  applyCamera();
 }
 function hideOverlays() { q('bubble').hidden = true; q('packet').hidden = true; q('trail').replaceChildren(); overlay = null; }
 
@@ -328,8 +381,10 @@ function showOverlay(F, k) {
   if (speaker) showBubble(speaker, label(F, e) + (e.kind === 'his' && e.verified ? ' ✓' : ''), h.tone);
   const activeSpot = speaker && shown[speaker] ? shown[speaker] : (h.to && shown[h.to]);
   setRoomGlow(activeSpot ? SPOT_ROOM[activeSpot] : null, h.tone);
-  if (h.from && h.to && h.from !== h.to) drawTrail(h, false);
-  overlay = {k, h};
+  q('ward').classList.toggle('his-pulse', e.kind === 'his' || e.act === 'ed_encounter_closed');
+  const rippleRole = (e.kind === 'his' || e.act === 'ed_encounter_closed') ? 'his' : (isChange(e) ? speaker : null);
+  if ((h.from && h.to && h.from !== h.to) || rippleRole) drawTrail(h, false, rippleRole);
+  overlay = {k, h, rippleRole};
   return h;
 }
 
@@ -361,7 +416,7 @@ function buildStepper(F) {
 }
 function buildRail(F) {
   const rail = q('rail'), n = F.es.length; rail.replaceChildren(); rail.style.setProperty('--n', n);
-  const stops = STAGES.map((s, si) => { const a = F.starts[si], b = si < 4 ? F.starts[si + 1] : n; return `${si % 2 ? '#eef5f3' : '#ffffff'} ${a / n * 100}% ${b / n * 100}%`; });
+  const stops = STAGES.map((s, si) => { const a = F.starts[si], b = si < 4 ? F.starts[si + 1] : n; return `${si % 2 ? 'var(--band-b)' : 'var(--band-a)'} ${a / n * 100}% ${b / n * 100}%`; });
   rail.style.setProperty('--bands', `linear-gradient(to right,${stops.join(',')})`);
   const head = el('div', 'stagehead'), heads = el('div', 'heads');
   STAGES.forEach((s, si) => {
@@ -373,6 +428,7 @@ function buildRail(F) {
   marks = new Array(n);
   LANE_GROUPS.forEach((group, gi) => group.forEach((role, ri) => {
     const row = el('div', 'lane' + (gi && !ri ? ' groupstart' : '')), track = el('div', 'track');
+    row.style.setProperty('--rc', ROLE_COLORS[role] || '#6f878d');
     F.es.forEach((e, i) => {
       if (e.who !== role) return;
       const m = el('button', 'mark ' + e.kind + (isChange(e) ? ' change' : '')); m.type = 'button'; m.style.gridColumn = i + 1;
@@ -382,13 +438,17 @@ function buildRail(F) {
     });
     if (!track.childElementCount) { row.classList.add('empty'); track.append(el('span', 'none', TOOLS.has(role) ? '本组未使用这一 AI 工具' : '本组没有这类事件')); }
     const roleCell = el('div', 'role');
-    const dot = el('i', 'rdot'); dot.style.setProperty('--rc', ROLE_COLORS[role] || '#6f878d'); dot.setAttribute('aria-hidden', 'true');
+    const dot = el('i', 'rdot'); dot.setAttribute('aria-hidden', 'true');
     roleCell.append(dot, ROLES[role]);
     row.append(roleCell, track); rail.append(row);
   }));
   const ph = el('div'); ph.id = 'playhead'; rail.append(ph);
 }
 function buildMatrix() {
+  const maxSteps = Math.max(...IDS.map(id => FLOWS[id].es.length));
+  const withReturn = IDS.filter(id => FLOWS[id].returns > 0).length;
+  const withNoteBack = IDS.filter(id => FLOWS[id].noteBack > 0).length;
+  q('wfsummary').textContent = `27 / 27 闭环回读 · 药师退回 ${withReturn} 组 · 病历退修 ${withNoteBack} 组`;
   for (let a = 1; a <= 3; a++) {
     const card = el('article'), grid = el('div', 'mini');
     card.append(el('h3', null, 'A' + a + ' · ' + FACTORS[0].full[a - 1]));
@@ -399,6 +459,7 @@ function buildMatrix() {
         const id = `A${a}-B${b}-C${c}`, F = FLOWS[id];
         const bt = el('button', 'cell' + (F.reviews > 1 ? ' multi' : ''), F.reviews + ' 轮' + (F.returns ? ' ↩' : '') + (F.noteBack ? ' ✎' : ''));
         bt.type = 'button'; bt.dataset.flow = id;
+        bt.style.setProperty('--pct', Math.max(22, Math.round(F.es.length / maxSteps * 100)) + '%');
         bt.title = id + ' · 药审 ' + F.reviews + ' 轮' + (F.returns ? '，药师退回 ' + F.returns + ' 次' : '') + (F.noteBack ? '，病历退修 ' + F.noteBack + ' 次' : '') + ' · 共 ' + F.es.length + ' 步';
         bt.setAttribute('aria-label', bt.title);
         bt.onclick = () => { go(id, 0); q('flowname').scrollIntoView({block: 'start', behavior: reduceMotion ? 'auto' : 'smooth'}); };
@@ -486,6 +547,15 @@ function updateChrome(F, k, flash) {
   q('stepcard').className = 'card ' + t;
   q('stagechip').textContent = STAGES[e.stage].name;
   q('seq').textContent = '第 ' + (k + 1) + ' / ' + n + ' 步 · 日志 #' + e.seq;
+  const avatar = q('roleavatar');
+  if (SPRITE_IDX[e.who] !== undefined) {
+    avatar.className = 'roleavatar';
+    avatar.style.setProperty('--idx', SPRITE_IDX[e.who]);
+    avatar.style.setProperty('--rc', ROLE_COLORS[e.who] || '#45cbb9');
+  } else {
+    avatar.className = 'roleavatar sys';
+    avatar.style.setProperty('--rc', ROLE_COLORS.system);
+  }
   q('title').textContent = ROLES[e.who] + ' · ' + label(F, e);
   q('desc').textContent = h.desc;
   q('proof').textContent = pt; q('proof').className = 'proof ' + pc;
@@ -508,7 +578,7 @@ function updateChrome(F, k, flash) {
   const m = marks[k], ph = q('playhead');
   if (m) {
     ph.style.left = (m.offsetLeft + m.offsetWidth / 2) + 'px';
-    const box = q('railbox'), lab = 110, x = m.offsetLeft;
+    const box = q('railbox'), lab = 112, x = m.offsetLeft;
     if (x + m.offsetWidth > box.scrollLeft + box.clientWidth - 8) box.scrollLeft = x + m.offsetWidth - box.clientWidth + 40;
     else if (x < box.scrollLeft + lab + 4) box.scrollLeft = Math.max(0, x - lab - 30);
   }
@@ -542,7 +612,7 @@ async function render(k, opts = {}) {
   } else if (h.from && h.to && h.from !== h.to) q('trail').classList.add('settled');
 }
 function redraw() { if (!cur) return; const k = cursor; if (overlay && overlay.k === k && !running.length) { hideOverlays(); showOverlay(cur, k); q('trail').classList.add('settled'); } syncSide(); }
-function syncSide() { const side = q('side'); side.style.height = innerWidth > 1020 ? q('ward').getBoundingClientRect().height + 'px' : 'auto'; }
+function syncSide() { const side = q('side'); side.style.height = innerWidth > 1060 ? q('ward').getBoundingClientRect().height + 'px' : 'auto'; }
 
 function setPlayLabel() { q('play').textContent = playing ? '⏸ 暂停' : '▶ 播放'; q('play').setAttribute('aria-pressed', String(playing)); }
 function stopPlay() { playing = false; playToken++; setPlayLabel(); }
@@ -558,6 +628,19 @@ async function play() {
   if (t === playToken) stopPlay();
 }
 function togglePlay() { if (playing) stopPlay(); else play(); }
+function toggleFollowCam() {
+  followCam = !followCam;
+  if (followCam) pinnedRoom = null;
+  q('camtoggle').setAttribute('aria-pressed', String(followCam));
+  q('camtoggle').textContent = followCam ? '◎ 退出跟随' : '◎ 跟随镜头';
+  applyCamera();
+}
+function toggleTheme() {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : '';
+  q('themetoggle').setAttribute('aria-pressed', String(dark));
+  q('themetoggle').textContent = dark ? '学术亮色' : '剧场暗色';
+}
 
 q('play').onclick = togglePlay;
 q('prev').onclick = () => { stopPlay(); render(cursor - 1); };
@@ -565,8 +648,22 @@ q('next').onclick = () => { stopPlay(); render(cursor + 1, {animate: true}); };
 q('restart').onclick = () => { stopPlay(); render(0); };
 q('scrub').oninput = () => { stopPlay(); render(+q('scrub').value); };
 q('speed').onchange = () => { speed = +q('speed').value; };
+q('camtoggle').onclick = toggleFollowCam;
+q('themetoggle').onclick = toggleTheme;
 q('returned').onclick = () => { stopPlay(); render(cur.es.findIndex(isReturn)); };
 q('closed').onclick = () => { stopPlay(); render(cur.es.findIndex(e => e.act === 'ed_encounter_closed')); };
+document.querySelectorAll('.rooms button').forEach(btn => {
+  btn.onclick = () => {
+    const r = btn.dataset.room;
+    pinnedRoom = pinnedRoom === r ? null : r;
+    if (pinnedRoom && followCam) {
+      followCam = false;
+      q('camtoggle').setAttribute('aria-pressed', 'false');
+      q('camtoggle').textContent = '◎ 跟随镜头';
+    }
+    applyCamera();
+  };
+});
 document.addEventListener('keydown', ev => {
   if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
   const t = ev.target, field = t.closest && t.closest('input, select, textarea');
@@ -576,6 +673,7 @@ document.addEventListener('keydown', ev => {
   else if (ev.key === 'ArrowLeft') { ev.preventDefault(); stopPlay(); render(cursor - 1); }
   else if (ev.key === 'Home') { ev.preventDefault(); stopPlay(); render(0); }
   else if (ev.key === 'End') { ev.preventDefault(); stopPlay(); render(cur.es.length - 1); }
+  else if (ev.key === 'f' || ev.key === 'F') { ev.preventDefault(); toggleFollowCam(); }
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopPlay(); });
 new ResizeObserver(() => redraw()).observe(q('ward'));
