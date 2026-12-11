@@ -7,59 +7,106 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__SHA__'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>TwinHospital · 虚拟急诊回放</title>
 <style>
+:root{--sprites:url("__SPRITES__")}
 __STYLE__
 </style>
 </head>
 <body>
-<header class="top"><div class="shell"><h1>虚拟急诊回放</h1><p>同一真实来源病例在 27 种工作流下的角色动作、交接与 OpenHIS 写入回读</p></div></header>
+<header class="top">
+  <div class="shell topbar">
+    <div class="brand">
+      <span class="brandmark" aria-hidden="true"></span>
+      <div>
+        <h1>TwinHospital · 虚拟急诊回放</h1>
+        <p>同一真实来源病例在 27 种人机协作工作流下的角色动线、交接与 OpenHIS 写入回读</p>
+      </div>
+    </div>
+    <a id="full" class="toplink" target="_blank" rel="noopener">查看本组完整病历 ↗</a>
+  </div>
+</header>
 <main class="shell">
-<section class="panel" aria-labelledby="flowname">
-  <div class="titlerow"><h2 id="flowname"></h2><p id="runstat" class="runstat"></p><a id="full" class="link" target="_blank" rel="noopener">这组的完整病历 ↗</a></div>
-  <div id="factors" class="factors" role="group" aria-label="选择工作流：分别选 A、B、C 的条件"></div>
+<section class="panel stagepanel" aria-labelledby="flowname">
+  <div class="titlerow">
+    <div class="flowid">
+      <h2 id="flowname"></h2>
+      <p id="runstat" class="runstat"></p>
+    </div>
+    <div id="factors" class="factors" role="group" aria-label="选择工作流：分别选 A、B、C 的条件"></div>
+  </div>
   <ol id="stepper" class="stepper" aria-label="就诊阶段，点击跳到该阶段开头"></ol>
   <div class="ctrl" role="toolbar" aria-label="回放控制">
-    <button id="restart" type="button" title="回到第一步（Home）" aria-label="回到第一步">⏮</button>
-    <button id="prev" type="button" title="上一步（←）">◀ 上一步</button>
-    <button id="play" type="button" class="primary" title="播放或暂停（空格）">▶ 播放</button>
-    <button id="next" type="button" title="下一步（→）">下一步 ▶</button>
+    <div class="ctrlgroup">
+      <button id="restart" type="button" class="iconbtn" title="回到第一步（Home）" aria-label="回到第一步">⏮</button>
+      <button id="prev" type="button" title="上一步（←）">◀ 上一步</button>
+      <button id="play" type="button" class="primary" title="播放或暂停（空格）">▶ 播放</button>
+      <button id="next" type="button" title="下一步（→）">下一步 ▶</button>
+    </div>
     <label class="speed">速度 <select id="speed" aria-label="播放速度"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
-    <input id="scrub" type="range" min="0" step="1" value="0" aria-label="定位到某一步">
-    <span id="pos" class="pos" aria-hidden="true"></span>
-    <button id="returned" type="button">跳到药师退回</button>
-    <button id="closed" type="button">跳到闭环回读</button>
+    <div class="scrubwrap">
+      <input id="scrub" type="range" min="0" step="1" value="0" aria-label="定位到某一步">
+      <span id="pos" class="pos" aria-hidden="true"></span>
+    </div>
+    <div class="ctrlgroup jumps">
+      <button id="returned" type="button" class="jump warnbtn">↩ 跳到药师退回</button>
+      <button id="closed" type="button" class="jump okbtn">✓ 跳到闭环回读</button>
+    </div>
   </div>
   <div class="wardgrid">
-    <div class="ward" id="ward" role="group" aria-label="示意急诊楼层：角色按日志顺序行动，虚线箭头表示交接">
+    <div class="ward" id="ward" role="group" aria-label="示意急诊楼层：角色按日志顺序行动，发光弧线表示交接与数据写入">
       <img class="floor" src="__FLOOR__" alt="">
+      <div class="vignette" aria-hidden="true"></div>
+      <div id="roomglow" class="roomglow" aria-hidden="true"></div>
       <svg id="trail" viewBox="0 0 1672 941" preserveAspectRatio="none" aria-hidden="true"></svg>
-      <div class="rooms" aria-hidden="true"><b style="left:14%;top:20.6%">分诊台</b><b style="left:37%;top:23.4%">诊室</b><b style="left:52%;top:3.6%">文书台</b><b style="left:69.5%;top:28.5%">药房</b><b style="left:90.5%;top:35%">机房 · OpenHIS</b><b style="left:50%;top:97%">急诊入口</b></div>
+      <div class="rooms" aria-hidden="true">
+        <b data-room="triage" style="left:14.2%;top:20.2%">分诊台</b>
+        <b data-room="consult" style="left:37.2%;top:22.8%">诊室</b>
+        <b data-room="doc" style="left:56%;top:3.8%">文书台</b>
+        <b data-room="pharmacy" style="left:69.5%;top:28.2%">药房</b>
+        <b data-room="his" style="left:90.2%;top:34.2%">机房 · OpenHIS</b>
+        <b data-room="entrance" style="left:50%;top:96.8%">急诊入口</b>
+      </div>
       <div id="actors"></div>
       <div id="packet" class="packet" hidden></div>
       <div id="bubble" class="bubble" hidden></div>
       <div id="hud" class="hud" aria-hidden="true"></div>
       <div id="stagecard" class="stagecard" aria-hidden="true"></div>
-      <div class="wardfoot">楼层为示意布景 · 动作与顺序取自本组就诊日志</div>
+      <div class="wardfoot">建筑剖面为示意布景 · 所有角色动作与 OpenHIS 写入均取自本组就诊日志</div>
     </div>
     <aside class="side" id="side" aria-label="当前一步">
-      <div class="card" aria-live="polite">
+      <div class="card" id="stepcard" aria-live="polite">
         <div class="cardtop"><span id="stagechip" class="chip"></span><span id="seq" class="meta"></span></div>
         <strong id="title"></strong>
         <p id="desc"></p>
         <p id="proof" class="proof"></p>
         <section id="rxchange" class="rxchange" aria-label="退回后重签的药名变化" hidden></section>
-        <a id="source" target="_blank" rel="noopener">查看这一环节的原文 ↗</a>
+        <a id="source" class="sourcelink" target="_blank" rel="noopener">查看这一环节的原文 ↗</a>
       </div>
-      <div class="ledger"><h3><span>OpenHIS 写入与回读</span><span id="ledgercount" class="meta"></span></h3><ol id="ledger"></ol></div>
+      <div class="ledger">
+        <h3><span>OpenHIS 写入与回读</span><span id="ledgercount" class="meta"></span></h3>
+        <ol id="ledger"></ol>
+      </div>
     </aside>
   </div>
-  <h3 class="sub">按角色展开的事件顺序</h3>
-  <div class="legend"><span><i class="lg"></i>角色动作</span><span><i class="lg his"></i>OpenHIS 操作（均已回读）</span><span><i class="lg marker"></i>流程事件</span><span><i class="lg change"></i>退回或要求修改</span><span>竖线是当前一步，浅色标记尚未发生</span></div>
+  <div class="railheader">
+    <h3 class="sub">按角色展开的事件时间轨</h3>
+    <div class="legend">
+      <span><i class="lg"></i>角色动作</span>
+      <span><i class="lg his"></i>OpenHIS 操作（均已回读）</span>
+      <span><i class="lg marker"></i>流程节点</span>
+      <span><i class="lg change"></i>退回或修订</span>
+      <span class="legnote">竖线为当前步，浅色尚未发生</span>
+    </div>
+  </div>
   <div class="railbox" id="railbox"><div class="rail" id="rail"></div></div>
-  <p class="caption">横轴是日志顺序，不是用时。点标记或阶段名可跳转；键盘：空格播放或暂停，← → 单步，Home、End 到首尾。</p>
+  <p class="caption">横轴为日志顺序（非真实耗时）。点击任意节点、角色或阶段可立即跳转；键盘快捷键：空格播放/暂停，← → 单步，Home / End 到首尾。</p>
 </section>
 <section class="panel" id="workflows" aria-labelledby="wfh">
-  <h2 id="wfh">27 种工作流一览</h2>
-  <p class="caption">每格是这一组的药师审核轮数；↩ 表示药师退回过药单，✎ 表示病历草稿退回修订过。行是 B（病历），列是 C（开药）。点格子切换到这一组。</p>
+  <div class="wfhead">
+    <div>
+      <h2 id="wfh">27 种工作流一览</h2>
+      <p class="caption">每格显示该组药师审核轮数；↩ 表示药师退回过药单，✎ 表示病历草稿退回修订过。行是 B（病历），列是 C（开药），点击任意格切换。</p>
+    </div>
+  </div>
   <div id="matrix" class="matrix"></div>
 </section>
 <details class="panel notes"><summary>回放来源与使用限制</summary>

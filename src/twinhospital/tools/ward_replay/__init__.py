@@ -213,8 +213,10 @@ def render(data: Mapping[str, Any], record_page: str | None = None) -> str:
     if "</script" in script.lower() or "</style" in style.lower():
         raise ValueError("A page asset closes its own element.")
     floor = base64.b64encode(resources.files(__name__).joinpath("floor.webp").read_bytes()).decode()
+    sprites = base64.b64encode(resources.files(__name__).joinpath("sprites.webp").read_bytes()).decode()
     values = {
         "SHA": base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode(),
+        "SPRITES": "data:image/webp;base64," + sprites,
         "STYLE": style,
         "FLOOR": "data:image/webp;base64," + floor,
         "DATA": payload,

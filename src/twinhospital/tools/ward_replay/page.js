@@ -7,6 +7,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
 
 const ROLES = {patient: '患者', doctor: '医生', pharmacist: '药师', preconsult_ai: '预问诊 AI', scribe: '文书 AI', rx_ai: '处方 AI', his: 'OpenHIS', system: '流程'};
+const ROLE_COLORS = {patient: '#e59462', doctor: '#45cbb9', pharmacist: '#a793e6', preconsult_ai: '#56dbb2', scribe: '#6bb4f8', rx_ai: '#f2a64d', his: '#46d2ee', system: '#7a959c'};
 const LANE_GROUPS = [['patient', 'doctor', 'pharmacist'], ['preconsult_ai', 'scribe', 'rx_ai'], ['his', 'system']];
 const SPRITES = ['patient', 'doctor', 'pharmacist', 'preconsult_ai', 'scribe', 'rx_ai', 'his'];
 const TOOLS = new Set(['preconsult_ai', 'scribe', 'rx_ai']);
@@ -40,16 +41,30 @@ const DISPOSITION = {admit: '住院', discharge: '离院'};
 
 // Feet positions on the floor picture, in percent of its width and height.
 const SPOT = {
-  door: [50, 91.5], lobby: [50, 75], hallW: [30, 70.5], triage: [24.2, 66], consultFront: [39.5, 63.5], stool: [37.5, 56.5],
-  deskFront: [46.5, 62.5], desk: [45, 57.5], corridor: [56.5, 64], corridorUp: [56.5, 44], docDoor: [56.5, 32.5], docSeat: [61.2, 27.8],
-  precon: [20.5, 54.5], scribeSeat: [54.2, 26], rxSpot: [65.6, 51.5], pharm: [72.4, 54.6], hisSpot: [91, 72.5], triageDesk: [16, 55],
+  door: [50, 92], lobby: [50, 75], hallW: [30, 70.5], triage: [24.2, 66], consultFront: [39.5, 63.5], stool: [37.5, 57],
+  deskFront: [46.5, 62.5], desk: [45.2, 57.8], corridor: [56.5, 64], corridorUp: [56.5, 44], docDoor: [56.5, 32.5], docSeat: [61.8, 26],
+  precon: [20.2, 54.8], scribeSeat: [54.6, 25.4], rxSpot: [66.8, 55.2], pharm: [73.4, 54.8], hisSpot: [89.8, 74.2], triageDesk: [16, 55],
+};
+const SPOT_ROOM = {
+  door: 'entrance', lobby: 'entrance', hallW: 'triage', triage: 'triage', triageDesk: 'triage', precon: 'triage',
+  consultFront: 'consult', stool: 'consult', deskFront: 'consult', desk: 'consult',
+  corridor: 'consult', corridorUp: 'doc', docDoor: 'doc', docSeat: 'doc', scribeSeat: 'doc',
+  rxSpot: 'pharmacy', pharm: 'pharmacy', hisSpot: 'his',
+};
+const ROOM_GLOW = {
+  triage:   {x: '15.5%', y: '56%', rx: '15%', ry: '24%'},
+  consult:  {x: '38.5%', y: '46%', rx: '15%', ry: '23%'},
+  doc:      {x: '57.5%', y: '20%', rx: '16%', ry: '15%'},
+  pharmacy: {x: '69.5%', y: '47%', rx: '14%', ry: '22%'},
+  his:      {x: '90.2%', y: '57%', rx: '11%', ry: '23%'},
+  entrance: {x: '50.0%', y: '86%', rx: '14%', ry: '13%'},
 };
 const EDGES = [['door', 'lobby'], ['lobby', 'hallW'], ['hallW', 'triage'], ['hallW', 'consultFront'], ['lobby', 'consultFront'], ['consultFront', 'stool'],
   ['consultFront', 'deskFront'], ['deskFront', 'desk'], ['deskFront', 'corridor'], ['lobby', 'corridor'], ['corridor', 'corridorUp'], ['corridorUp', 'docDoor'], ['docDoor', 'docSeat']];
 const GRAPH = {};
 for (const [a, b] of EDGES) { (GRAPH[a] ||= []).push(b); (GRAPH[b] ||= []).push(a); }
 const FIXED = {pharmacist: 'pharm', preconsult_ai: 'precon', scribe: 'scribeSeat', rx_ai: 'rxSpot', his: 'hisSpot'};
-const CLIP = {pharm: '30%'};
+const CLIP = {pharm: '28%', rxSpot: '20%', precon: '16%'};
 const IMG_W = 1672, IMG_H = 941, WALK_PX_S = 760, FLY_MS = 620, HOLD_MS = 560;
 
 function isReturn(e) { return e.act === 'review_medication_names' && e.decision === 'return'; }
@@ -180,38 +195,21 @@ function sceneAt(F, k) {
 }
 function spotOf(scene, role) { return scene[role] || FIXED[role]; }
 
-function pixelSprite(role) {
-  const cv = document.createElement('canvas'); cv.width = 19; cv.height = 24; cv.setAttribute('aria-hidden', 'true');
-  const a = cv.getContext('2d');
-  const dot = (col, x, y, w, h) => { a.fillStyle = col; a.fillRect(x, y, w, h); };
-  const colors = {patient: '#de9868', doctor: '#f5faf1', pharmacist: '#a899d4', preconsult_ai: '#8cdac4', scribe: '#8abbeb', rx_ai: '#edaa61', his: '#57b9d7'};
-  const ink = '#1a3040', shade = '#577081', skin = '#e9b18c', hi = '#ffcf9e', uniform = colors[role];
-  if (['patient', 'doctor', 'pharmacist'].includes(role)) {
-    dot(ink, 5, 1, 9, 2); dot(ink, 4, 3, 11, 7); dot(shade, 5, 2, 9, 2); dot(hi, 5, 5, 8, 4); dot(skin, 6, 8, 7, 2); dot(ink, 7, 6, 1, 1); dot(ink, 12, 6, 1, 1);
-    dot(ink, 4, 11, 11, 8); dot(ink, 2, 12, 2, 6); dot(ink, 15, 12, 2, 6);
-    dot(uniform, 5, 11, 9, 8); dot(uniform, 3, 12, 2, 4); dot(uniform, 14, 12, 2, 4); dot(skin, 3, 16, 2, 2); dot(skin, 14, 16, 2, 2);
-    dot('#354b60', 6, 19, 3, 3); dot('#354b60', 11, 19, 3, 3); dot(ink, 5, 22, 4, 1); dot(ink, 11, 22, 4, 1);
-    if (role === 'doctor') { dot('#468786', 8, 11, 3, 3); dot('#315c64', 7, 12, 1, 4); dot('#315c64', 10, 14, 2, 2); dot('#468786', 11, 12, 2, 1); }
-    if (role === 'pharmacist') { dot('#776797', 6, 2, 7, 2); dot('#684b80', 8, 11, 2, 7); dot('#eff0dd', 11, 12, 2, 2); }
-    if (role === 'patient') { dot('#583c35', 4, 3, 11, 2); dot('#81544b', 5, 13, 2, 5); }
-  } else {
-    dot(ink, 2, 4, 15, 10); dot(uniform, 3, 5, 13, 8); dot(ink, 4, 6, 11, 5); dot('#c8f8eb', 6, 8, 2, 2); dot('#c8f8eb', 11, 8, 2, 2);
-    dot(shade, 8, 14, 3, 2); dot(ink, 4, 16, 11, 5); dot(uniform, 5, 16, 9, 3); dot(ink, 3, 21, 13, 1);
-    if (role === 'his') { dot('#65e3d4', 6, 17, 7, 1); dot('#65e3d4', 6, 19, 7, 1); } else { dot(ink, 8, 1, 1, 3); dot(uniform, 7, 1, 3, 1); }
-  }
-  return cv;
-}
-
 // ---- state -------------------------------------------------------------------------------------------------
 let cur = null, cursor = 0, epoch = 0, running = [], shown = {}, playing = false, playToken = 0, speed = 1;
 let marks = [], overlay = null;
 const actorNodes = {};
 
 function buildActors() {
-  for (const role of SPRITES) {
+  SPRITES.forEach((role, idx) => {
     const b = el('button', 'actor'); b.type = 'button'; b.dataset.role = role;
     const tag = el('span', 'tag', ROLES[role]);
-    b.append(tag, pixelSprite(role));
+    const sprite = el('span', 'sprite');
+    sprite.style.setProperty('--idx', idx);
+    sprite.setAttribute('aria-hidden', 'true');
+    const shadow = el('span', 'shadow');
+    shadow.setAttribute('aria-hidden', 'true');
+    b.append(tag, sprite, shadow);
     b.addEventListener('click', () => {
       stopPlay();
       const es = cur.es; let i = es.findIndex((e, k) => k > cursor && e.who === role);
@@ -219,7 +217,7 @@ function buildActors() {
       if (i >= 0) render(i);
     });
     q('actors').append(b); actorNodes[role] = b;
-  }
+  });
 }
 function place(role, spot) {
   const n = actorNodes[role], p = SPOT[spot];
@@ -262,13 +260,13 @@ function cancelRunning() {
 function point(ref, where) {
   const box = q('ward').getBoundingClientRect();
   if (ref.startsWith('spot:')) { const p = SPOT[ref.slice(5)]; return {x: p[0] / 100 * box.width, y: p[1] / 100 * box.height}; }
-  const c = actorNodes[ref].querySelector('canvas').getBoundingClientRect();
-  const visible = CLIP[shown[ref]] ? .6 : 1;
+  const c = actorNodes[ref].querySelector('.sprite').getBoundingClientRect();
+  const visible = CLIP[shown[ref]] ? .62 : 1;
   return {x: c.left + c.width / 2 - box.left, y: c.top - box.top + c.height * (where === 'head' ? 0 : .42 * visible)};
 }
 function curve(h) {
   const A = point(h.from, 'chest'), B = point(h.to, 'chest');
-  const lift = Math.min(90, Math.hypot(B.x - A.x, B.y - A.y) * .22 + 18);
+  const lift = Math.min(96, Math.hypot(B.x - A.x, B.y - A.y) * .22 + 20);
   return {A, B, C: {x: (A.x + B.x) / 2, y: Math.min(A.y, B.y) - lift}};
 }
 function drawTrail(h, settled) {
@@ -276,9 +274,12 @@ function drawTrail(h, settled) {
   const box = q('ward').getBoundingClientRect(), sx = IMG_W / box.width, sy = IMG_H / box.height;
   const {A, B, C} = curve(h);
   const d = `M${A.x * sx} ${A.y * sy} Q${C.x * sx} ${C.y * sy} ${B.x * sx} ${B.y * sy}`;
-  for (const cls of ['under', 'line']) { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('class', cls); svg.append(p); }
-  const ang = Math.atan2(B.y - C.y, B.x - C.x), L = 22, tip = [B.x * sx, B.y * sy];
-  const pts = [tip, [tip[0] - L * Math.cos(ang - .42), tip[1] - L * Math.sin(ang - .42)], [tip[0] - L * Math.cos(ang + .42), tip[1] - L * Math.sin(ang + .42)]];
+  for (const cls of ['under', 'glow', 'line']) { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('class', cls); svg.append(p); }
+  const startDot = document.createElementNS(NS, 'circle');
+  startDot.setAttribute('cx', A.x * sx); startDot.setAttribute('cy', A.y * sy); startDot.setAttribute('r', '7'); startDot.setAttribute('class', 'origin');
+  svg.append(startDot);
+  const ang = Math.atan2(B.y - C.y, B.x - C.x), L = 24, tip = [B.x * sx, B.y * sy];
+  const pts = [tip, [tip[0] - L * Math.cos(ang - .4), tip[1] - L * Math.sin(ang - .4)], [tip[0] - L * Math.cos(ang + .4), tip[1] - L * Math.sin(ang + .4)]];
   const head = document.createElementNS(NS, 'polygon'); head.setAttribute('points', pts.map(p => p.join(',')).join(' ')); head.setAttribute('class', 'head'); svg.append(head);
 }
 function fly(h) {
@@ -289,7 +290,7 @@ function fly(h) {
   const anim = p.animate(frames, {duration: FLY_MS / speed, easing: 'cubic-bezier(.4,.05,.3,1)'});
   running.push(anim);
   return anim.finished.then(() => {
-    const out = p.animate([{scale: 1, opacity: 1}, {scale: 1.45, opacity: 0}], {duration: 360 / Math.sqrt(speed), easing: 'ease-out', fill: 'forwards'});
+    const out = p.animate([{scale: 1, opacity: 1}, {scale: 1.42, opacity: 0}], {duration: 340 / Math.sqrt(speed), easing: 'ease-out', fill: 'forwards'});
     running.push(out);
     return out.finished.then(() => { p.hidden = true; out.cancel(); });
   }).catch(() => {});
@@ -298,10 +299,24 @@ function showBubble(role, text, t) {
   const b = q('bubble'); b.textContent = text; b.className = 'bubble ' + (t || ''); b.hidden = false;
   const box = q('ward').getBoundingClientRect(), head = point(role, 'head');
   const tagH = actorNodes[role].querySelector('.tag').offsetHeight;
-  const w = b.offsetWidth, x = Math.min(box.width - w / 2 - 4, Math.max(w / 2 + 4, head.x));
-  b.style.left = x + 'px'; b.style.top = Math.max(b.offsetHeight + 4, head.y - tagH - 9) + 'px';
-  b.style.setProperty('--tail', Math.min(90, Math.max(10, 50 + (head.x - x) / w * 100)) + '%');
+  const w = b.offsetWidth, x = Math.min(box.width - w / 2 - 8, Math.max(w / 2 + 8, head.x));
+  b.style.left = x + 'px'; b.style.top = Math.max(b.offsetHeight + 8, head.y - tagH - 10) + 'px';
+  b.style.setProperty('--tail', Math.min(88, Math.max(12, 50 + (head.x - x) / w * 100)) + '%');
   if (!reduceMotion) { b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); }
+}
+function setRoomGlow(room, t) {
+  const g = q('roomglow');
+  document.querySelectorAll('.rooms b').forEach(b => {
+    const on = b.dataset.room === room;
+    b.classList.toggle('lit', on);
+    b.classList.toggle('warn', on && t === 'warn');
+  });
+  const pos = room && ROOM_GLOW[room];
+  if (!pos) { g.classList.remove('on'); return; }
+  g.style.setProperty('--gx', pos.x); g.style.setProperty('--gy', pos.y);
+  g.style.setProperty('--grx', pos.rx); g.style.setProperty('--gry', pos.ry);
+  g.style.setProperty('--gc', t === 'warn' ? 'rgba(255,152,78,.28)' : t === 'ok' ? 'rgba(84,238,176,.26)' : 'rgba(94,218,245,.24)');
+  g.classList.add('on');
 }
 function hideOverlays() { q('bubble').hidden = true; q('packet').hidden = true; q('trail').replaceChildren(); overlay = null; }
 
@@ -311,6 +326,8 @@ function showOverlay(F, k) {
   h.tone = tone(e);
   const speaker = e.who === 'system' ? h.to : e.who;
   if (speaker) showBubble(speaker, label(F, e) + (e.kind === 'his' && e.verified ? ' ✓' : ''), h.tone);
+  const activeSpot = speaker && shown[speaker] ? shown[speaker] : (h.to && shown[h.to]);
+  setRoomGlow(activeSpot ? SPOT_ROOM[activeSpot] : null, h.tone);
   if (h.from && h.to && h.from !== h.to) drawTrail(h, false);
   overlay = {k, h};
   return h;
@@ -344,7 +361,7 @@ function buildStepper(F) {
 }
 function buildRail(F) {
   const rail = q('rail'), n = F.es.length; rail.replaceChildren(); rail.style.setProperty('--n', n);
-  const stops = STAGES.map((s, si) => { const a = F.starts[si], b = si < 4 ? F.starts[si + 1] : n; return `${si % 2 ? '#eef4f1' : '#ffffff'} ${a / n * 100}% ${b / n * 100}%`; });
+  const stops = STAGES.map((s, si) => { const a = F.starts[si], b = si < 4 ? F.starts[si + 1] : n; return `${si % 2 ? '#eef5f3' : '#ffffff'} ${a / n * 100}% ${b / n * 100}%`; });
   rail.style.setProperty('--bands', `linear-gradient(to right,${stops.join(',')})`);
   const head = el('div', 'stagehead'), heads = el('div', 'heads');
   STAGES.forEach((s, si) => {
@@ -364,7 +381,10 @@ function buildRail(F) {
       track.append(m); marks[i] = m;
     });
     if (!track.childElementCount) { row.classList.add('empty'); track.append(el('span', 'none', TOOLS.has(role) ? '本组未使用这一 AI 工具' : '本组没有这类事件')); }
-    row.append(el('div', 'role', ROLES[role]), track); rail.append(row);
+    const roleCell = el('div', 'role');
+    const dot = el('i', 'rdot'); dot.style.setProperty('--rc', ROLE_COLORS[role] || '#6f878d'); dot.setAttribute('aria-hidden', 'true');
+    roleCell.append(dot, ROLES[role]);
+    row.append(roleCell, track); rail.append(row);
   }));
   const ph = el('div'); ph.id = 'playhead'; rail.append(ph);
 }
@@ -430,20 +450,20 @@ function showPrescriptionChange(event) {
     return;
   }
   const groups = el('dl');
-  for (const [key, label] of [['added', '新增'], ['removed', '移除']]) {
+  for (const [key, labelText] of [['added', '新增'], ['removed', '移除']]) {
     const names = change[key];
     if (!names.length) continue;
     const list = el('ul');
     for (const name of names) list.append(el('li', null, name));
     const value = el('dd');
     value.append(list);
-    groups.append(el('dt', key, label), value);
+    groups.append(el('dt', key, labelText), value);
   }
   box.append(groups);
 }
 
 function updateChrome(F, k, flash) {
-  const e = F.es[k], n = F.es.length, done = F.es.slice(0, k + 1);
+  const e = F.es[k], n = F.es.length, done = F.es.slice(0, k + 1), t = tone(e);
   q('scrub').value = k; q('pos').textContent = (k + 1) + ' / ' + n;
   q('prev').disabled = q('restart').disabled = k === 0; q('next').disabled = k === n - 1;
   [...q('stepper').children].forEach((li, si) => {
@@ -463,6 +483,7 @@ function updateChrome(F, k, flash) {
     hud.append(el('span', null, name), el('b', warn ? 'warn' : null, value));
   }
   const h = handoff(F, e), [pt, pc] = proof(F, e);
+  q('stepcard').className = 'card ' + t;
   q('stagechip').textContent = STAGES[e.stage].name;
   q('seq').textContent = '第 ' + (k + 1) + ' / ' + n + ' 步 · 日志 #' + e.seq;
   q('title').textContent = ROLES[e.who] + ' · ' + label(F, e);
@@ -487,7 +508,7 @@ function updateChrome(F, k, flash) {
   const m = marks[k], ph = q('playhead');
   if (m) {
     ph.style.left = (m.offsetLeft + m.offsetWidth / 2) + 'px';
-    const box = q('railbox'), lab = 96, x = m.offsetLeft;
+    const box = q('railbox'), lab = 110, x = m.offsetLeft;
     if (x + m.offsetWidth > box.scrollLeft + box.clientWidth - 8) box.scrollLeft = x + m.offsetWidth - box.clientWidth + 40;
     else if (x < box.scrollLeft + lab + 4) box.scrollLeft = Math.max(0, x - lab - 30);
   }
@@ -521,7 +542,7 @@ async function render(k, opts = {}) {
   } else if (h.from && h.to && h.from !== h.to) q('trail').classList.add('settled');
 }
 function redraw() { if (!cur) return; const k = cursor; if (overlay && overlay.k === k && !running.length) { hideOverlays(); showOverlay(cur, k); q('trail').classList.add('settled'); } syncSide(); }
-function syncSide() { const side = q('side'); side.style.height = innerWidth > 960 ? q('ward').getBoundingClientRect().height + 'px' : 'auto'; }
+function syncSide() { const side = q('side'); side.style.height = innerWidth > 1020 ? q('ward').getBoundingClientRect().height + 'px' : 'auto'; }
 
 function setPlayLabel() { q('play').textContent = playing ? '⏸ 暂停' : '▶ 播放'; q('play').setAttribute('aria-pressed', String(playing)); }
 function stopPlay() { playing = false; playToken++; setPlayLabel(); }
