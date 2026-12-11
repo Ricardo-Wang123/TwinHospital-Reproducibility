@@ -287,6 +287,20 @@ uv run python -m "$A" analyze --rows REPORT/assignments.private.json --summary R
 - `replicates` takes the complete set's report rows, selection and note scores, and the same three files of each repeat batch (`--repeat ROWS SELECTION NOTES`, once per batch). It compares runs of one case two at a time: replicate pairs of A1–B1–C1, single-factor pairs and natural replicates ([replicate runs](../study/EMERGENCY_V3.md#replicate-runs)).
 - Every step writes a private file and prints counts only.
 
+### Ward replay
+
+`twinhospital.tools.ward_replay` animates one case through its 27 final runs on a schematic ED floor. It shows who acts at each step, what each hand-off carries and which OpenHIS writes were read back. Choose a case whose 27 final runs all completed.
+
+```sh
+W=twinhospital.tools.ward_replay
+uv run python -m "$W" events --selection selection.private.json --case CASE --output replay-events.private.json
+uv run python -m "$W" render --events replay-events.private.json --output private/ward-replay/replay.html
+```
+
+- `events` keeps role actions and decisions, OpenHIS operations with their readback flags, visit markers and the disposition category. It keeps no dialogue or note text.
+- `render` refuses a flow that misses or repeats a visit stage, runs its stages out of order or has an OpenHIS write that was not read back. `--record-page URL` links each step to `URL#flow/WORKFLOW/STAGE`.
+- The page is one self-contained file that makes no network requests. It is derived from the runs, so keep it in the authorized environment and never publish it.
+
 ### Run a comparison as recovery chains
 
 On a Linux host with [native OpenHIS](../deploy/openhis-native/README.md), `twinhospital.tools.batch_chains` runs a whole comparison as several recovery chains, one per OpenHIS instance and port. Each part's first batch runs through `scripts/native_batch.sh`. When a batch ends, the watcher closes it after a runner exit, reconciles an instance it left quarantined, then plans, checks and runs the next batch, `TAG_pK_rJ`, until every assignment of the part has a final result. The tool reads only statuses, counts, stop codes, error lines of `twinhospital-run` and file existence from the batches, and prints no case content.

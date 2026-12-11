@@ -22,7 +22,7 @@ The README files are the design record: `README.md`, `data/README.md`, `docs/sim
 | `src/twinhospital/config/` | Provider, data-policy and workflow templates, and the human-speed parameters of the time reconstruction (`timing_parameters.json`). |
 | `deploy/openhis-experiment/` | Docker Compose deployment, SQL fixtures and catalogue mappings for OpenHIS. |
 | `deploy/openhis-native/` | A `docker` stand-in that runs the same OpenHIS services natively on hosts without Docker, and its installer. |
-| `src/twinhospital/tools/` | Workflow audits, native load sampling and PriMock57 consultation timing. |
+| `src/twinhospital/tools/` | Workflow audits, native load sampling, PriMock57 consultation timing and the ward replay (`ward_replay`). |
 | `scripts/` | Launch native batches and concurrency tests. |
 | `src/twinhospital/results/` | Matched workload estimates from completed runs. |
 | `pyproject.toml` · `docs/simulator.md` | Package metadata, development tools and the simulator operator guide. |
