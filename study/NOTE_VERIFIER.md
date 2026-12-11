@@ -1,12 +1,12 @@
 # Structured note verification
 
-**Status:** lightweight NME-aligned verifier built and tested on fictional fixtures (2026-12-09): itemized [note format](#note-format) (`soap_visit.render_note`, `vllm.soa_content_format`), pure-rule [key-fact checklist drafter](#gold-key-facts) (`data/preparation/draft_key_facts.py`) and offline scorer with a fictional error-injection harness ([v3.2 scoring policy](#offline-scoring-policy-v32)) (`note_verifier.py`, `tests/test_note_verifier.py`). Pilot scoring on the 15-encounter local trial and clinician audit follow. Line numbers refer to commit `3f1a2b3`. A bare module name such as `clinical.py` is in `simulator/sandbox/experiments/linked/`. The design builds on `document_fact_verification.py`, policy `document_fact_verification_v2` (`v2.1` after the scoring fixes of 2026-12-08: a citation no longer needs a space before `|`, and a repeated Objective citation no longer counts twice). "v2" below refers to both. Here v2 and v3 name verifier policies; the workflow they check is `emergency-v2`.
+The offline note verifier (`note_verifier.py`, policy `document_fact_verification`) checks each version of the ED note. It compares every itemized S and O statement with the sources its writer could see, matches the reviewed key-fact checklist against the note, and checks the Assessment and Plan against the recorded diagnoses, the approved order and the disposition. A bare module name such as `note_verifier.py` is in `src/twinhospital/linked/`. Paths that start with `handoff/` are under `src/twinhospital/`.
 
-Companion proposal: [SOAP-ordered ED workflow](SOAP_WORKFLOW.md).
+Visit design: [SOAP-ordered ED visit](SOAP_WORKFLOW.md). Factor letters below are the code letters: B is prescribing and C is documentation ([factor letters](EMERGENCY_V3.md#factor-letters)).
 
-## Offline scoring policy v3.2
+## Offline scoring policy
 
-`document_fact_verification_v3.2` scores the draft against the writer’s inputs and the confirmed and locked versions against the signing physician’s inputs. The command prints aggregate counts. Detailed verdicts stay in the private output file.
+The verifier scores the draft against the writer’s inputs and the confirmed and locked versions against the signing physician’s inputs. The command prints aggregate counts. Detailed verdicts stay in the private output file.
 
 | Check | Decision |
 | --- | --- |
@@ -22,29 +22,7 @@ Each version reports `statement_by_label`, `statement_by_detail_code`, `checklis
 
 Support and contradiction rates use resolved, checkable statements. The invention denominator also excludes statements still awaiting a full-record determination. Omission rates use resolved checklist items in each importance group. Report the total, resolved and unresolved counts alongside each rate. Reviewed key facts form the shared checklist across workflows. The additional HPI facts depend on what was released in the encounter. Each high-severity count sums statement and checklist verdicts; both directions can flag a single underlying error.
 
-The CLI runs the rules on the supplied traces. The Python API accepts an optional case and independent judge for the full-record check. Missing a source match alone leaves an invention unconfirmed. Human review on representative notes is still needed to estimate sensitivity, specificity and severity agreement. The five injected errors in the fictional fixture exercise the rule paths, including an invented murmur contradicted by an explicit negative examination finding.
-
-## What v2 checks and what it misses
-
-With `--verify-document-facts`, v2 works in five steps:
-
-1. **Cut the sources into facts.** It keeps at most 12 facts each for S, O and A (`MAX_FACTS_PER_SECTION`, line 14). Each fact ID is the section letter plus a 12-character hash (line 84).
-2. **Ask writers to copy facts.** Each fact a writer uses goes on its own line as `ID | exact text`.
-3. **Score each fact line** (`_section_score`, line 203):
-   - **supported:** the text equals the fact (`_fact_matches`); an Objective line may drop the recording time;
-   - **citation mismatch:** the ID exists but the text differs;
-   - **unsupported:** the ID is unknown.
-4. **Count every other line** as `unscored_lines`, without checking its content.
-5. **Check the Plan** only through two system-format lines: the final ED orders and the disposition.
-
-So v2 measures whether cited lines were copied correctly. It has five gaps:
-- it does not check free narrative, which is where omissions, negation flips and invented findings appear;
-- it does not compare the note with the decisions;
-- it does not check unsupported content against the full record;
-- the index keeps only the first 12 facts of each section in source order, so a writer cannot cite later sources, and fact coverage is computed over the shortened index. In the first complete fictional `emergency-v2` note, twelve reassessment results were written as uncited lines;
-- it scores only writers that follow the `ID | exact text` format. In the fictional runs of 2026-12-09 the AI writers in C2 and C3 cited no facts, so their notes scored fact coverage 0, while the physician's C1 note scored 1.0.
-
-The last two are known gaps, and the code does not change for now (decided 2026-12-09). Fact coverage under v2.1 is therefore not used to compare the documentation conditions. Lightweight v3 (`note_verifier.py`) checks itemized `list[string]` S and O statements directly against the reviewed key-fact checklists and visible sources ([Relation to existing code](#relation-to-existing-code)).
+The CLI runs the rules on the supplied traces. The Python API accepts an optional case and independent judge for the full-record check. Missing a source match alone leaves an invention unconfirmed. Estimating sensitivity, specificity and severity agreement needs human review on representative notes. The five injected errors in the fictional fixture exercise the rule paths, including an invented murmur contradicted by an explicit negative examination finding.
 
 ## Goals
 
@@ -105,7 +83,7 @@ Commits are the recorded diagnosis, the confirmed S/O/A note and the signed plan
 
 ### Claims (itemized statements)
 
-In the lightweight v3 design, S and O claims come directly from the itemized `list[string]` fields of `content.sections` (skipping `"none recorded"`), with each item already tagged by its SOAP section and fixed heading. Assessment prose is checked as sentences only for clinical reasoning; the problem lines and the entire Plan are checked deterministically against commits.
+S and O claims come directly from the itemized `list[string]` fields of `content.sections` (skipping `"none recorded"`), with each item already tagged by its SOAP section and fixed heading. Assessment prose is checked as sentences only for clinical reasoning; the problem lines and the entire Plan are checked deterministically against commits.
 
 ```json
 {"id": "signed:S:HPI:2", "note": "signed", "soap": "S",
@@ -129,7 +107,7 @@ In the lightweight v3 design, S and O claims come directly from the itemized `li
 
 - **One list per case,** not one per note.
 - **Contents:** the S and O facts a complete ED note should contain: the complaint, key history, allergies, home medications, and abnormal vital signs and examination findings.
-- **Draft source:** MIMIC-Note-Extract 1.0, a PhysioNet credentialed dataset in which a language model structured each MIMIC-IV discharge summary into tables keyed by admission. `data/preparation/trim_note_extract.py` keeps the tables and rows that describe the patient on arrival ([data/README.md](../data/README.md#evaluation-references-for-emergency-v2)).
+- **Draft source:** MIMIC-Note-Extract 1.0, a PhysioNet credentialed dataset in which a language model structured each MIMIC-IV discharge summary into tables keyed by admission. `data/preparation/trim_note_extract.py` keeps the tables and rows that describe the patient on arrival ([data/README.md](../data/README.md#evaluation-references-for-emergency-v3)).
 
   | Note-Extract table | Key-fact type | Section | Rows kept |
   | --- | --- | --- | --- |
@@ -143,10 +121,10 @@ In the lightweight v3 design, S and O claims come directly from the itemized `li
   | `pertinent_results` | Result type | O | Types only; the passages have no time |
 
   The trim drops the discharge tables (diagnosis, medications, condition, disposition), the verbatim sections, which include the hospital course, this admission's procedures, and examinations at other timepoints. The extract has no structured history of present illness; the present illness is checked against the patient facts instead.
-- **Visibility and drafting (`data/preparation/draft_key_facts.py`):** a key fact counts only if the encounter releases it before documentation starts (step 4 of the [visit sequence](SOAP_WORKFLOW.md#visit-sequence)). Pure-rule matching aligns each trimmed Note-Extract arrival row against the patient facts and the `emergency-v2` chart (`soap_visit.physician_chart` plus both released result waves) and writes a bilingual Excel review sheet with two fact tabs:
+- **Visibility and drafting (`data/preparation/draft_key_facts.py`):** a key fact counts only if the encounter releases it before documentation starts (step 4 of the [visit sequence](SOAP_WORKFLOW.md#visit-sequence)). Pure-rule matching aligns each trimmed Note-Extract arrival row against the patient facts and the physician's chart (`soap_visit.physician_chart` plus both released result waves) and writes a bilingual Excel review sheet with two fact tabs:
   - `关键事实 Key facts`: rows matched by rules, with five clinician verdicts: blank (`should`), `must`, `not_key`, `wrong` (Note-Extract error) and `not_released` (rule false match; fact was not actually released).
   - `未放出 Not released`: rows unmatched by rules, where the clinician can mark `actually_released = yes` to rescue a rule miss, or mark `wrong`.
-- **ED-100 draft counts (2026-12-09):** 95 of 100 cases have Note-Extract rows (5 do not). Across the 95 cases, 3,501 arrival candidates yielded 2,781 proposed `key_facts` (median 29.0 per case, IQR 22.5–37.0) and 720 `not_released` (median 6.0 per case, IQR 4.5–9.0): `past_medical_history` 1,135/201, `medications_on_admission` 684/284, `admission_vitals` 391/5, `allergies` 186/6, `admission_exam` 155/94, `chief_complaint` 121/23, `pertinent_result_types` 109/107. Excluded rows: 495 normal exam, 279 not-assessed exam, 34 clinical note types, 1 pathology type, 1 redacted vital.
+- **ED-100 draft counts:** 95 of 100 cases have Note-Extract rows (5 do not). Across the 95 cases, 3,501 arrival candidates yielded 2,780 proposed `key_facts` (median 29.0 per case, IQR 22.5–37.0) and 721 `not_released` (median 6.0 per case, IQR 5.0–9.0): `past_medical_history` 1,134/202, `medications_on_admission` 684/284, `admission_vitals` 391/5, `allergies` 186/6, `admission_exam` 155/94, `chief_complaint` 121/23, `pertinent_result_types` 109/107. Excluded rows: 495 normal exam, 279 not-assessed exam, 34 clinical note types, 1 pathology type, 1 redacted vital.
 - **Supplementing HPI and results:** because Note-Extract has no structured HPI and omits laboratory values, internal coverage also tracks each encounter's released `patient_facts` (100/100 cases) and released abnormal `ed_results`.
 - **Assessment and Plan:** checked deterministically against the OpenHIS commits (`recorded_problems`, approved order, disposition).
 
@@ -203,7 +181,7 @@ A single-stage benchmark cannot produce this measure: where an error entered the
 
 ## Pipeline (two-direction lightweight check)
 
-Because every encounter is a closed-world simulation with a small, structured set of released sources (typically 20–50 items) and a fixed per-case gold checklist, v3 avoids open-ended free-text claim extraction and runs two focused passes:
+Because every encounter is a closed-world simulation with a small, structured set of released sources (typically 20–50 items) and a fixed per-case gold checklist, the verifier avoids open-ended free-text claim extraction and runs two focused passes:
 
 1. **Checklist → Note (omission and contradiction).**
    - Match each reviewed gold key fact (plus released `patient_facts` for HPI) directly against the statements under the note's corresponding heading.
@@ -215,9 +193,8 @@ Because every encounter is a closed-world simulation with a small, structured se
    - Check `unsupported` items against the full MIMIC record to separate visibility-boundary leaks from inventions.
 3. **Lightweight provenance.** For any omitted or contradicted gold fact, check its presence along `intake_report` → `dialogue` → `clinical_brief`/`addendum` → `draft` → `confirmed_note` → `order` to locate the step where it dropped or flipped.
 4. **Validation.**
-   - **Synthetic error injection:** inject the five error types (negation flip, changed numeric value, substituted drug, invented finding, deleted key fact) into 20–30 real notes and report precision/recall by error type.
-   - **Human audit:** stratify 30–50 notes by workflow and report inter-rater agreement (Cohen's κ); apply prediction-powered inference (Angelopoulos et al., 2023) if sample size warrants adjustment.
-5. **Pilot.** Run on the 5-case (15-encounter) local trial before scaling to the full comparison.
+   - **Synthetic error injection:** inject the five error types (negation flip, changed numeric value, substituted drug, invented finding, deleted key fact) into 20–30 study notes and report precision and recall by error type. The harness detects all five types on the fictional fixture.
+   - **Human audit:** stratify 30–50 notes by workflow and report inter-rater agreement (Cohen's κ); apply prediction-powered inference (Angelopoulos et al., 2023) if the sample size warrants adjustment.
 
 ## Measures
 
@@ -233,17 +210,16 @@ Report each measure per note version and pooled by workflow, with its denominato
 | High-severity errors | count per note |
 | Provenance | errors by the step where they entered; corrections by the step that made them |
 
-As in v2, a draft is scored against the writer's visible sources, and a signed note against the physician's.
+A draft is scored against the writer's visible sources, and a signed note against the physician's.
 
-## Relation to existing code
+## Code
 
-- **Built (2026-12-09):**
-  - itemized S/O note schema enforced by JSON Schema (`soap_visit.render_note`, `vllm.soa_content_format`);
-  - pure-rule key-fact drafter and clinician review sheet (`data/preparation/draft_key_facts.py`, `tests/test_key_facts.py`);
-  - offline verifier v3 scorer (`simulator/sandbox/experiments/linked/note_verifier.py`, `tests/test_note_verifier.py`): checklist-to-note omission and contradiction rules + pluggable independent judge with deduplication cache, item-level note-to-source verification with full-record boundary leak separation, commit drift check, lightweight provenance and synthetic 5-error injection validation harness.
-- **Pending live data:** pilot on the 15-encounter local trial traces, clinician review of `ed100_key_fact_review.private.xlsx`, and stratified human audit (30–50 notes).
-- **Reused:** the `intake.py` fact IDs, `soap_visit.physician_chart`, the drug-to-evidence binding in `medication_rationale.py`, name comparison in `simulator/handoff/prescription_reference.py`, option classes in `ed_treatment_review.py`, `formulary_search.py` and `diagnosis_codes.py`.
-- **Version:** the offline scorer uses `document_fact_verification_v3.2`. It changes four rules of v3.1, which labelled restatements of visible evidence as contradictions or left them unresolved. A negation no longer reaches an asserted finding later in an examination list, in either direction. A family-history statement that names no relative is not held to an experiencer. A "No Known Allergies" row in an allergy record is an allergy status, not an allergen. A result row named by one or two letters, such as "L", is not read as a test name in a statement, where it would match the unit in "mmol/L". The reviewed key-fact list keeps each fact's polarity and subject, which the checklist rules read. v2.1 stays available for `emergency-v1` runs and unchanged during the trial; its fact coverage is not used to compare documentation conditions.
+- **Note format:** itemized S and O lists enforced by JSON Schema (`soap_visit.render_note`, `vllm.soa_content_format`).
+- **Key-fact drafting:** the rule-based drafter and its clinician review sheet (`data/preparation/draft_key_facts.py`, `tests/test_key_facts.py`).
+- **Scorer:** `note_verifier.py` (`tests/test_note_verifier.py`). It holds the checklist-to-note omission and contradiction rules with a pluggable independent judge and its deduplication cache, the item-level note-to-source check that separates boundary leaks from inventions, the commit drift check, lightweight provenance and the five-error injection harness.
+- **Reused:** the `intake.py` fact IDs, `soap_visit.physician_chart`, the drug-to-evidence binding in `medication_rationale.py`, name comparison in `handoff/prescription_reference.py`, `formulary_search.py` and `diagnosis_codes.py`.
+- **Restatements:** four rules keep a statement that restates visible evidence from being labelled a contradiction or left unresolved. A negation does not reach an asserted finding later in an examination list, in either direction. A family-history statement that names no relative is not held to an experiencer. A "No Known Allergies" row in an allergy record is an allergy status, not an allergen. A result row named by one or two letters, such as "L", is not read as a test name in a statement, where it would match the unit in "mmol/L". The reviewed key-fact list keeps each fact's polarity and subject, which the checklist rules read.
+- **Run-time check:** with `--verify-document-facts`, `document_fact_verification.py` scores cited fact lines during the visit. Its fact coverage is not used to compare documentation conditions ([document fact verification](../results/README.md#document-fact-verification)).
 
 ## Data policy
 

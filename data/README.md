@@ -57,12 +57,12 @@ uv run python -m twinhospital.handoff.physician_sheet \
 
 ## Evaluation references for `emergency-v3`
 
-`emergency-v3` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `uv run twinhospital-run --config RUN report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v3`'s released sources to build the clinician review sheet, which the offline verifier v3 scorer (`src/twinhospital/linked/note_verifier.py`) reads after review. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
+`emergency-v3` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `uv run twinhospital-run --config RUN report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v3`'s released sources to build the clinician review sheet, which the offline note verifier (`src/twinhospital/linked/note_verifier.py`) reads after review. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
 
 | Input | Contents | Use |
 | --- | --- | --- |
 | Clinician medication form | A workbook with sheet `最终用药` and columns `序号`, `病例编号`, `疾病分组`, `最终用药（填写）` and `最终用药（中文对照）`. Each answer gives the drugs a clinician would give for the named principal disease at the prescribing time, as a list or an `and`/`or` expression of catalogue names. | Medication reference. `physician_sheet.read_answers` reads it. The report refuses a name outside the frozen catalogue. |
-| MIMIC-IV-Ext MIMIC-Note-Extract 1.0 | A language model's structuring of each MIMIC-IV discharge summary into tables keyed by admission, under the PhysioNet credentialed health data license. [Dataset](https://physionet.org/content/mimic-iv-ext-note-extract/1.0/) | Draft key facts for the planned note verifier, after trimming. |
+| MIMIC-IV-Ext MIMIC-Note-Extract 1.0 | A language model's structuring of each MIMIC-IV discharge summary into tables keyed by admission, under the PhysioNet credentialed health data license. [Dataset](https://physionet.org/content/mimic-iv-ext-note-extract/1.0/) | Draft key facts for the note verifier, after trimming. |
 
 - **Form corrections.** Keep the received workbook unchanged. Correct a working copy, and record each change with the checksums of both files.
 - **Archive check.** Verify the Note-Extract archive against its `SHA256SUMS.txt` before use.
@@ -80,6 +80,15 @@ The output is one evaluator-only JSON file. It records the archive and reference
 uv run python data/preparation/trim_note_extract.py --archive "$NOTE_EXTRACT_ZIP" \
   --cohort "$ED_COHORT" --output "$PRIVATE/note_extract.private.json"
 ```
+
+### Clinician review packets
+
+To collect further medication judgments inside the authorized environment, run `uv run python -m twinhospital.handoff.clinician_review` from the repository root. Give it `--cohort`, a fresh `--output` directory and a private `--sheet-inputs` path. [Review packets](../src/twinhospital/handoff/clinician_review.py)
+
+- The source-blinded pages show the principal-condition stratum, the clinical evidence before prescribing, the medication history and the fixed allergy record. The tabular inputs list the same orderable products as the simulator.
+- The opening medication section lists documented entries. An undocumented opening list is labeled `No medication record`. Medication records released later become queryable at their recorded availability time.
+- Reviewers independently enter whether medication is indicated, the indicated formulary names, complete reasonable alternatives, and the clinical basis or missing information. Preserve independent judgments for adjudication.
+- Case packets and reviewer annotations stay in the credentialed environment with the cohort.
 
 ## Runtime case JSON
 
@@ -110,4 +119,4 @@ For an approved hospital dataset use `hospital_derived`, set `provenance.uses_pa
 
 ### Fixed allergy history
 
-[Allergy preparation](preparation/prepare_fixed_allergies.py) reads the credentialed Note extracts and locally indexed chart records. Explicit allergens are retained and aliases are merged when the formulary supports the same active ingredient. Source times and text are retained in the private preparation audit. A documented positive history takes precedence over a generic negative entry. The study supplied the longitudinal record at opening, including entries documented after the index visit. The two cases with no usable statement were assigned the declared simulation default. The same fixed facts are recorded in the patient view and physician chart for every condition. Runtime acceptance uses delivery and reading receipts.
+[Allergy preparation](preparation/prepare_fixed_allergies.py) reads the credentialed Note extracts and locally indexed chart records. Explicit allergens are retained and aliases are merged when the formulary supports the same active ingredient. Source times and text are retained in the private preparation audit. A documented positive history takes precedence over a generic negative entry. The study supplies the longitudinal record at opening, including entries documented after the index visit. The two cases with no usable statement receive the declared simulation default. The same fixed facts are recorded in the patient view and physician chart for every condition. Runtime acceptance uses delivery and reading receipts.

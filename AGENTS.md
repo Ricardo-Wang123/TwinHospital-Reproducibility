@@ -144,7 +144,7 @@ Keep these when changing code.
 | ED measures and reports | `handoff/ed_metrics.py` · `handoff/medication_name_results.py` · `handoff/ed_readback.py` | Per-condition summaries, within-case contrasts and signed OpenHIS readbacks. |
 | Ingredient identity | `handoff/medication_reference.py` | Resolve medication names to active ingredients and read the retrospective reference. |
 
-The earlier study designs and their recovery code live in their tagged releases. See [the original limitations](study/EMERGENCY_V1_LIMITATIONS.md) for the pilot history.
+The earlier study designs and their recovery code live in their tagged releases.
 
 ## Conventions
 

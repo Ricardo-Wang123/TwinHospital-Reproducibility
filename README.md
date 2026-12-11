@@ -1,6 +1,6 @@
 # TwinHospital
 
-The independent ED server comparison uses [emergency-v3](study/EMERGENCY_V3.md). The laptop emergency-v2 cohort provided the discovery pilot.
+The ED study is the registered server comparison of [emergency-v3](study/EMERGENCY_V3.md). An earlier laptop pilot served for discovery only.
 
 TwinHospital is a hospital simulation framework that combines virtual hospital modeling and multi-agent simulation with the data flows of a running hospital information system (HIS). The emergency department (ED) study follows each selected visit in linked MIMIC-IV and MIMIC-IV-ED records through prescribing, signed documentation and the recorded ED disposition. CAMEL coordinates the clinical roles and an isolated OpenHIS instance stores their signed outputs.
 
@@ -75,4 +75,4 @@ Use `uv run twinhospital-inputs` to pack and configure inputs and `uv run twinho
 
 The software archive contains the simulator, OpenHIS deployment assets, case preparation, reporting and review tooling. Use the fictional example for an initial installation check. For a credentialed study, obtain the source data through PhysioNet and prepare the cohort in the authorized environment. The source ED diagnosis and disposition serve as historical comparisons. The medication reference is a clinician form, answered for each case's principal disease before seeing the source prescriptions.
 
-[Run the fictional example](docs/simulator.md#fictional-example) · [Review the implementation](study/REVIEW.md) · [Data access](data/README.md)
+[Run the fictional example](docs/simulator.md#fictional-example) · [Review the implementation](study/SOAP_WORKFLOW.md#implementation) · [Data access](data/README.md)

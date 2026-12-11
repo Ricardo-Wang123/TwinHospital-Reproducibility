@@ -39,7 +39,7 @@ The first `manage.py provision` after database startup also initializes the shar
 
 After an interrupted first provision, rerun the same command. The operating system releases the lock when the process exits. The next provision can reuse complete account credentials from the private staging directory. Keep the release's runtime directory with the databases it provisioned. On older releases without this account lock, finish one project's full provision before provisioning the remaining projects in parallel.
 
-Native observation runs each SQL statement as three Docker calls: `docker ps` and `docker inspect` for the ownership check in `manage.py`, then `compose exec psql`. `bin/docker` answers these three forms in the shell, from the one-line files `config_file` and `pg_port` that `docker_shim.py` writes beside `project.json`; any other call goes to `docker_shim.py`. On the GPU server this cut the cost of one statement from about 98 ms (three Python starts and a password login over TCP) to about 14 ms.
+Native observation runs each SQL statement as three Docker calls: `docker ps` and `docker inspect` for the ownership check in `manage.py`, then `compose exec psql`. `bin/docker` answers these three forms in the shell, from the one-line files `config_file` and `pg_port` that `docker_shim.py` writes beside `project.json`; any other call goes to `docker_shim.py`. This avoids three Python starts and a password login over TCP for each statement: on the GPU server a statement takes about 14 ms instead of about 98 ms.
 
 A service counts as running only while its pid file names a process whose command line holds the project's own folder (`pgdata`, `backend/tmp` or `nginx`). A stale pid file whose pid now belongs to another process is ignored, and `stop` never signals that process.
 
@@ -55,7 +55,7 @@ Native writes still run one at a time per instance. Gateway journal entries from
 | PostgreSQL | 26000 + n |
 | Backend | 27000 + n |
 
-All three ports stay below 32768, outside Linux's default ephemeral range (32768–60999). An outgoing connection can take a port inside that range between the stand-in's free-port check and the service's bind. With thousands of open sockets, that broke 6 of 30 setups when PostgreSQL and the backend used 41000 + n and 42000 + n. On a host whose `ip_local_port_range` reaches below 28999, pick gateway ports whose three ports lie outside it. A project keeps the ports in its `project.json` from its first `up`.
+All three ports stay below 32768, outside Linux's default ephemeral range (32768–60999). An outgoing connection can take a port inside that range between the stand-in's free-port check and the service's bind, and the risk grows with the number of open sockets. On a host whose `ip_local_port_range` reaches below 28999, pick gateway ports whose three ports lie outside it. A project keeps the ports in its `project.json` from its first `up`.
 
 Projects other than `twinhospital-exp` need a name `twinhospital-exp-smoke-*` and a gateway port in 28082–28199 (`native_his.isolated_port`). Each project keeps its state in `TH_NATIVE_STATE/<project>/` (default `/srv/twinhospital-native/projects`): `project.json`, `pgdata/`, `pglog/`, `backend/`, `nginx/`, `logs/` and the pid files. Folders are mode 0711, and `pgdata/` and `pglog/` belong to `thpg`, because PostgreSQL refuses to run as root.
 

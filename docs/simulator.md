@@ -128,7 +128,7 @@ The flag `--verify-document-facts` enables source citations at drafting and revi
 
 The ED design defaults to `emergency-v3`. The prescriber uses the physician’s recorded diagnoses under `own_assessment` or the assigned ED diagnosis under `assigned`. For dual-reference scoring pass `--reference "$ED_COHORT/reference.private.json" --medication-reference "$CLINICIAN_FORM"`. [Server protocol](../study/EMERGENCY_V3.md)
 
-For offline note verification, run `uv run python -m twinhospital.linked.note_verifier RUN_DIRECTORY --output PRIVATE_VERDICTS.json` from the repository root. Add `--key-facts REVIEWED.json` for the clinician-reviewed checklist. The command prints counts for each note version and saves detailed verdicts in the private output. [Scoring rules and denominators](../study/NOTE_VERIFIER.md#offline-scoring-policy-v32)
+For offline note verification, run `uv run python -m twinhospital.linked.note_verifier RUN_DIRECTORY --output PRIVATE_VERDICTS.json` from the repository root. Add `--key-facts REVIEWED.json` for the clinician-reviewed checklist. The command prints counts for each note version and saves detailed verdicts in the private output. [Scoring rules and denominators](../study/NOTE_VERIFIER.md#offline-scoring-policy)
 
 ### Recover an interrupted comparison
 
@@ -224,7 +224,7 @@ The release is hashed with this checkout’s fingerprint rule, which covers ever
 
 **Code amendments**
 
-The `ed_continuation_journal_v1` amendment changes persistence in new `emergency-v2` encounters. Each encounter appends its request intent before dispatch and records its response before continuing. The JSON Lines journal compresses large records independently when compression saves space. Replay validates each committed record. A partial final record leaves the preceding durable state in effect. Recovery reads the journal in order and refuses an unresolved business write under the existing reconciliation rules. Recover older snapshot batches with their original code release. The native and protocol adapters write their private state as one-line JSON. Recovery retains the existing final assignments across the switch.
+The `ed_continuation_journal_v1` amendment changes how new encounters persist. Each encounter appends its request intent before dispatch and records its response before continuing. The JSON Lines journal compresses large records independently when compression saves space. Replay validates each committed record. A partial final record leaves the preceding durable state in effect. Recovery reads the journal in order and refuses an unresolved business write under the existing reconciliation rules. Recover older snapshot batches with their original code release. The native and protocol adapters write their private state as one-line JSON. Recovery retains the existing final assignments across the switch.
 
 The encounter journal holds an exclusive directory lock through each dispatch and persists a successful response before releasing it. A second dispatcher that opens the encounter during the operation receives an error. The holder explicitly unlocks its completed operation so that an idle subprocess inheriting the descriptor during `fork` cannot prolong the lock. A process resuming after `fork` opens its own journal and follows the ordinary replay checks.
 
@@ -269,24 +269,22 @@ uv run twinhospital-run --config "$PART1_LAST" report --merge "$PART2_LAST" --me
 
 Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed plan pins the provider and data policy of each part. Giving `--scenario-design emergency-v3` or `--release-root` also binds the source manifest, per-part bundle receipts and runtime case hashes for partition reporting. Study registration requires the frozen release. For the 100-case paper comparison, run `python -m sandbox.experiments.linked.native_partition register-study --plan PLAN` from the installed release's simulator directory before starting any part. Supply the same `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)
 
-After `final` and the reports, compute the [analysis plan](../study/EMERGENCY_V3.md#analysis-plan) with `twinhospital.handoff.post_run_analysis`. Use the installed package for main's v3.2 verifier. For the registered v3.1 sensitivity analysis, run the pre-migration analysis driver with the registered package on its import path.
+After `final` and the reports, compute the [analysis plan](../study/EMERGENCY_V3.md#analysis-plan) with `twinhospital.handoff.post_run_analysis` from the installed package.
 
 ```sh
 A=twinhospital.handoff.post_run_analysis
 uv run python -m "$A" select TIPS... --partition-plan PLAN --output selection.private.json
-uv run python -m "$A" notes selection.private.json --output notes_v32.private.json
-git show 839c00c:simulator/handoff/post_run_analysis.py > "$WORK/registered_driver.py"
-PYTHONPATH="$RELEASE/simulator" .venv/bin/python "$WORK/registered_driver.py" notes selection.private.json --output notes_v31.private.json
+uv run python -m "$A" notes selection.private.json --output notes.private.json
 uv run python -m "$A" analyze --rows REPORT/assignments.private.json --summary REPORT/summary.json \
-  --selection selection.private.json --notes notes_v32.private.json --notes-v31 notes_v31.private.json \
-  --output analysis.private.json
+  --selection selection.private.json --notes notes.private.json --output analysis.private.json
 ```
 
 - Run `select` and `analyze` once on the final tips for the primary analysis, and once on the registered batches' tips with their report for the study as registered.
 - `select` follows attempt records as the report does, so it never reads a saved trace that no record links. The note verifier's own command scores every `run.json` in a folder, so give it explicit files for study data.
-- `analyze` checks that its A and C estimates and 95% intervals equal the registered report's, and takes the Bonferroni-adjusted intervals from the same draws.
-- `review` takes the same inputs as `analyze` with `--output-dir` and writes the blinded clinician workbook and its private key. The workbook shows sampled statements with the evidence visible when they were written, and the reference label of each case that most workflows miss. It names no arm or workflow.
-- `replicates` takes the complete set's report rows, selection and v3.2 note scores, and the same three files of each repeat batch (`--repeat ROWS SELECTION NOTES`, once per batch). It compares runs of one case two at a time: replicate pairs of A1–B1–C1, single-factor pairs and natural replicates ([replicate runs](../study/EMERGENCY_V3.md#replicate-runs)).
+- `notes` labels each statement of each selected signed note with the note verifier and marks the statements that copy a visible evidence sentence. It keeps the labels only.
+- `analyze` takes the Bonferroni-adjusted intervals from the same draws as its 95% intervals. With `--summary`, it checks that its A and C estimates and 95% intervals equal the registered report's. `--corrected-reference` adds the A sensitivity analysis against the reference groups from the blinded clinician check (JSON `{case_id: group}`).
+- `review` takes `--rows`, `--selection`, `--notes` and `--output-dir`, and writes the blinded clinician workbook and its private key. The workbook shows sampled statements with the evidence visible when they were written, and the reference label of each case that most workflows miss. It names no arm or workflow. The sample draws 30 unresolved S/O statements from each documentation arm, 60 flagged and 60 unflagged S/O statements, and 30 Assessment reasoning statements. The key records each item's label and the note policy.
+- `replicates` takes the complete set's report rows, selection and note scores, and the same three files of each repeat batch (`--repeat ROWS SELECTION NOTES`, once per batch). It compares runs of one case two at a time: replicate pairs of A1–B1–C1, single-factor pairs and natural replicates ([replicate runs](../study/EMERGENCY_V3.md#replicate-runs)).
 - Every step writes a private file and prints counts only.
 
 ### Run a comparison as recovery chains

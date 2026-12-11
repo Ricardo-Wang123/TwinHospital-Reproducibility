@@ -77,7 +77,7 @@ One outcome per factor, so six primary contrasts.
 | Factor | Primary outcome | Computed by |
 | --- | --- | --- |
 | A Consultation | Diagnosis group agreement: the physician's primary diagnosis falls in the study group of the source ED diagnosis | Registered report, `initial_diagnosis_group_match` |
-| B Documentation | S/O support rate of the signed note: the share of its Subjective and Objective statements that verifier v3.2 finds supported by evidence visible when they were written. The denominator is every S and O statement, including those the verifier cannot resolve. | `note_verifier.py` v3.2 (commits `e2d7934` and `3634725`), signed version, paired with the same estimator |
+| B Documentation | S/O support rate of the signed note: the share of its Subjective and Objective statements that the note verifier finds supported by evidence visible when they were written. The denominator is every S and O statement, including those the verifier cannot resolve. | `note_verifier.py` (commits `e2d7934` and `3634725`), signed version, paired with the same estimator |
 | C Prescribing | Primary-problem medication recall against the clinician reference, at the ingredient level (`catalogue-ingredients-v2`): the share of reference ingredients for the primary problem that the physician signed for it | Registered report, `primary_ingredient_recall` |
 
 - **Multiplicity:** the six primary contrasts form one family.
@@ -91,7 +91,7 @@ One outcome per factor, so six primary contrasts.
 | Factor | Outcome | Source |
 | --- | --- | --- |
 | A | Exact diagnosis code agreement; patient reply turns; physician actions | Registered report |
-| B | Contradiction-flag rate; draft confirmed unchanged; revision count | Verifier v3.2; registered report |
+| B | Contradiction-flag rate; draft confirmed unchanged; revision count | Note verifier; registered report |
 | B | Physician documentation time, with and without dictation. It comes from the timeline v1.2 reconstruction, calibrated on the study's own A1–B1–C1 encounters. v1.2 predates four emergency-v3 input keys, reports them as unclassified and reads them as chart text: `output_limits` and `catalogue_page_feedback` hold no readable text, `scenario_design` holds the design name, the same in every arm, and `primary_binding_confirmation` holds the binding the physician confirms. The analysis runs v1.2 from `50ed1af`. Timeline v1.3, on main after the cleanup, classifies these keys. | `handoff/timeline.py --calibrate` |
 | C | Primary-problem precision, exact match and additional names, at both scoring levels; all-signed agreement; pharmacy returns | Registered report |
 | C | The same measures conditioned on a correct diagnosis. The diagnosis is recorded before prescribing, so C cannot change it. | Registered report, `*_given_correct_diagnosis` |
@@ -118,7 +118,6 @@ One outcome per factor, so six primary contrasts.
    - how the misses distribute over cases.
 2. **B:**
    - the support rate after removing statements that copy a visible evidence sentence verbatim, ignoring case and spacing;
-   - verifier v3.1, the registered release's verifier;
    - the support rate over resolved statements only, reported beside the unresolved share by arm;
    - the support among unresolved statements, estimated from a random sample that a clinician blind to arm reviews.
 3. **C:** the name level: exact catalogue names, `primary_recall` and `primary_precision`.
@@ -137,7 +136,7 @@ An exploratory addition, made after the third interim look ([change 6](#changes-
 - **Runs:** each case's A1–B1–C1 workflow runs twice more, in two batches of new isolated encounters. Each batch is a comparison configuration that carries a plan `twinhospital.same-assignment-rerun/1`, attached after `configure` as `plan-recovery` attaches its plans. The release's `configure` accepts a plan only with `--mode repeat`, which refuses name-based runs. Each plan row names the trace of the case's final A1–B1–C1 run in the complete set. A case without that trace is left out and reported. If a later recovery supersedes a named trace, the row's replicates stay and pair with the case's final run.
 - **Setup:** the study's frozen inputs, model services, generation settings, data policies and OpenHIS deployment, each case on its partition's model replica. The batches run from the amendment release `eec6dbb`, whose encounter code is the registered release's. They start once the lock reruns are audited and every assignment of the complete set has a final result. The two merged reports may run at the same time, because the replicates read neither.
 - **Losses:** a technical failure gets the usual fresh retry. No run is repeated or dropped for its outcome. Losses are reported.
-- **Outcomes:** a pair of runs is compared on whether the primary diagnosis code, agreement with the reference diagnosis group, the set of ingredients signed for the primary problem and the disposition differ, and on the absolute difference in primary-problem ingredient recall and in the S/O support rate (verifier v3.2).
+- **Outcomes:** a pair of runs is compared on whether the primary diagnosis code, agreement with the reference diagnosis group, the set of ingredients signed for the primary problem and the disposition differ, and on the absolute difference in primary-problem ingredient recall and in the S/O support rate.
 - **Pairs:**
   - replicate pairs: any two of a case's three A1–B1–C1 runs, its final run and the two replicates;
   - single-factor pairs: two factorial runs of a case that differ in one factor only, by factor;
@@ -159,22 +158,22 @@ An exploratory addition, made after the third interim look ([change 6](#changes-
 The plan was hashed before the first look and confirmed before the third. Their results are not study results; their data enter the final analysis only as part of the complete set. All three were made at the author's request: the first two by the session operating the study, the third by the session that owns the plan.
 
 1. **About 14:40 UTC.** It computed the registered primary contrasts with the registered report code on the 669 assignments then complete, from about 30 cases in two disease groups. Under the author's permission, it read the records behind the contradicted note statements, the diagnosis mismatches and the insulin choices.
-2. **Reported at about 15:20 UTC.** It cross-checked verifier v3.1 against key-fact checklists drafted from MIMIC-Note-Extract, used without review, on the 1,120 assignments then complete, from 46 cases in three disease groups. On v3.1 it computed by arm, and as documentation (B) contrasts with the plan's estimator, the S/O support rate after reclassifying the contradictions that restate their own evidence or that a checklist fact covers. It also computed the unresolved share and the checklist coverage by arm.
-3. **About 16:35 UTC, after confirmation.** On the 1,897 assignments then complete, from 78 cases in all five groups, it ran the confirmed plan's analysis (`handoff/post_run_analysis.py` at `50ed1af`, verifier v3.2). Its A and C contrasts equalled the registered report's. It also described how each case's runs vary across the 27 workflows, and read the runs of two cases. The plan did not change after it.
+2. **Reported at about 15:20 UTC.** It cross-checked the verifier, before the rule corrections of change 1, against key-fact checklists drafted from MIMIC-Note-Extract, used without review, on the 1,120 assignments then complete, from 46 cases in three disease groups. With those rules it computed by arm, and as documentation (B) contrasts with the plan's estimator, the S/O support rate after reclassifying the contradictions that restate their own evidence or that a checklist fact covers. It also computed the unresolved share and the checklist coverage by arm.
+3. **About 16:35 UTC, after confirmation.** On the 1,897 assignments then complete, from 78 cases in all five groups, it ran the confirmed plan's analysis (`handoff/post_run_analysis.py` at `50ed1af`, with the corrected verifier rules). Its A and C contrasts equalled the registered report's. It also described how each case's runs vary across the 27 workflows, and read the runs of two cases. The plan did not change after it.
 
-The session that wrote verifier v3.2 saw the results of the first two looks. The author chose v3.2 as primary before any arm-level v3.2 result existed; the third look computed it by arm for the first time. The choice therefore rests on rule correctness and the planned clinician sample, not on effect size.
+The session that corrected the verifier rules saw the results of the first two looks. The author adopted the corrected rules before any arm-level result under them existed; the third look computed them by arm for the first time. The choice therefore rests on rule correctness and the planned clinician sample, not on effect size.
 
 ### Changes after the interim looks
 
-1. **B, verifier v3.2** (commits `e2d7934` and `3634725`, [NOTE_VERIFIER.md](NOTE_VERIFIER.md#offline-scoring-policy-v32)).
-   - The looks found that v3.1 labels restatements of visible evidence as contradictions, in shares that differ by documentation arm.
-   - v3.2 changes four rules. Each change corrects a rule against what it is meant to decide and is tested only on fictional fixtures; none was tuned on study results.
+1. **B, verifier rules** (commits `e2d7934` and `3634725`, [NOTE_VERIFIER.md](NOTE_VERIFIER.md#offline-scoring-policy)).
+   - The looks found that the verifier labelled restatements of visible evidence as contradictions, in shares that differ by documentation arm.
+   - Four rules changed. Each change corrects a rule against what it is meant to decide and is tested only on fictional fixtures; none was tuned on study results.
      - A negation does not reach an asserted finding later in an examination list, in a note statement or in a checklist fact.
      - A family-history statement that names no relative is not held to an experiencer.
      - A "No Known Allergies" row is an allergy status, not an allergen.
      - A result row named by one or two letters is not read as a test name.
    - The reviewed key-fact list now keeps each fact's polarity and subject, which the checklist rules read.
-   - Decided: v3.2 is primary, and v3.1, the registered release's verifier, is a sensitivity analysis. A clinician blind to arm reviews a random sample of the statements whose label differs between the versions.
+   - Decided: the corrected rules score B.
 2. **A, reference and scoring checks.** The interim misses clustered in a few cases, where the primary diagnosis was a defensible alternative or the source label disagreed with the chart. Adopted as sensitivity analyses; the primary stays as registered.
    - Group agreement counts the reference group anywhere among the recorded problems.
    - Report how the misses distribute over cases.
@@ -195,7 +194,7 @@ The session that wrote verifier v3.2 saw the results of the first two looks. The
 | Medication scoring level | Ingredient (`catalogue-ingredients-v2`) is primary; the name level is a sensitivity analysis. In the ED the physician chooses a drug, and salt, form and strength are pharmacy details. The grouping rule's boundaries get blinded review, reported beside the results. | Author, 2026-12-10 |
 | Primary outcomes and multiplicity | One outcome per factor as above, with Bonferroni over the six primary contrasts | Author, 2026-12-10 |
 | Continuation-lock losses | Rerun under `continuation_lock_release_v2`. The complete set is primary; the study as registered is a sensitivity analysis. | Author, 2026-12-10 about 14:33 UTC, before the interim looks. `continuation_lock_release_v1` declared on the server at 15:16:03 UTC and replaced before it ran by v2, declared at 15:36:58 UTC. |
-| Verifier version for B | v3.2 is primary; v3.1, the registered release's verifier, is a sensitivity analysis. | Author, 2026-12-10 about 15:33 UTC, before any arm-level v3.2 result; relayed by the operating session |
+| Verifier for B | The corrected rules of change 1 score B. | Author, 2026-12-10 about 15:33 UTC, before any arm-level result under the corrected rules; relayed by the operating session. The author dropped the sensitivity analysis under the earlier rules on 2026-12-11. |
 | Denominator of B | Every S and O statement, as registered, with the two sensitivity analyses of change 3 | Author, 2026-12-10 about 15:33 UTC; relayed by the operating session |
 | Factor letters | Visit order in study-facing text: A consultation, B documentation, C prescribing. Code and records keep their letters. | Author, 2026-12-10 about 15:33 UTC; relayed by the operating session |
 | Additions after the interim looks | Changes 2 and 4 adopted | Author, 2026-12-10 about 15:49 UTC |
