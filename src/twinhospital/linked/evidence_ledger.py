@@ -51,6 +51,9 @@ class CaseIndex:
         self.ids: dict[str, str] = {}
         self.keys: dict[str, str] = {}
         self.headers = {}
+        self.allergy_refs = chart.record_refs("allergy_items")
+        self.triage_refs = []
+        triage_by_text = {}
 
         def register(prefix, key):
             if key not in self.ids:
@@ -61,13 +64,18 @@ class CaseIndex:
 
         for fact in patient_facts:
             register("F", fact["fact_id"])
-        for section, ref, kind in chart.record_index():
+        for section, ref, record in chart.record_index():
+            kind = record.get("kind", "")
+            if kind == "triage_reason" and section == "ed_workup":
+                triage_by_text.setdefault(record["display"], ref)
             register(_prefix(section, kind), ref)
             self.headers.setdefault(section, ref)
         for i, _ in enumerate((opening or {}).get("prior_working_assessment", {}).get("entries", [])):
             register("H", self.prior_key(i))
-        for i, _ in enumerate(triage):
-            register("H", f"triage/recorded_reasons/{i}")
+        for i, reason in enumerate(triage):
+            key = triage_by_text.get(reason, f"triage/recorded_reasons/{i}")
+            register("H", key)
+            self.triage_refs.append(key)
 
     def prior_key(self, index):
         return f"{self.headers['current_use_record']}/prior_visit/diagnoses/{index}"
@@ -154,7 +162,12 @@ class EvidenceTable:
         text = _clinical_text(row)
         if text:
             time = row.get("time") or {}
-            hours = time.get("event_offset_hours", time.get("recorded_offset_hours"))
+            hours = time.get(
+                "event_offset_hours",
+                time.get(
+                    "recorded_offset_hours", row.get("time.event_offset_hours", row.get("time.recorded_offset_hours"))
+                ),
+            )
             self.leaf(ref, source, text, **({"hours_from_arrival": hours} if hours is not None else {}))
 
     def chart_entries(self, context):
@@ -178,6 +191,8 @@ class EvidenceTable:
                 ref = row.get("record_ref") or (
                     self.index.prior_key(i) if field == "prior_working_assessment" else None
                 )
+                if not ref and field == "allergies":
+                    ref = self.index.allergy_refs[i]
                 self.chart_row(ref, field, row)
         if opening.get("patient"):
             self.chart_row(self.index.headers["demographics"], "opening IPS", opening["patient"])
@@ -214,7 +229,7 @@ def build_table(index, observation, statement_facts, *, dictations=(), confirmed
     table = EvidenceTable(index)
     context = observation.get("clinical_context") or observation
     for i, reason in enumerate((observation.get("triage_record") or {}).get("recorded_reasons") or []):
-        table.leaf(f"triage/recorded_reasons/{i}", "ED triage", reason)
+        table.leaf(index.triage_refs[i], "ED triage", reason)
     question = ""
     for turn in context.get("transcript") or context.get("conversation") or []:
         if turn["speaker_role"] != "patient":
@@ -227,7 +242,7 @@ def build_table(index, observation, statement_facts, *, dictations=(), confirmed
                 table.leaf(
                     fact["fact_id"], "patient", _clinical_text(fact["value"]), status=fact["status"], said_at=turn_id
                 )
-        if turn["text"].endswith((UNKNOWN_REPLY, "No patient account of this was recorded at this ED visit.")):
+        if turn["text"] in (UNKNOWN_REPLY, "No patient account of this was recorded at this ED visit."):
             table.keys[turn_id] = turn_id
             table.add(turn_id, "patient", " ".join(filter(None, [question, turn["text"]])))
     for fact in (context.get("handoff") or {}).get("facts", []):

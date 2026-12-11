@@ -14,7 +14,7 @@ def profiles_v3():
     return linked_profiles(MODELS["tool_models"], factorial=True, scenario_design=design.EMERGENCY_V3)[0]
 
 
-def run_profile(tmp_path, label, conditions, actors=None):
+def run_profile(tmp_path, label, conditions, actors=None, *, scenario_design=design.EMERGENCY_V3):
     directory = FormularyDirectory(catalogue())
     case = soap_case(directory)
     case["his_initial"]["time_basis"].update(
@@ -27,17 +27,19 @@ def run_profile(tmp_path, label, conditions, actors=None):
         close_prescription_loop=True,
         medication_names_only=True,
         verify_document_facts=True,
-        scenario_design=design.EMERGENCY_V3,
+        scenario_design=scenario_design,
         shared_intake_directory=tmp_path / "intake",
         output_dir=tmp_path / "runs",
     )
-    run = runner.run_case(case, run_id="fixture-v3:" + label, **conditions)
+    run = runner.run_case(
+        case, run_id="fixture-" + scenario_design.removeprefix("emergency-") + ":" + label, **conditions
+    )
     assert run["status"] == "completed", run.get("failure_reason")
     profile = profile_for(label, conditions, run)
     checks = design.execution_checks(run, profile, MODELS)
     assert set(soap_visit.CHECKS) | set(design.V3_EXECUTION_CHECKS) <= checks.keys()
     assert all(checks.values()), [name for name, ok in checks.items() if not ok]
-    assert run["scenario_design"] == design.EMERGENCY_V3 and visit_order_holds(run)
+    assert run["scenario_design"] == scenario_design and visit_order_holds(run)
     assert emergency.verified_closure(run)["disposition_record"]["code"] == "admit"
     return run, profile, case
 

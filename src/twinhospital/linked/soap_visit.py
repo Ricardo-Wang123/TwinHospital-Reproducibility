@@ -546,7 +546,10 @@ def note_fact_input(facts: list[dict[str, Any]]) -> dict[str, Any]:
 def plan_text(problems: list[dict[str, Any]], rationales: list[dict[str, Any]], disposition: dict[str, Any]) -> str:
     names = {}
     for row in rationales:
-        names.setdefault(row["problem_id"], []).append(row["name"])
+        name = row["name"]
+        if "cites" in row:
+            name += " [" + ", ".join(row["cites"]) + "]"
+        names.setdefault(row["problem_id"], []).append(name)
     lines = [
         f"{emergency.NOTE_DISPOSITION_LABEL}: {disposition['code']}",
         "Disposition reason: " + " ".join(disposition["reason"].split()),
@@ -580,7 +583,7 @@ def locked_content(
 # Visit -----------------------------------------------------------------------------------------------
 
 
-def run_visit(execution: _Execution, conditions: dict[str, TaskCondition]) -> None:
+def run_visit(execution: _Execution, conditions: dict[str, TaskCondition], *, cited: bool = False) -> None:
     """Steps 2-8 of the emergency-v2 visit, after registration and intake."""
     from twinhospital.linked.medication_names import sign_and_review
 
@@ -595,7 +598,7 @@ def run_visit(execution: _Execution, conditions: dict[str, TaskCondition]) -> No
         "ed_results": deepcopy(execution.ed_results),
         "recorded_problems": deepcopy(execution.result["artifacts"]["recorded_problems"]),
     }
-    document_soa(execution, conditions["documentation"], transcript, consultation)
+    document_soa(execution, conditions["documentation"], transcript, consultation, cited=cited)
     sign_and_review(
         execution, deepcopy(cast(dict[str, Any], execution.consultation_record)), conditions["prescription"]
     )
@@ -830,7 +833,12 @@ def _with_allergy_history(execution, content):
 
 
 def document_soa(
-    execution: _Execution, condition: TaskCondition, transcript: list[dict[str, Any]], consultation: dict[str, Any]
+    execution: _Execution,
+    condition: TaskCondition,
+    transcript: list[dict[str, Any]],
+    consultation: dict[str, Any],
+    *,
+    cited: bool = False,
 ) -> None:
     """Step 4: draft the S, O and A sections under the documentation condition; the physician confirms them."""
     from twinhospital.linked.clinical import NOTE_FINALIZATION_POLICY
@@ -848,7 +856,7 @@ def document_soa(
     note_id = ex.prefix + ":note"
     versions = artifacts.setdefault("note_versions", [])
     manual = condition.workflow == "manual_documentation"
-    verify_facts = ex.runner.verify_document_facts
+    verify_facts = ex.runner.verify_document_facts and not cited
     clinician_facts = (
         document_facts.source_facts(
             {
@@ -898,7 +906,7 @@ def document_soa(
             },
             phase="documentation_addendum",
         )["content"]
-        if addendum["text"].strip():
+        if addendum["items"] if cited else addendum["text"].strip():
             ex.activity("doctor", "note_supplementation")
         artifacts["clinical_addendum"] = deepcopy(addendum)
     artifacts["documentation_source_policy"] = {
@@ -970,6 +978,11 @@ def document_soa(
 
     def save(new_content, author, reason, visible_dialogue):
         nonlocal version
+        if cited and "items" not in new_content:
+            from twinhospital.linked.note_fields import note_content
+            from twinhospital.linked.v4_responses import evidence_ids
+
+            new_content = note_content(new_content, problems, evidence_ids(ex.calls[-1]["observation"]))
         new_content = _with_allergy_history(ex, deepcopy(new_content))
         operation = "note.save" if version == 0 else "note.revise"
         state = ex.perform(
@@ -990,6 +1003,7 @@ def document_soa(
                 "version": version,
                 "content": deepcopy(new_content),
                 "author_role": author,
+                **({"author_call": ex.calls[-1]["sequence"]} if cited else {}),
                 "source_sequences": [row["sequence"] for row in visible_dialogue],
                 "reason": reason,
             }
@@ -1062,7 +1076,7 @@ def document_soa(
             )
             content = save(revised["content"], "doctor", "physician_rewrite_after_rejection", transcript)
             continue
-        if review.get("decision") != "revise" or not isinstance(review.get("content"), dict):
+        if review.get("decision") != "revise" or (not cited and not isinstance(review.get("content"), dict)):
             raise WorkflowFailure("physician rejected note or returned an invalid review")
         if (
             not ex.continuous
@@ -1071,7 +1085,14 @@ def document_soa(
         ):
             break
         ex.activity("doctor", "note_rework")
-        content = save(review["content"], "doctor", "physician_revision", transcript)
+        if cited:
+            from twinhospital.linked.note_fields import apply_changes
+            from twinhospital.linked.v4_responses import evidence_ids
+
+            edited = apply_changes(content, review["changes"], problems, evidence_ids(ex.calls[-1]["observation"]))
+        else:
+            edited = review["content"]
+        content = save(edited, "doctor", "physician_revision", transcript)
         artifacts["note_reviews"][-1]["revision_saved"] = True
         if review.get("finalized") is True:
             accepted = True
@@ -1176,6 +1197,9 @@ def lock_note(execution: _Execution) -> None:
         except (WorkflowFailure, KeyError, IndexError, ValueError, TypeError) as exc:
             # A malformed locked readback is a technical failure, as in close_ed_encounter, so it gets a fresh attempt.
             raise TechnicalWorkflowFailure("openhis_readback_mismatch", str(exc)) from exc
+        if ex.design == emergency.DESIGN_V4:
+            require(persisted == content, "The locked note differs from the saved cited note.")
+            return
         audit = artifacts["soap_fact_verification"]
         audit["signed"] = document_facts.score_soap(
             persisted,
@@ -1273,7 +1297,14 @@ def locked_note_check(run: dict[str, Any], order: dict[str, Any] | None = None) 
             and bool(confirmed)
             and all(locked[name] == confirmed[name] for name in ("Subjective", "Objective", "Assessment"))
         ),
-        "assessment_problems": status(bool(locked) and locked["Assessment"].startswith(lines)),
+        "assessment_problems": status(
+            bool(locked)
+            and (
+                all(problem_line(p) in locked["Assessment"].splitlines() for p in artifacts["recorded_problems"])
+                if run.get("scenario_design") == emergency.DESIGN_V4
+                else locked["Assessment"].startswith(lines)
+            )
+        ),
         "plan": status(
             body.get("text") == expected["text"] and all(body.get(key) == expected[key] for key in fields_written)
         ),
@@ -1661,6 +1692,15 @@ def execution_checks(run: dict[str, Any]) -> dict[str, bool]:
     return results
 
 
+def _cited_revision_matches(call, confirmed, problems):
+    from twinhospital.linked.note_fields import apply_changes
+    from twinhospital.linked.v4_responses import evidence_ids
+
+    obs = call["observation"]
+    expected = apply_changes(obs["content"], call["response"]["changes"], problems, evidence_ids(obs))
+    return all(confirmed["content"].get(k) == v for k, v in expected.items())
+
+
 def documentation_observed(run: dict[str, Any], doc: dict[str, Any], calls: list[dict[str, Any]]) -> bool:
     """The documentation condition, observed in the order of emergency-v2: S, O and A before prescribing."""
     events = run.get("events", [])
@@ -1726,8 +1766,12 @@ def documentation_observed(run: dict[str, Any], doc: dict[str, Any], calls: list
         ) or (
             decision.get("decision") == "revise"
             and decision.get("finalized") is True
-            and decision.get("content")
-            == {key: confirmed["content"][key] for key in ("text", "sections", "source_sequences")}
+            and (
+                _cited_revision_matches(final, confirmed, problems)
+                if run.get("scenario_design") == emergency.DESIGN_V4
+                else decision.get("content")
+                == {key: confirmed["content"][key] for key in ("text", "sections", "source_sequences")}
+            )
         )
         confirmations = [e for e in events if e.get("event") == "soa_note_confirmed"]
         locks = [

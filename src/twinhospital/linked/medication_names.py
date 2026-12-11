@@ -15,11 +15,10 @@ from copy import deepcopy
 from twinhospital.linked import ed_destination, medication_rationale, soap_visit
 from twinhospital.linked.chart import MAX_PAGE_RECORDS
 from twinhospital.linked.contracts import WorkflowFailure, digest
+from twinhospital.linked.emergency import DESIGN_V4, SOAP_DESIGNS, receipt, require
 from twinhospital.linked.emergency import ENDPOINT as ENDPOINT
-from twinhospital.linked.emergency import receipt, require
 from twinhospital.linked.formulary_search import PAGE_SIZE, terms
 from twinhospital.linked.native_readback import VALID_SIGNED_REQUEST_STATES
-from twinhospital.linked.scenario_design import EMERGENCY_V3
 from twinhospital.linked.technical_attempts import TechnicalWorkflowFailure
 
 V3_FORMULARY_REQUEST_LIMIT = 12
@@ -88,10 +87,19 @@ def preserved_choices(response: dict[str, Any], observation: dict[str, Any]) -> 
     return choices
 
 
+def _visible_citation(row, observation):
+    if observation.get("scenario_design") == DESIGN_V4:
+        ids = {e["id"] for e in observation.get("evidence", [])}
+        cites = row.get("cites")
+        return isinstance(cites, list) and 1 <= len(cites) <= 4 and all(isinstance(c, str) and c in ids for c in cites)
+    ref = row.get("evidence_id")
+    return isinstance(ref, str) and ref in observation.get("medication_rationale_sources", {})
+
+
 def v3_binding_correction(observation: dict[str, Any], response: dict[str, Any]) -> dict[str, Any] | None:
     """Offer the physician all original rows for each repeated name, without choosing a binding."""
     if (
-        observation.get("scenario_design") != EMERGENCY_V3
+        observation.get("scenario_design") not in SOAP_DESIGNS
         or observation.get("action") != "sign_medication_names"
         or not isinstance(response, dict)
         or response.get("action") != "sign_medication_names"
@@ -100,14 +108,15 @@ def v3_binding_correction(observation: dict[str, Any], response: dict[str, Any])
     rows = response.get("medications")
     if not isinstance(rows, list) or not rows:
         return None
+    cited = observation.get("scenario_design") == DESIGN_V4
     alternatives = {}
     for row in rows:
         if (
             not isinstance(row, dict)
-            or set(row) != {"name", "problem_id", "reason", "evidence_id"}
-            or not all(isinstance(v, str) and v.strip() for v in row.values())
+            or set(row) != {"name", "problem_id", "reason", "cites" if cited else "evidence_id"}
+            or not all(isinstance(row[k], str) and row[k].strip() for k in ("name", "problem_id", "reason"))
             or row["problem_id"] not in observation.get("allowed_problem_ids", ())
-            or row["evidence_id"] not in observation.get("medication_rationale_sources", {})
+            or not _visible_citation(row, observation)
         ):
             return None
         alternatives.setdefault(row["name"], []).append(deepcopy(row))
@@ -183,19 +192,20 @@ def bound_response_errors(
     if unavailable and (looked_up.intersection(unavailable) or not observation.get("formulary_search")):
         return [f"{UNAVAILABLE_NAME_ERROR} {unavailable!r}."]
     fields = {"name", "problem_id", *(("reason", "evidence_id") if signing else ())}
+    if observation.get("scenario_design") == DESIGN_V4:
+        fields.discard("evidence_id")
+        fields.add("cites")
+        if not all(_visible_citation(row, observation) for row in rows):
+            return ["Cite one to four items from the evidence table for each medication."]
     unbound = [row["name"] for row in rows if set(row) != fields or row.get("problem_id") not in problems]
     if unbound:
         return [f"Bind each of these medicines to one problem_id from allowed_problem_ids: {unbound!r}."]
     if not signing:
         return []
-    sources = observation["medication_rationale_sources"]
     missing = [
         row["name"]
         for row in rows
-        if not isinstance(row["reason"], str)
-        or not row["reason"].strip()
-        or not isinstance(row["evidence_id"], str)
-        or row["evidence_id"] not in sources
+        if not isinstance(row["reason"], str) or not row["reason"].strip() or not _visible_citation(row, observation)
     ]
     if missing:
         return [f"Give each of these medicines a specific reason and a displayed evidence ID: {missing!r}."]
@@ -215,7 +225,7 @@ def response_errors(observation: dict[str, Any], response: dict[str, Any]) -> li
     action = observation["action"]
     answer = response.get("action")
     binding = (
-        observation.get("primary_binding_confirmation") if observation.get("scenario_design") == EMERGENCY_V3 else None
+        observation.get("primary_binding_confirmation") if observation.get("scenario_design") in SOAP_DESIGNS else None
     )
     correction = binding or observation.get("schema_correction", {})
     preserve = correction.get("preserve_medication_names")
@@ -315,6 +325,14 @@ def response_errors(observation: dict[str, Any], response: dict[str, Any]) -> li
     if answer != action or not isinstance(response.get("reason"), str) or not response["reason"].strip():
         return ["Return the requested action and a reason."]
     if action == "review_medication_names":
+        if observation.get("scenario_design") == DESIGN_V4:
+            from twinhospital.linked.v4_responses import canonical_response
+
+            try:
+                canonical_response(observation, response)
+            except ValueError as exc:
+                return [str(exc)]
+            return []
         return (
             []
             if (set(response) == {"action", "decision", "reason"} and response["decision"] in ("approve", "return"))
@@ -483,7 +501,11 @@ def choose(
                     call_sequence=suggested["sequence"],
                     conflicts=binding["candidate_problem_ids"],
                 )
-                confirmation = {**current, "scenario_design": EMERGENCY_V3, "primary_binding_confirmation": binding}
+                confirmation = {
+                    **current,
+                    "scenario_design": suggested["observation"]["scenario_design"],
+                    "primary_binding_confirmation": binding,
+                }
                 response = execution.role_response(
                     role, confirmation, phase=phase + "_primary_binding_confirmation", family=family
                 )
@@ -618,6 +640,12 @@ def prescribing_context(
     return context
 
 
+def signed_rationales(signature, observation):
+    if observation.get("scenario_design") == DESIGN_V4:
+        return deepcopy(signature["medications"])
+    return medication_rationale.resolve_rationales(signature, observation["medication_rationale_sources"])
+
+
 def sign_and_review(execution: _Execution, consultation: dict[str, Any], condition: TaskCondition) -> dict[str, Any]:
     context = prescribing_context(execution, consultation, condition)
     versions = execution.result["artifacts"].setdefault("medication_name_versions", [])
@@ -648,8 +676,8 @@ def sign_and_review(execution: _Execution, consultation: dict[str, Any], conditi
                 "A signature requires distinct, exact names from the frozen hospital formulary",
             )
         version_id = execution.prefix + ":medication-names:" + str(revision + 1)
-        sources = execution.calls[-1]["observation"]["medication_rationale_sources"]
-        rationales = medication_rationale.resolve_rationales(chosen, sources)
+        signed_input = execution.calls[-1]["observation"]
+        rationales = signed_rationales(chosen, signed_input)
         signed = {
             "version_id": version_id,
             "patient_id": execution.context["patient_id"],
@@ -722,8 +750,11 @@ def sign_and_review(execution: _Execution, consultation: dict[str, Any], conditi
                     row["name"],
                     row.get("problem_id", ""),
                     " ".join(row["reason"].casefold().split()),
-                    row["evidence"]["source_locator"],
-                    row["evidence"]["excerpt"],
+                    *(
+                        tuple(row["cites"])
+                        if "cites" in row
+                        else (row["evidence"]["source_locator"], row["evidence"]["excerpt"])
+                    ),
                 )
                 for row in rationales
             )
@@ -734,6 +765,7 @@ def sign_and_review(execution: _Execution, consultation: dict[str, Any], conditi
             " ".join(chosen["reason"].casefold().split()),
             " ".join(review["reason"].casefold().split()),
             digest(signed.get("disposition")),
+            *((digest(review["concerns"]),) if "concerns" in review else ()),
         )
         identical_rounds = identical_rounds + 1 if current_return == previous_return else 1
         previous_return = current_return
@@ -819,12 +851,19 @@ def verified_medication_names(run: dict[str, Any], patient: str, encounter: str)
         )
         if protocol == medication_rationale.PROTOCOL:
             actual_input = physician["observation"]
-            sources = medication_rationale.visible_sources(actual_input)
-            require(
-                actual_input.get("medication_rationale_sources") == sources,
-                "signed rationale evidence differs from the physician input",
-            )
-            rationales = medication_rationale.resolve_rationales(physician["response"], sources)
+            if actual_input.get("scenario_design") == DESIGN_V4:
+                require(
+                    physician.get("evidence_ledger", {}).get("entries") == actual_input.get("evidence")
+                    and not response_errors(pharmacist["observation"], pharmacist["response"]),
+                    "signed evidence or pharmacist concerns differ from the visible table",
+                )
+            else:
+                sources = medication_rationale.visible_sources(actual_input)
+                require(
+                    actual_input.get("medication_rationale_sources") == sources,
+                    "signed rationale evidence differs from the physician input",
+                )
+            rationales = signed_rationales(physician["response"], actual_input)
             require(
                 rationales
                 == version.get("medication_rationales")

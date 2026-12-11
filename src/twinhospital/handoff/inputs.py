@@ -297,7 +297,7 @@ def configure(args):
             fields[field] = str(bundle / name)
     template = bundle / "workflow_template.json"
     window = read(template if template.name in receipt["files"] else CONFIG_DIR / "workflow.template.json")
-    if window.get("scenario_design", scenario_design) != scenario_design:
+    if template.name in receipt["files"] and window.get("scenario_design", scenario_design) != scenario_design:
         raise ValueError("Observation window and case setting differ.")
     if scenario_design in EMERGENCY_DESIGNS:
         window["scenario_design"] = scenario_design

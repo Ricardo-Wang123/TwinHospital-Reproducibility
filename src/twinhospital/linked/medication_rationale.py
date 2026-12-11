@@ -151,8 +151,11 @@ def _plan_block(rationales, order=None):
     if order is not None:
         lines.append(f"{FINAL_ORDER_LABEL}: {' | '.join(order['medication_names'])}")
     for row in rationales:
-        evidence = row["evidence"]
         reason = " ".join(row["reason"].split())
+        if "cites" in row:
+            lines.append(f"- {row['problem_id']} | {row['name']}: {reason} [{', '.join(row['cites'])}]")
+            continue
+        evidence = row["evidence"]
         lines.append(
             f"- {row['name']}: {reason} [{evidence['source']} / {evidence['source_locator']}] {evidence['excerpt']}"
         )

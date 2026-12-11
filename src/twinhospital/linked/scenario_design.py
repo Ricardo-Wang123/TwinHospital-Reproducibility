@@ -180,7 +180,9 @@ def _v3_output_limits_observed(run):
         return False
     for call in calls:
         obs = call["observation"]
-        if obs.get("scenario_design") != EMERGENCY_V3 or obs.get("output_limits") != v3_output_limits(obs):
+        if obs.get("scenario_design") != run.get("scenario_design") or obs.get("output_limits") != v3_output_limits(
+            obs
+        ):
             return False
     accepted = completed_calls(run)
     bounded = {c["observation"]["action"] for c in accepted if v3_output_limits(c["observation"])}
@@ -498,7 +500,7 @@ def execution_checks(run: dict[str, Any], profile: dict[str, Any], models: dict[
                 for e in events
                 if e.get("event") == "medication_primary_binding_requested" and "call_sequence" in e
             }
-            if run.get("scenario_design") == EMERGENCY_V3
+            if run.get("scenario_design") in SOAP_DESIGNS
             else set()
         )
         signed = [
@@ -559,7 +561,7 @@ def execution_checks(run: dict[str, Any], profile: dict[str, Any], models: dict[
     }
     if soap_order:
         checks.update(soap_visit.execution_checks(run))
-    if run.get("scenario_design") == EMERGENCY_V3:
+    if run.get("scenario_design") in SOAP_DESIGNS:
         for name, check in V3_EXECUTION_CHECKS.items():
             try:
                 checks[name] = check(run)

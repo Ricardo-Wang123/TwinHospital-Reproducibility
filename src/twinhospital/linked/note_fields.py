@@ -9,6 +9,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from twinhospital.linked import emergency
 from twinhospital.linked.response_contracts import V3_OUTPUT_LIMITS as LIMITS
 from twinhospital.linked.soap_visit import PLAN_PENDING, problem_line
 from twinhospital.linked.vllm import closed_object
@@ -215,7 +216,10 @@ def note_content(raw, problems, ids):
             lines.extend(("- " + s for s in sentences) if sentences else ["None recorded"])
     if assessment > LIMITS["assessment_characters"] or total > LIMITS["note_characters"]:
         raise ValueError("The combined note items exceed the stated output limits.")
-    return {"text": "\n".join([*lines, "Plan:", PLAN_PENDING]), "items": sections}
+    text = "\n".join([*lines, "Plan:", PLAN_PENDING])
+    if not emergency.soap_sections(text, preserve_text=True):
+        raise ValueError("An item cannot introduce another SOAP section.")
+    return {"text": text, "items": sections}
 
 
 def apply_changes(content, changes, problems, ids):

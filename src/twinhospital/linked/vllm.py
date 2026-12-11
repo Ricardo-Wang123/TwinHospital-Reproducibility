@@ -9,13 +9,13 @@ import requests
 
 from twinhospital.linked import emergency
 from twinhospital.linked.contracts import digest
+from twinhospital.linked.emergency import SOAP_DESIGNS
 from twinhospital.linked.response_contracts import (
     CONTRACTS,
     DOCUMENTATION_ACTIONS,
     documentation_sequences,
     v3_output_limits,
 )
-from twinhospital.linked.scenario_design import EMERGENCY_V3
 
 
 def closed_object(fields: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -153,6 +153,11 @@ def response_format(messages: list[dict[str, Any]]) -> dict[str, Any] | str:
                 "unanswered": {"type": "boolean"} if ids else {"const": True},
             }
         )
+    if observation.get("scenario_design") == emergency.DESIGN_V4:
+        from twinhospital.linked import v4_responses
+
+        if action in v4_responses.INSTRUCTIONS:
+            return v4_responses.response_schema(observation)
     bounds = v3_output_limits(observation)
     if action == "review_medication_names":
         reason = {"type": "string", "minLength": 1}
@@ -170,7 +175,7 @@ def response_format(messages: list[dict[str, Any]]) -> dict[str, Any] | str:
                 choices.append(closed_object({"action": {"enum": ["ask"]}, "question": {"type": "string"}}))
         binding = (
             observation.get("primary_binding_confirmation")
-            if observation.get("scenario_design") == EMERGENCY_V3
+            if observation.get("scenario_design") in SOAP_DESIGNS
             else None
         )
         signature_choices = binding or correction

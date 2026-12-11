@@ -761,7 +761,7 @@ class HistoryChart:
         """Yield the case-ordered keys and kinds for the private evidence index."""
         for section, rows in self._sections.items():
             for row in rows:
-                yield section, row["record_ref"], row["record"].get("kind", "")
+                yield section, row["record_ref"], row["record"]
 
     def record_refs(self, section):
         """The record references that query() returns for this section, in query order."""

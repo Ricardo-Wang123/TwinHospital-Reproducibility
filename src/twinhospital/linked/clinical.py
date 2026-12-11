@@ -22,11 +22,14 @@ from twinhospital.linked import document_fact_verification as document_facts
 from twinhospital.linked import ed_allergy_review as allergies
 from twinhospital.linked import (
     emergency,
+    evidence_ledger,
     medication_names,
     medication_rationale,
     response_contracts,
     scenario_design,
     soap_visit,
+    soap_visit_v4,
+    v4_responses,
 )
 from twinhospital.linked.chart import (
     ED_SCOPE_ERROR,
@@ -35,6 +38,7 @@ from twinhospital.linked.chart import (
     MAX_PAGE_RECORDS,
     NO_MEDICATION_RECORD,
     PAGE_BYTE_LIMIT,
+    HistoryChart,
     json_bytes,
     reported_before,
 )
@@ -194,11 +198,19 @@ class EDChecksUnresolved(WorkflowFailure):
     """The original physician still has an open question after the available sources replied."""
 
 
-def _response_shape_errors(role, observation, response, earlier_calls=()):
-    if observation.get("scenario_design") == scenario_design.EMERGENCY_V3:
+def _response_shape_errors(role, observation, response, earlier_calls=(), *, cited_validated=False):
+    if observation.get("scenario_design") in scenario_design.SOAP_DESIGNS:
         bounded_errors = response_contracts.v3_output_errors(observation, response)
         if bounded_errors:
             return bounded_errors
+    if observation.get("scenario_design") == emergency.DESIGN_V4 and observation["action"] in v4_responses.INSTRUCTIONS:
+        if not cited_validated:
+            try:
+                v4_responses.canonical_response(observation, response)
+            except ValueError as exc:
+                return [str(exc)]
+        if observation["action"] not in medication_names.DECISIONS:
+            return []
     if "coding_options" in observation and observation["action"] == "resolve_diagnosis_coding":
         if response.get("action") == "lookup_diagnosis_code":
             if (
@@ -917,7 +929,7 @@ class _Execution:
             "allowed_decisions": contract.get("allowed_decisions", []),
             "response_contract_version": RESPONSE_CONTRACT_POLICY["version"],
         }
-        if self.design == scenario_design.EMERGENCY_V3:
+        if self.design in scenario_design.SOAP_DESIGNS:
             base["scenario_design"] = self.design
         if role == "doctor" and self.ips_on_demand:
             base["ips_on_demand"] = True
@@ -1090,7 +1102,11 @@ class _Execution:
             base["required_response"]["shape_description"] += (
                 " The source contains no patient interview. Return expressed_fact_ids=[] and unanswered=true."
             )
-        if self.soap_order and observation.get("action") in {"document", "finalize_note"}:
+        if (
+            self.soap_order
+            and self.design != emergency.DESIGN_V4
+            and observation.get("action") in {"document", "finalize_note"}
+        ):
             base["soa_note_template"] = soap_visit.NOTE_TEMPLATE
         physician_note_action = role == "doctor" and observation["action"] in {
             "decide_ed_disposition",
@@ -1251,7 +1267,7 @@ class _Execution:
             base["evidence_use"] = (
                 "Use the current IPS, patient account and eligible chart. Missing facts remain unknown."
             )
-        elif role == "doctor" and base["action"] == "sign_medication_names":
+        elif role == "doctor" and base["action"] == "sign_medication_names" and self.design != emergency.DESIGN_V4:
             base["medication_rationale_sources"] = medication_rationale.visible_sources(base)
             if not base["medication_rationale_sources"]:
                 raise WorkflowFailure("No clinical source is visible for the medication decision")
@@ -1264,9 +1280,9 @@ class _Execution:
             base["required_response"]["shape_description"] += medication_rationale.RESPONSE_INSTRUCTION
         if self.soap_order:
             soap_visit.finish_role_input(base, role, contract, self.prescribing_diagnosis)
-        if self.design == scenario_design.EMERGENCY_V3 and (limits := response_contracts.v3_output_limits(base)):
+        if self.design in scenario_design.SOAP_DESIGNS and (limits := response_contracts.v3_output_limits(base)):
             base["output_limits"] = limits
-        binding_confirmation = self.design == scenario_design.EMERGENCY_V3 and "primary_binding_confirmation" in base
+        binding_confirmation = self.design in scenario_design.SOAP_DESIGNS and "primary_binding_confirmation" in base
         if binding_confirmation:
             base["allowed_response_actions"] = ["sign_medication_names"]
         return base, binding_confirmation
@@ -1275,6 +1291,7 @@ class _Execution:
         self, role: str, observation: dict[str, Any], *, phase: str, family: str | None = None
     ) -> dict[str, Any]:
         base, binding_confirmation = self._role_input(role, observation, phase=phase, family=family)
+        ledger = soap_visit_v4.prepare_call(self, base, role) if self.design == emergency.DESIGN_V4 else None
         original_hash = digest(base)
         current = base
         corrections = []
@@ -1286,7 +1303,13 @@ class _Execution:
         for correction in range(total_corrections + 4):
             try:
                 response = self._respond_once(
-                    role, current, phase=phase, family=family, correction=correction, original_input_hash=original_hash
+                    role,
+                    current,
+                    phase=phase,
+                    family=family,
+                    correction=correction,
+                    original_input_hash=original_hash,
+                    ledger=ledger,
                 )
             except (json.JSONDecodeError, DuplicateJSONKeyError) as exc:
                 # Never extract a convenient JSON fragment or reinterpret a
@@ -1427,7 +1450,7 @@ class _Execution:
                 response = canonical
             errors = (
                 list(self.calls[-1].get("response_schema_errors", []))
-                if "signed_order_lines" in base and not moves
+                if (ledger is not None or "signed_order_lines" in base) and not moves
                 else _response_shape_errors(role, current, response, self.calls[:-1])
             )
             if current.get("schema_correction", {}).get("preserve_empty_prescription"):
@@ -1641,7 +1664,7 @@ class _Execution:
                         "{primary_diagnosis_index:integer}. The other diagnosis details stay as submitted.",
                     )
                     continue
-            if base["action"] == "finalize_note" and response.get("decision") == "revise":
+            if ledger is None and base["action"] == "finalize_note" and response.get("decision") == "revise":
                 current["schema_correction"]["instruction"] += (
                     " Return decision=revise, the full corrected note, and the same finalized value if one was given."
                 )
@@ -1656,7 +1679,9 @@ class _Execution:
                 current["schema_correction"].update(preserve_empty_prescription=True, instruction=instruction)
         raise AssertionError("unreachable schema correction")
 
-    def _respond_once(self, role, observation, *, phase, family=None, correction=0, original_input_hash=None):
+    def _respond_once(
+        self, role, observation, *, phase, family=None, correction=0, original_input_hash=None, ledger=None
+    ):
         assert_visible(observation)
         key = (phase, role, family)
         if key not in self.sessions:
@@ -1676,6 +1701,8 @@ class _Execution:
             "original_clinical_input_hash": original_input_hash,
             "started_at": _utc(),
         }
+        if ledger is not None:
+            call["evidence_ledger"] = deepcopy(ledger)
         start = time.monotonic()
         call["elapsed_start_seconds"] = start - self.clock_origin
         call["clock_id"] = self.clock_id
@@ -1758,7 +1785,11 @@ class _Execution:
                     formatted = emergency.format_soap_headings(content.get("text"))
                     if formatted != content.get("text"):
                         response = {**response, "content": {**content, "text": formatted}}
-                errors = _response_shape_errors(role, observation, response, self.calls)
+                if ledger is not None:
+                    response = v4_responses.canonical_response(observation, response)
+                errors = _response_shape_errors(
+                    role, observation, response, self.calls, cited_validated=ledger is not None
+                )
             except ValueError as exc:
                 errors = [str(exc)]
             if raw != response:
@@ -2020,6 +2051,14 @@ class _Execution:
                 "Use the verified opening summary directly. The section list is an index. "
                 "Search a section with a specific term only if a decision needs a missing fact."
             )
+        if self.design == emergency.DESIGN_V4:
+            self.evidence_index = evidence_ledger.CaseIndex(
+                [*self.case["patient_initial"]["patient_facts"], *self.patient_memory["patient_facts"]],
+                HistoryChart(chart),
+                initial.get("opening_summary"),
+                emergency.triage_reasons(self.case),
+            )
+            self.result["artifacts"]["evidence_case_keys"] = deepcopy(self.evidence_index.keys)
         self.history = {
             "initial_view": initial,
             "queried_pages": [],
@@ -2683,7 +2722,7 @@ class _Execution:
         if answer.get("action") != "answer":
             raise WorkflowFailure("patient response must use action=answer")
         segment = self.say("patient", answer.get("text"), phase=phase)
-        if self.runner.verify_document_facts:
+        if self.runner.verify_document_facts or self.design == emergency.DESIGN_V4:
             self.patient_statement_facts[segment["sequence"]] = deepcopy(answer["source_facts"])
         if self.longitudinal_allergy and any(
             fact["topic"] == allergies.PATIENT_TOPIC for fact in answer["source_facts"]

@@ -3,6 +3,7 @@
 from copy import deepcopy
 from typing import Any, cast
 
+from twinhospital.linked.emergency import DESIGN_V4, SOAP_DESIGNS
 from twinhospital.linked.scenario_design import EMERGENCY_V3
 from twinhospital.visibility import assert_visible
 
@@ -83,7 +84,7 @@ ROLE_ACTIONS["pharmacist"] += ("review_medication_names",)
 # emergency-v2 splits the ED consultation into the interview and the diagnosis (soap_visit.py). Only the
 # SOAP-ordered ED role sessions list these actions.
 DESIGN_ROLE_ACTIONS: dict[str | None, dict[str, tuple[str, ...]]] = {
-    EMERGENCY_V3: {"doctor": ("interview", "record_diagnosis")}
+    design: {"doctor": ("interview", "record_diagnosis")} for design in SOAP_DESIGNS
 }
 
 
@@ -338,12 +339,14 @@ V3_OUTPUT_LIMITS = {
 
 
 def v3_output_limits(observation: dict[str, Any]) -> dict[str, Any] | None:
-    if observation.get("scenario_design") != EMERGENCY_V3:
+    if observation.get("scenario_design") not in SOAP_DESIGNS:
         return None
     action = observation.get("action")
     if action == "review_medication_names":
         return {"reason_characters": V3_OUTPUT_LIMITS["reason_characters"]}
-    if action in {"document", "finalize_note"} and observation.get("soa_note_template"):
+    if action in {"document", "finalize_note"} and (
+        observation.get("soa_note_template") or observation.get("scenario_design") == DESIGN_V4
+    ):
         bounds = dict(V3_OUTPUT_LIMITS)
         if action == "document":
             del bounds["reason_characters"]
@@ -353,7 +356,7 @@ def v3_output_limits(observation: dict[str, Any]) -> dict[str, Any] | None:
 
 def v3_output_errors(observation: dict[str, Any], response: Any) -> list[str]:
     """Validate provider-independent bounds on authored fields, excluding the application's rendered copy."""
-    if observation.get("scenario_design") != EMERGENCY_V3 or not isinstance(response, dict):
+    if observation.get("scenario_design") not in SOAP_DESIGNS or not isinstance(response, dict):
         return []
     if observation.get("primary_binding_confirmation") and response.get("action") != "sign_medication_names":
         return ["Confirm the primary problem binding by signing one row per selected medicine."]
