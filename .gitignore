@@ -8,7 +8,6 @@
 /src/twinhospital/**/data/
 /deploy/**/data/
 /scripts/**/data/
-/医生用
 /paper/
 /example-visits/
 /*.html
