@@ -71,7 +71,7 @@ Run `uv sync` from the repository root to install the package and its developmen
 - `AttemptStatus` defines the wire strings emitted by the encounter and dispatcher. Each value needs an outcome-table entry. `tests/test_runner_record_contract.py` checks the saved JSON fields and types.
 - The batch index names one latest record per assignment. `attempt_view.py` reads it with its batch and lineage position. Amendment selection can also inspect superseded attempts.
 - The v3 sweep uses the study’s primary-treatment and post-signature review protocols. The fast loop covers nine workflows, one for each pair of factor levels. Their zero-based indices sum to a multiple of three. The full suite adds the other 18 workflows.
-- Native Windows cannot run the suite, because `file_lock.py` imports POSIX `fcntl`. On Windows, run it in WSL (Ubuntu) with a Python 3.12 virtual environment.
+- Native Windows cannot run the suite, because `file_lock.py` imports POSIX `fcntl`. On Windows, run it in WSL (Ubuntu) with a Python 3.12 environment outside the checkout: set `UV_PROJECT_ENVIRONMENT` before `uv sync` or `uv run`. The checkout's `.venv` belongs to Windows, and uv in WSL deletes and rebuilds an environment made on Windows.
 - Installation check without model calls or credentialed data: the fictional example (`uv run python -m twinhospital.handoff.prepare_synthetic_ed`, then `uv run twinhospital-inputs pack`; see `docs/simulator.md#fictional-example`).
 - Experiment CLI, run from the repository root:
   1. `uv run twinhospital-inputs pack`, then `uv run twinhospital-inputs configure`.
