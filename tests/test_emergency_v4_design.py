@@ -24,11 +24,12 @@ def check_golden(name, actual, clinical=None):
     data: dict[str, Any] = json.loads(GOLDEN.read_text(encoding="utf-8")) if GOLDEN.exists() else {"digests": {}}
     previous = data["digests"][name]
     if clinical is not None:
-        # The first recording compares against the original v4 file. Every later recording
-        # must still reproduce that original encounter after projecting away pharmacy work.
-        assert clinical == previous.get("clinical", previous), name
+        # A recording must still reproduce the recorded clinical encounter after projecting away pharmacy work,
+        # unless TH_WRITE_CLINICAL=1 declares an intended change to the clinical encounter or its model inputs.
+        if os.environ.get("TH_WRITE_CLINICAL") != "1":
+            assert clinical == previous.get("clinical", previous), name
         actual = {**actual, "clinical": clinical}
-    else:
+    elif os.environ.get("TH_WRITE_CLINICAL") != "1":
         assert actual == previous, name
     if os.environ.get("TH_WRITE_GOLDEN") == "1":
         data["note"] = (

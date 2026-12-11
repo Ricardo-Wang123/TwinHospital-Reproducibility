@@ -12,7 +12,10 @@ INTRO = """Every piece of evidence you can see has a short ID in the evidence ta
 the physician, R for measurements and ED results, H for chart history, M for medication records, AL for
 allergy records, I for intake report items, BR and AD for the treating physician's dictation, T for a
 dialogue turn in which the patient said they did not know, and S, O and A for items of the confirmed note.
-When you record a fact, cite the IDs of the items that show it. Cite only IDs from your evidence table.
+When you record a fact, cite the IDs of the items that show it. Cite only IDs from your evidence table;
+a chart record_ref only locates a record. In a note review, a displayed item ID is the target of an edit;
+cite a note item only when its ID is in your evidence table. A T item shows only that the patient did not
+know part of an answer; cite any fact the same turn does show through its own item.
 A citation means "this item shows what I recorded"; do not cite an item that is merely related. If no item
 shows a fact, do not record it."""
 
@@ -23,10 +26,7 @@ MEDICATION = (
     "sentences are the reasoning the Plan rests on."
 )
 
-INSTRUCTIONS = {
-    "document": """{action:"draft",content:{Subjective:{<heading>:[item]},Objective:{<heading>:[item]},
-Assessment:{<problem_id>:[{text:string,cites:[id]}]}}}. Every item and every sentence has cites:[id], with one
-to four IDs. Items by heading:
+ITEM_FIELDS = """Items by heading:
 - Chief Complaint: {text}
 - History of Present Illness: one sentence per item, {kind:"finding"|"denial"|"uncertain",text}; the sentences
   are read in order as one paragraph
@@ -39,6 +39,17 @@ to four IDs. Items by heading:
 - Physical Examination: {system:"GENERAL"|"HEENT"|"RESP"|"CV"|"GI"|"GU"|"EXTREM"|"NEURO"|"SKIN"|"PSYCH"|"ACCESS",
   status:"normal"|"abnormal",finding}
 - Results: {test,value,unit,finding}
+A Medications field the cited item does not state is "" (dose, unit, route, frequency); as_needed is true only when
+the item states as-needed use, so false means as-needed use is not stated. For an examination finding whose body
+region has no listed system, use the closest system and keep the region's name in finding; a finding that spans two
+systems is recorded once per system, each with its own part of the finding."""
+
+INSTRUCTIONS = {
+    "document": """{action:"draft",content:{Subjective:{<heading>:[item]},Objective:{<heading>:[item]},
+Assessment:{<problem_id>:[{text:string,cites:[id]}]}}}. Every item and every sentence has cites:[id], with one
+to four IDs. """
+    + ITEM_FIELDS
+    + """
 
 Record the Subjective and Objective sections of the ED note as items under these headings, and the
 Assessment as reasoning sentences for each recorded problem.
@@ -53,15 +64,17 @@ Rules:
 4. Use one item per relevant fact supported by the evidence available to you. One source can support
    several distinct items. Leave a heading empty when you have nothing to record there.
 5. Assessment: for each recorded problem, give your reasoning as a few sentences, each citing the items it
-   rests on, including findings that argue against the problem. Do not name medicines, orders or a
+   rests on, including findings that argue against the problem. Medication history, past exposure and
+   safety facts may appear where an item shows them, but do not propose new medicines, orders or a
    disposition; the Plan is written after they are signed.
 6. Cite the one to four items that directly show each fact. Do not cite an item only because it is related.""",
     "write_brief": """{action:"clinical_brief",content:{items:[{text:string,cites:[id]}]}}. As the treating physician,
 dictate a short post-visit summary for the AI writer, who will not see the dialogue. Each item is one spoken sentence
 with one finding or one judgment, and cites the facts the patient told you (F) or the chart items that show
-it. Cover what the note needs: the presenting history with its pertinent negatives, relevant history,
-medications and allergies, examination findings, key results, and your reasoning for each recorded problem.
-Medicines and the disposition are decided later; leave them out. Do not add findings that no item shows.""",
+it; you may also cite intake report items (I) and T items. Cover what the note needs: the presenting history
+with its pertinent negatives, relevant history, medication history and allergies, examination findings, key
+results, and your reasoning for each recorded problem. New medication orders and the disposition are decided
+later; leave them out. Do not add findings that no item shows.""",
     "dictate_addendum": """{action:"clinical_addendum",content:{items:[{text:string,cites:[id]}]}}. As the same treating
 physician, add what the AI writer cannot take from the facts the patient told you: examination findings or assessment
 details that were not stated aloud. Each item cites the items that show it. Do not repeat the dialogue or
@@ -70,18 +83,22 @@ invent an examination. If nothing needs adding, return items:[].""",
 {decision:"revise",reason:string,changes:[change],finalized:boolean}, where change is
 {item:id,action:"replace",new:item} or {item:id,action:"delete"} for an existing item, or
 {action:"add",heading:string,new:item} for a missing one (for an Assessment sentence, give problem_id instead
-of heading). An item has the fields of its heading, with cites.
+of heading). An item has the fields of its heading, with cites:[id].
+"""
+    + ITEM_FIELDS
+    + """
 
 Review the current draft item by item. Use its cites to read the source text in the evidence table. Check that
 each item says what its cited evidence says (values and units, denial versus finding, patient versus
 relative), that nothing important in your evidence is missing, and that the Assessment reasoning supports
-your recorded diagnoses. The recorded diagnoses, their codes and problem IDs are fixed at this step: edit the
-reasoning text, not the code. If you disagree with a recorded diagnosis, say so in reason instead of
-revising items to change it. All displayed items will be retained automatically. If the draft is ready, return accept.
-Use add once per missing fact; use replace or delete for the displayed item that needs changing.
-If one item needs correction, send one change. finalized=true
-confirms the changed version after it is saved and read back; use finalized=false when further clinical
-work is needed. Explain your judgment in reason.""",
+your recorded diagnoses. The recorded diagnoses, their codes and problem IDs are fixed at this step: you can
+change the items and the Assessment reasoning, not the diagnosis or its code. A disagreement with a recorded
+diagnosis goes in reason; it is not unfinished work on the note. All displayed items will be retained
+automatically. If the draft is ready, return accept. Use add once per missing fact; use replace or delete for
+the displayed item that needs changing. If one item needs correction, send one change. finalized=true confirms
+the changed version after it is saved and read back; use finalized=false only when an item still needs another
+edit after this version. Return reject, with the reason, when you cannot sign this note and no allowed edit can
+make it acceptable. Explain your judgment in reason.""",
     "sign_medication_names": MEDICATION,
     "propose_medication_names": MEDICATION,
     "review_medication_names": """{action:"review_medication_names",decision:"approve"|"return",reason:string,

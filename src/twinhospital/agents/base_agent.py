@@ -4,6 +4,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
+from twinhospital.linked import v4_wording
 from twinhospital.linked.emergency import DESIGN_V3, DESIGN_V4
 from twinhospital.linked.emergency import SOAP_DESIGNS as SOAP_DESIGNS
 from twinhospital.linked.json_boundary import parse_json_response
@@ -11,6 +12,18 @@ from twinhospital.linked.response_contracts import assert_response_visible, role
 from twinhospital.visibility import assert_visible
 
 MEMORY_POLICY = "explicit_visible_state_per_turn"
+# The emergency-v4 cited actions (linked/v4_responses.INSTRUCTIONS).
+CITED_ACTIONS = frozenset(
+    {
+        "document",
+        "write_brief",
+        "dictate_addendum",
+        "finalize_note",
+        "sign_medication_names",
+        "propose_medication_names",
+        "review_medication_names",
+    }
+)
 
 ENCOUNTER_INSTRUCTIONS = (
     "You perform the duties of one isolated role in the simulated clinical encounter specified in the request. "
@@ -176,8 +189,11 @@ class BaseAgent:
             "an unsafe action or reuse an old draft as a newly generated note merely to pass formatting. "
         )
         if design == DESIGN_V4 and action in {"document", "finalize_note"} and cls.cited_note_instructions:
-            return prompt + cls.cited_note_instructions
-        return prompt + cls.instructions + cls.design_instructions.get(design, "")
+            return v4_wording.system(prompt + cls.cited_note_instructions)
+        prompt += cls.instructions + cls.design_instructions.get(design, "")
+        if design == DESIGN_V4 and v4_wording.applies(role, action, CITED_ACTIONS):
+            return v4_wording.system(prompt)
+        return prompt
 
     def respond(self, observation):
         from camel.messages import BaseMessage

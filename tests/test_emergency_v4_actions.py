@@ -148,9 +148,16 @@ def test_cited_visit(tmp_path, mode, prefix):
 
 
 def test_cited_design_uses_same_role_prompts():
-    for role in ("doctor", "patient", "pharmacist", "preconsult_ai", "rx_ai", "scribe"):
+    from twinhospital.linked import v4_wording
+
+    for role in ("doctor", "patient", "preconsult_ai"):
         actor = role_type(role)
         assert actor.system_prompt(emergency.DESIGN_V4) == actor.system_prompt(emergency.DESIGN_V3)
+    # Roles that act only after the diagnosis receive the declared emergency-v4 wording and nothing else.
+    for role in ("pharmacist", "rx_ai", "scribe"):
+        actor = role_type(role)
+        v3 = actor.system_prompt(emergency.DESIGN_V3)
+        assert actor.system_prompt(emergency.DESIGN_V4) == v4_wording.system(v3) != v3
     doctor = role_type("doctor")
     assert doctor.system_prompt(emergency.DESIGN_V4, action="record_diagnosis") == doctor.system_prompt(
         emergency.DESIGN_V3

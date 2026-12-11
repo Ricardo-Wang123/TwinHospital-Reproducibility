@@ -5,8 +5,14 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import TYPE_CHECKING
 
-from twinhospital.linked import evidence_ledger, fulfilment, note_fields, soap_visit, v4_responses
+from twinhospital.linked import evidence_ledger, fulfilment, note_fields, soap_visit, v4_responses, v4_wording
 from twinhospital.linked.contracts import ClinicalDecisionIncomplete
+from twinhospital.linked.simulation_scope import POLICY as SIMULATION_SCOPE_POLICY
+
+SHARED_WORDING = {
+    "PRESCRIBING_TASK": soap_visit.PRESCRIBING_TASK,
+    "CLINICAL_DECISIONS": SIMULATION_SCOPE_POLICY["clinical_decisions"],
+}
 
 if TYPE_CHECKING:
     from twinhospital.linked.clinical import _Execution
@@ -29,6 +35,8 @@ def assessment_problem_id(problem_id, problems, assigned):
 def prepare_call(ex: _Execution, obs, role):
     """Construct the table after the engine has finished selecting this role's visible observation."""
     action = obs["action"]
+    if v4_wording.applies(role, action, v4_responses.INSTRUCTIONS):
+        v4_wording.observation(obs, SHARED_WORDING)
     if action == "resolve_diagnosis_coding" and role == "doctor" and ex.ed_results:
         obs["ed_results"] = deepcopy(ex.ed_results)
         obs["current_encounter_measurements"] = deepcopy(ex.current_measurement_panel)
