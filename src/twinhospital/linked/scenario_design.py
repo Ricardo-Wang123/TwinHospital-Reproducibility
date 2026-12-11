@@ -6,6 +6,7 @@ from collections import Counter
 from math import isfinite
 from typing import TYPE_CHECKING, Any, cast
 
+from twinhospital.linked import emergency
 from twinhospital.linked.emergency import DESIGN_V3 as EMERGENCY_V3
 from twinhospital.linked.emergency import DESIGNS, SOAP_DESIGNS, named_prescribing_checks
 
@@ -567,6 +568,10 @@ def execution_checks(run: dict[str, Any], profile: dict[str, Any], models: dict[
                 checks[name] = check(run)
             except (AttributeError, KeyError, IndexError, TypeError, ValueError):
                 checks[name] = False
+    if run.get("scenario_design") == emergency.DESIGN_V4:
+        from twinhospital.linked import v4_checks
+
+        checks.update(v4_checks.execution_checks(run))
     return checks
 
 
