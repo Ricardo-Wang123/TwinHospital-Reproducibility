@@ -1,24 +1,33 @@
-.DS_Store
-__pycache__/
-.venv/
+# Credentialed data, run outputs and local secrets: never commit these
+/data/ED-100*
+/private/
+/outputs/
+/runs/
+/src/twinhospital/private/
+/src/twinhospital/runs/
+/src/twinhospital/**/data/
+/deploy/**/data/
+/scripts/**/data/
+/医生用
+/paper/
 /example-visits/
 /*.html
 /openhis/*.tar.gz
-/data/ED-100*
-/data/ED-100/
-/data/ED-100.zip
-/医生用
-/private/
-/outputs/
-.env
-*.key
-*.private.*
-*.sqlite*
 model_calls/
 runtime/
-/data/ED-100-aligned
-.pytest_cache/
-/paper/
+output/
+logs/
+*.log
+*.private.*
+*.sqlite*
+*.dump
+.env
+.env.*
+!.env.example
+*.key
+*.local.yaml
+*.local.yml
+*.local.json
 
 # Python environments and generated files
 .venv/
@@ -36,35 +45,6 @@ dist/
 .coverage
 .coverage.*
 htmlcov/
-
-# Local credentials (keep the configuration template)
-.env
-.env.*
-!.env.example
-*.local.yaml
-*.local.yml
-*.local.json
-/private/
-/simulator/private/
-/src/twinhospital/private/
-/runs/
-/simulator/runs/
-/src/twinhospital/runs/
-**/runtime/
-*.key
-*.sqlite
-*.sqlite-shm
-*.sqlite-wal
-*.dump
-
-# Local datasets, patient records, and experiment artifacts
-/simulator/**/data/
-/src/twinhospital/**/data/
-/deploy/**/data/
-/scripts/**/data/
-output/
-logs/
-*.log
 
 # Editors and operating systems
 .idea/
