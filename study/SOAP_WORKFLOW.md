@@ -311,7 +311,7 @@ Steps 2, 3 and 4 made all rows below on 2026-12-09 except phase 2. The new visit
 | `vllm.py` `response_format`, `VLLMChat`; `provider.py` | Built: `local_runtime: "vllm"` (`VLLMChat`) sends the same per-action JSON schema as `response_format: {type: "json_schema", strict: true}` to a loopback vLLM OpenAI-compatible server, skipping `response_format` on the nonclinical health probe. It drops `uniqueItems` (`vllm.vllm_schema`), which vLLM's grammar backends reject with HTTP 400; a repeated fact ID counts once (`intake._select`). The recorded schema hash is that of the schema sent. |
 | `simulator/config/provider.vllm.example.json` | Built: loopback vLLM provider profile for `Qwen/Qwen3.8-27B-FP8` with thinking disabled. |
 | `run_batch.py` `code_fingerprint()` | Add the new module, `soap_visit.py`. |
-| `AGENTS.md`, `study/README.md`, `results/README.md`, `simulator/README.md` | Describe `emergency-v2`, the setting and the measures. Mark the `emergency-v1` limitations that it removes. |
+| `AGENTS.md`, `study/README.md`, `results/README.md`, `docs/simulator.md` | Describe `emergency-v2`, the setting and the measures. Mark the `emergency-v1` limitations that it removes. |
 | `simulator/handoff/run.py` `report`, `simulator/handoff/medication_name_results.py` | Built: accept `--medication-reference` (clinician form) alongside `--reference` (`reference.private.json`) so diagnosis/disposition and medication names are scored in one report. |
 | `emergency.py` `NOTE_HEADINGS`, `soap_sections`; the documentation contracts | Built: fixed headings inside S and O with itemized `list[string]` values enforced by JSON Schema (`vllm.soa_content_format`, `soap_visit.render_note`). `NOTE_HEADINGS` and `soap_sections` are unchanged. |
 | Phase 2: `native_his.py` `ROLE_SETTINGS` (117), `_save_note` (605); `simulator/deploy/openhis-experiment/`; `medication_names.py` `sign_and_review` | One account per AI tool, each note version saved under its author's account, and every pharmacist review stored in OpenHIS. |
@@ -445,12 +445,12 @@ The PriMock57 rates were computed on 2026-12-09 from its 57 transcript pairs.
 
 **Output.** `simulator/handoff/timeline.py`; parameters in `simulator/config/timing_parameters.json`.
 
-    python -m handoff.timeline RUNS... --parameters config/timing_parameters.json --output timeline.json
-    python -m handoff.timeline RUNS... --calibrate fitted_parameters.json
+    uv run python -m twinhospital.handoff.timeline RUNS... --parameters src/twinhospital/config/timing_parameters.json --output timeline.json
+    uv run python -m twinhospital.handoff.timeline RUNS... --calibrate fitted_parameters.json
 
 To fit and report a completed comparison in one command, pass the final batch directory of each part:
 
-    python -m handoff.timeline --final-batches PART1 PART2 PART3 --calibrate fitted_parameters.json --output timeline.json
+    uv run python -m twinhospital.handoff.timeline --final-batches PART1 PART2 PART3 --calibrate fitted_parameters.json --output timeline.json
 
 Each directory contains `specification.json` and `batch_summary.json`. The recovery plan selects the latest recorded attempt for each assignment. The report counts final assignments with and without a saved trace. Its timelines and paired contrasts use the fitted parameters.
 
@@ -542,7 +542,7 @@ The study ends when the ED note is locked and the admission decision is recorded
 - **Fictional cases** may use an OpenAI provider profile, kept outside the repository (gpt-4.1 for roles, gpt-4.1-mini for tools), to test code.
 - **Weights.** vLLM serves the published FP8 weights. Label runs by the served model and weights, and do not pool runs across them.
 - **Concurrency.** A loopback endpoint is not paced (`run_batch.shared_api_pacing`), so a run may use up to 32 workers, and vLLM batches their requests.
-- **Interruptions.** Runs execute on an always-on host inside the authorized environment. A batch cut short by a lost tunnel, a power loss or a crash is closed and finished by a recovery batch that reruns only the assignments without a final result ([recovery](../simulator/README.md#recover-an-interrupted-comparison)).
+- **Interruptions.** Runs execute on an always-on host inside the authorized environment. A batch cut short by a lost tunnel, a power loss or a crash is closed and finished by a recovery batch that reruns only the assignments without a final result ([recovery](../docs/simulator.md#recover-an-interrupted-comparison)).
 - **Evaluation references.** The clinician form and the trimmed MIMIC-Note-Extract file stay in the authorized environment, outside the input bundle. MIMIC-Note-Extract is PhysioNet credentialed data, so the verifier processes it only on the local model.
 
 ## Implementation order

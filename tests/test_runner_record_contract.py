@@ -9,9 +9,9 @@ import sys
 
 import pytest
 
-from handoff.run import RunConfig
-from sandbox.experiments.linked import batch_observation, batch_recovery, campaign, clinical, run_batch
-from sandbox.experiments.linked.outcomes import AttemptStatus, STATUS_RULES
+from twinhospital.handoff.run import RunConfig
+from twinhospital.linked import batch_observation, batch_recovery, campaign, clinical, run_batch
+from twinhospital.linked.outcomes import AttemptStatus, STATUS_RULES
 from test_batch_recovery import close, exited_batch, saved_run
 from test_emergency_v3_design import configure_v3, packed_v3_bundle, profiles_v3, run_profile
 

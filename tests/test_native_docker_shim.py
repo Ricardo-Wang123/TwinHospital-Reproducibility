@@ -1,4 +1,5 @@
 """Native OpenHIS stand-in for hosts without Docker: commands, ports and the compose-derived backend."""
+from twinhospital.paths import DEPLOY_DIR
 import importlib.util
 import json
 import os
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-DEPLOY = Path(__file__).resolve().parents[1] / 'simulator' / 'deploy'
+DEPLOY = DEPLOY_DIR
 COMPOSE = DEPLOY / 'openhis-experiment' / 'compose.yaml'
 DOCKER = DEPLOY / 'openhis-native' / 'bin' / 'docker'
 IDS_FORMAT = '{{ index .Config.Labels "com.docker.compose.project.config_files" }}'
@@ -202,10 +203,10 @@ def test_the_shell_path_answers_like_the_stand_in(shim, shell, env_file):
 @pytest.mark.parametrize('launcher', ['native_batch.sh', 'native_concurrency_test.sh'])
 @pytest.mark.parametrize('custom_path', [False, True])
 def test_native_launchers_replace_the_inherited_path(tmp_path, launcher, custom_path):
-    sim = tmp_path / 'simulator'
-    script = sim / 'tools' / launcher
+    sim = tmp_path
+    script = sim / 'scripts' / launcher
     script.parent.mkdir(parents=True)
-    shutil.copyfile(DEPLOY.parent / 'tools' / launcher, script)
+    shutil.copyfile(DEPLOY.parent / 'scripts' / launcher, script)
     work = tmp_path / 'work'
     (work / 'bundle').mkdir(parents=True)
     manifest = work / 'fixture.json'

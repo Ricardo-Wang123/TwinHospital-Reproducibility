@@ -1,4 +1,5 @@
 """Interrupted ED comparisons close cleanly and rerun only assignments without a final result."""
+from twinhospital.paths import CONFIG_DIR, REPOSITORY_ROOT
 from argparse import Namespace
 from datetime import datetime, timedelta, timezone
 import fcntl
@@ -7,16 +8,16 @@ from pathlib import Path
 
 import pytest
 
-from handoff.run import ROOT, RunConfig, plan_recovery
-from sandbox.experiments.linked import batch_recovery
-from sandbox.experiments.linked.assignment_repeat import VERSION as REPEAT_VERSION, freeze
-from sandbox.experiments.linked.campaign import validate_window
-from sandbox.experiments.linked.contracts import linked_config_id
-from sandbox.experiments.linked.emergency import WINDOW_CONSTRAINTS, WINDOW_END
-from sandbox.experiments.linked.linked_acceptance import linked_profiles
-from sandbox.experiments.linked.native_his import isolated_port
-from sandbox.experiments.linked.run_batch import close_interrupted_batch
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V3
+from twinhospital.handoff.run import RunConfig, plan_recovery
+from twinhospital.linked import batch_recovery
+from twinhospital.linked.assignment_repeat import VERSION as REPEAT_VERSION, freeze
+from twinhospital.linked.campaign import validate_window
+from twinhospital.linked.contracts import linked_config_id
+from twinhospital.linked.emergency import WINDOW_CONSTRAINTS, WINDOW_END
+from twinhospital.linked.linked_acceptance import linked_profiles
+from twinhospital.linked.native_his import isolated_port
+from twinhospital.linked.run_batch import close_interrupted_batch
+from twinhospital.linked.scenario_design import EMERGENCY_V3
 
 MODELS = {'tool_a': 'fixture-tool'}
 CASES = [{'case_id': 'fixture-a', 'group': 'copd'}, {'case_id': 'fixture-b', 'group': 'uti'}]
@@ -161,7 +162,7 @@ def closed_batch(root, name, records, *, plan=None, profiles=PROFILES, code=None
 
 
 def test_journal_amendment_retains_finals_and_preserves_unfinished_work(tmp_path, monkeypatch):
-    from sandbox.experiments.linked import run_batch
+    from twinhospital.linked import run_batch
 
     amendment = 'ed_continuation_journal_v1'
     files = set(batch_recovery.AMENDMENTS[amendment]['files'])
@@ -213,7 +214,7 @@ def test_the_retry_limit_counts_technical_failures_along_the_lineage(tmp_path):
 
 
 def test_an_amendment_reruns_the_assignments_the_change_could_have_altered(tmp_path, monkeypatch):
-    from sandbox.experiments.linked import run_batch
+    from twinhospital.linked import run_batch
 
     old = {'batch_recovery.py': '1' * 64, 'emergency.py': '2' * 64, 'run_batch.py': '3' * 64}
     new = {**old, 'batch_recovery.py': '4' * 64, 'emergency.py': '5' * 64}
@@ -334,7 +335,7 @@ def test_a_saved_technical_failure_halts_and_is_retried_by_the_recovery(tmp_path
 
 
 def test_closing_skips_a_capture_that_never_started(tmp_path, monkeypatch):
-    from sandbox.experiments.linked import batch_observation
+    from twinhospital.linked import batch_observation
 
     monkeypatch.setattr(batch_observation, 'deployment_metadata', lambda *_: {'fixture': True})
     args = Namespace(capture_native=True, observation_deploy=tmp_path, observation_metadata={'fixture': True})
@@ -444,7 +445,7 @@ def test_halt_counts_add_across_batches():
 
 
 def workflow_window(workers):
-    window = json.loads((ROOT / 'config/workflow.template.json').read_text())
+    window = json.loads((CONFIG_DIR / 'workflow.template.json').read_text())
     window.update(scenario_design=EMERGENCY_V3, end_boundary=WINDOW_END, constraints=list(WINDOW_CONSTRAINTS))
     window['resources'].pop('cash_settlement', None)
     window.setdefault('ed_prescribing_task', 'select_and_sign_regimen')
@@ -485,7 +486,7 @@ def test_recovery_configuration_reuses_inputs_and_starts_a_fresh_window(tmp_path
         (source / 'workflow.local.json').read_text())['submission_window']['opens_at']
     with pytest.raises(ValueError, match='new safe name'):
         plan_recovery(RunConfig(source / 'run.local.json'), 'fixture-batch', tmp_path / 'again')
-    inside = ROOT / 'fixture-recovery-config'
+    inside = REPOSITORY_ROOT / 'fixture-recovery-config'
     with pytest.raises(ValueError, match='outside the checkout'):
         plan_recovery(RunConfig(source / 'run.local.json'), 'fixture-batch-r2', inside)
     assert not inside.exists()
@@ -494,14 +495,14 @@ def test_recovery_configuration_reuses_inputs_and_starts_a_fresh_window(tmp_path
 def test_report_merges_a_recovery_batch_into_its_source(tmp_path, monkeypatch):
     from hashlib import sha256
 
-    from handoff.medication_name_results import write_medication_name_report
-    from sandbox.experiments.linked import assignment_repeat
-    from sandbox.experiments.linked.clinical import LinkedEncounterRunner
-    from sandbox.experiments.linked.contracts import digest, runtime_case
-    from sandbox.experiments.linked.formulary_search import FormularyDirectory
-    from sandbox.experiments.linked import run_batch
-    from sandbox.experiments.linked.run_batch import record_batch_event
-    from sandbox.experiments.linked.workflow_events import halt_policy
+    from twinhospital.handoff.medication_name_results import write_medication_name_report
+    from twinhospital.linked import assignment_repeat
+    from twinhospital.linked.clinical import LinkedEncounterRunner
+    from twinhospital.linked.contracts import digest, runtime_case
+    from twinhospital.linked.formulary_search import FormularyDirectory
+    from twinhospital.linked import run_batch
+    from twinhospital.linked.run_batch import record_batch_event
+    from twinhospital.linked.workflow_events import halt_policy
     from test_medication_names import MODELS as NAME_MODELS, catalogue
     from test_soap_visit import SoapActors, SoapHIS, soap_case
 
@@ -618,7 +619,7 @@ def test_a_quarantine_interrupts_the_attempts_in_flight_and_a_refusal_is_a_techn
 
 
 def test_the_quarantine_amendment_reruns_those_failures_along_the_lineage(tmp_path, monkeypatch):
-    from sandbox.experiments.linked import run_batch
+    from twinhospital.linked import run_batch
 
     old = {'batch_recovery.py': '1' * 64, 'run_batch.py': '3' * 64}
     new = {**old, 'batch_recovery.py': '4' * 64}
@@ -647,7 +648,7 @@ def test_the_quarantine_amendment_reruns_those_failures_along_the_lineage(tmp_pa
 
 
 def test_a_later_amendment_keeps_the_retry_count_an_earlier_amendment_recorded(tmp_path, monkeypatch):
-    from sandbox.experiments.linked import run_batch
+    from twinhospital.linked import run_batch
 
     original = {'batch_recovery.py': '1' * 64, 'emergency.py': '2' * 64, 'run_batch.py': '3' * 64}
     excerpt = {**original, 'batch_recovery.py': '4' * 64, 'emergency.py': '5' * 64}
@@ -712,7 +713,7 @@ class QuarantinedDB:
 
 def quarantined_batch(tmp_path):
     """A closed batch whose refused registration quarantined OpenHIS, with the instance it ran on."""
-    from sandbox.experiments.linked.batch_observation import deployment_metadata
+    from twinhospital.linked.batch_observation import deployment_metadata
 
     deploy = tmp_path / 'deploy'
     for name in ('manage.py', 'compose.yaml', 'observation-v1.sql'):
@@ -749,7 +750,7 @@ def quarantined_batch(tmp_path):
 
 
 def test_reconciliation_releases_a_quarantine_that_left_no_native_effect(tmp_path):
-    from handoff.native_reconcile import reconcile_batch
+    from twinhospital.handoff.native_reconcile import reconcile_batch
 
     batch, spec, db = quarantined_batch(tmp_path)
     with pytest.raises(ValueError, match='Reconcile'):
@@ -784,7 +785,7 @@ def test_reconciliation_releases_a_quarantine_that_left_no_native_effect(tmp_pat
      'deployment differs'),
 ])
 def test_reconciliation_leaves_the_quarantine_when_an_effect_is_not_ruled_out(tmp_path, change, message):
-    from handoff.native_reconcile import reconcile_batch
+    from twinhospital.handoff.native_reconcile import reconcile_batch
 
     batch, spec, db = quarantined_batch(tmp_path)
     change(db, batch, spec)
@@ -797,7 +798,7 @@ def test_reconciliation_leaves_the_quarantine_when_an_effect_is_not_ruled_out(tm
 
 
 def test_reconciliation_waits_for_a_late_commit(tmp_path):
-    from handoff.native_reconcile import SETTLE_SECONDS, reconcile_batch
+    from twinhospital.handoff.native_reconcile import SETTLE_SECONDS, reconcile_batch
 
     batch, spec, db = quarantined_batch(tmp_path)
     early = datetime.now(timezone.utc) - timedelta(hours=1) + timedelta(seconds=SETTLE_SECONDS // 2)
@@ -807,7 +808,7 @@ def test_reconciliation_waits_for_a_late_commit(tmp_path):
 
 
 def test_the_lock_release_amendment_reruns_only_lock_refusals(tmp_path, monkeypatch):
-    from sandbox.experiments.linked import continuation, run_batch
+    from twinhospital.linked import continuation, run_batch
 
     amendment = 'continuation_lock_release_v1'
     files = batch_recovery.AMENDMENTS[amendment]['files']
@@ -850,7 +851,7 @@ def test_the_lock_release_amendment_reruns_only_lock_refusals(tmp_path, monkeypa
 
 
 def test_the_second_lock_release_amendment_also_reruns_refusals_recorded_as_driver_errors(tmp_path, monkeypatch):
-    from sandbox.experiments.linked import run_batch
+    from twinhospital.linked import run_batch
 
     first, second = 'continuation_lock_release_v1', 'continuation_lock_release_v2'
     files = batch_recovery.AMENDMENTS[second]['files']
@@ -893,7 +894,7 @@ def test_the_second_lock_release_amendment_also_reruns_refusals_recorded_as_driv
 
 
 def test_a_recovery_of_an_amendment_batch_continues_under_its_amendment(tmp_path, monkeypatch):
-    from sandbox.experiments.linked import run_batch
+    from twinhospital.linked import run_batch
 
     amendment = 'continuation_lock_release_v1'
     files = batch_recovery.AMENDMENTS[amendment]['files']

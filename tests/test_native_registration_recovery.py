@@ -4,9 +4,9 @@ from hashlib import sha256
 
 import pytest
 
-from sandbox.experiments.linked import native_his
-from sandbox.experiments.linked.continuation import EncounterDeferred, JournaledEncounterContinuation
-from sandbox.experiments.linked.native_his import NativeOpenHISPort, NativeTransportError, digest
+from twinhospital.linked import native_his
+from twinhospital.linked.continuation import EncounterDeferred, JournaledEncounterContinuation
+from twinhospital.linked.native_his import NativeOpenHISPort, NativeTransportError, digest
 
 
 CONTEXT = {'case_id': 'fixture', 'run_id': 'batch:fixture', 'role': 'cashier',

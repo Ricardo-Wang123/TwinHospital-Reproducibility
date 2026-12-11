@@ -1,8 +1,8 @@
 """Request pacing applies to remote shared accounts, not to operator-run loopback endpoints."""
 import unittest
 
-from sandbox.experiments.linked.provider_profile import is_loopback
-from sandbox.experiments.linked.run_batch import (
+from twinhospital.linked.provider_profile import is_loopback
+from twinhospital.linked.run_batch import (
     SHARED_ACCOUNT_INTERVAL_SECONDS, SHARED_ACCOUNT_WORKERS, shared_api_pacing,
 )
 

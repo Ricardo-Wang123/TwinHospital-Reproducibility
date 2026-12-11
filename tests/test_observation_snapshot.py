@@ -3,8 +3,8 @@ import json
 import pytest
 
 pytest.importorskip('fcntl')
-from sandbox.experiments.linked.native_observation import IsolatedObservationDB, TABLES
-from tools import snapshot_equivalence
+from twinhospital.linked.native_observation import IsolatedObservationDB, TABLES
+from twinhospital.tools import snapshot_equivalence
 
 
 @pytest.fixture

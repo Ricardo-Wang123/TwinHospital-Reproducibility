@@ -5,16 +5,16 @@ import json
 
 import pytest
 
-from sandbox.experiments.linked import soap_visit
-from sandbox.experiments.linked.chart import HistoryChart
-from sandbox.experiments.linked.clinical import LinkedEncounterRunner
-from sandbox.experiments.linked.contracts import WorkflowFailure, digest
-from sandbox.experiments.linked.document_fact_verification import POLICY as DOCUMENT_POLICY, verified_audits
-from sandbox.experiments.linked.emergency import soap_sections, verified_closure
-from sandbox.experiments.linked.formulary_search import FormularyDirectory
-from sandbox.experiments.linked.linked_acceptance import linked_profiles
-from sandbox.experiments.linked.medication_names import response_errors
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V3, execution_checks
+from twinhospital.linked import soap_visit
+from twinhospital.linked.chart import HistoryChart
+from twinhospital.linked.clinical import LinkedEncounterRunner
+from twinhospital.linked.contracts import WorkflowFailure, digest
+from twinhospital.linked.document_fact_verification import POLICY as DOCUMENT_POLICY, verified_audits
+from twinhospital.linked.emergency import soap_sections, verified_closure
+from twinhospital.linked.formulary_search import FormularyDirectory
+from twinhospital.linked.linked_acceptance import linked_profiles
+from twinhospital.linked.medication_names import response_errors
+from twinhospital.linked.scenario_design import EMERGENCY_V3, execution_checks
 
 from test_medication_names import DIAGNOSIS, MODELS, RecordedHIS, RecordedRole, catalogue, name_case
 
@@ -521,7 +521,7 @@ def test_closing_directory_event_fails_the_closing_check(completed_run):
 def test_structured_output_schemas_accept_the_soap_responses(completed_run):
     """The local-model schemas, built from the actual role inputs, admit each response the run accepted."""
     from jsonschema import Draft202012Validator
-    from sandbox.experiments.linked import vllm
+    from twinhospital.linked import vllm
 
     run, _ = completed_run
     seen = set()
@@ -556,7 +556,7 @@ def test_record_hashes_bind_the_prescribing_inputs_to_the_confirmed_note(complet
 def test_name_report_measures_read_the_soap_diagnosis_advice_and_plan(completed_run):
     """The report finds the diagnosis in record_diagnosis and the advice in bound rows, and skips the
     authored-Plan comparison, because the system writes the v2 Plan."""
-    from handoff.ed_metrics import (compare_initial_ed_diagnosis, medication_name_process_measures,
+    from twinhospital.handoff.ed_metrics import (compare_initial_ed_diagnosis, medication_name_process_measures,
                                     note_comparisons, paper_work_measures)
 
     run, _ = completed_run
@@ -591,11 +591,11 @@ def test_a_malformed_locked_readback_is_a_technical_failure(tmp_path, monkeypatc
 # Review fixes --------------------------------------------------------------------------------------------
 
 def test_v3_sessions_list_the_soap_actions_and_the_note_order():
-    from agents.ai_tools import DocumentationTool
-    from agents.base_agent import SOAP_NOTE_ORDER
-    from agents.doctor_agent import DoctorAgent
-    from agents.patient_agent import PatientAgent
-    from sandbox.experiments.linked.response_contracts import ROLE_ACTIONS, contract_for
+    from twinhospital.agents.ai_tools import DocumentationTool
+    from twinhospital.agents.base_agent import SOAP_NOTE_ORDER
+    from twinhospital.agents.doctor_agent import DoctorAgent
+    from twinhospital.agents.patient_agent import PatientAgent
+    from twinhospital.linked.response_contracts import ROLE_ACTIONS, contract_for
 
     def listed(prompt):
         return prompt.split('Allowed request actions: ', 1)[1].split('. ', 1)[0].split(', ')
@@ -639,7 +639,7 @@ def test_only_diagnoses_that_openhis_recorded_become_problems():
 
 
 def test_a_recorded_diagnosis_needs_its_code_display_and_system():
-    from sandbox.experiments.linked.response_contracts import shape_errors
+    from twinhospital.linked.response_contracts import shape_errors
 
     assert shape_errors('doctor', 'record_diagnosis', deepcopy(ASSESSMENT)) == []
     for field in ('code', 'display', 'system'):
@@ -665,8 +665,8 @@ def test_the_assigned_diagnosis_reaches_no_other_input():
 
 def test_a_format_correction_keeps_the_problem_bindings_and_the_disposition():
     from jsonschema import Draft202012Validator
-    from sandbox.experiments.linked import vllm
-    from sandbox.experiments.linked.medication_names import preserved_choices
+    from twinhospital.linked import vllm
+    from twinhospital.linked.medication_names import preserved_choices
 
     sign = {'action': 'sign_medication_names', 'allowed_problem_ids': ['p1', 'p2'],
             'available_medication_names': ['EXAMPLEMED'], 'medication_rationale_sources': {'chart-1': {}},
@@ -691,7 +691,7 @@ def test_a_format_correction_keeps_the_problem_bindings_and_the_disposition():
 
 def test_the_soap_note_review_schema_requires_the_sections_of_a_revision():
     from jsonschema import Draft202012Validator
-    from sandbox.experiments.linked import vllm
+    from twinhospital.linked import vllm
 
     observation = {'action': 'finalize_note', 'soa_note_template': soap_visit.NOTE_TEMPLATE,
                    'allowed_source_scope': {'source_sequences': [2]}}
@@ -822,8 +822,8 @@ def test_an_ai_writer_receives_the_allergy_record_of_the_opening_summary(tmp_pat
 
 def _batch(tmp_path, run, setting):
     """A one-assignment batch whose index points at the completed run."""
-    from sandbox.experiments.linked.contracts import runtime_case
-    from sandbox.experiments.linked.linked_acceptance import attempt_label
+    from twinhospital.linked.contracts import runtime_case
+    from twinhospital.linked.linked_acceptance import attempt_label
 
     directory = FormularyDirectory(catalogue())
     case = soap_case(directory)
@@ -845,7 +845,7 @@ def _batch(tmp_path, run, setting):
 
 
 def test_the_report_index_matches_the_prescribing_setting_of_the_batch(tmp_path, completed_run):
-    from handoff.ed_readback import recorded_runs
+    from twinhospital.handoff.ed_readback import recorded_runs
 
     run, _ = completed_run
     batch, manifest = _batch(tmp_path, run, 'own_assessment')
@@ -860,8 +860,8 @@ def test_the_report_index_matches_the_prescribing_setting_of_the_batch(tmp_path,
 def test_the_live_audit_reads_the_disposition_record_again(tmp_path, completed_run, monkeypatch):
     from types import SimpleNamespace
 
-    from handoff.ed_readback import verify_live
-    from sandbox.experiments.linked import native_his
+    from twinhospital.handoff.ed_readback import verify_live
+    from twinhospital.linked import native_his
 
     run, _ = completed_run
     closure = verified_closure(run)
@@ -899,7 +899,7 @@ def test_the_live_audit_reads_the_disposition_record_again(tmp_path, completed_r
 
 
 def test_name_only_runs_refuse_the_ws_t_order_interfaces(monkeypatch, capsys):
-    from sandbox.experiments.linked import run_batch
+    from twinhospital.linked import run_batch
 
     for interface in ('wst-846', 'fhir-r4+wst-8468'):
         monkeypatch.setattr('sys.argv', [
@@ -915,7 +915,7 @@ def test_name_only_runs_refuse_the_ws_t_order_interfaces(monkeypatch, capsys):
 # The fict_q1 fixes ------------------------------------------------------------------------------------
 
 def test_the_soap_interview_ask_names_its_recipient():
-    from sandbox.experiments.linked.response_contracts import contract_for
+    from twinhospital.linked.response_contracts import contract_for
 
     assert "{action:'ask',recipient:'patient',question:string" in contract_for('doctor', 'interview')[
         'required_response']
@@ -992,7 +992,7 @@ def test_an_unlisted_name_is_looked_up_before_the_physician_signs(tmp_path):
 
 
 def test_a_name_is_looked_up_once_before_it_counts_as_an_error():
-    from sandbox.experiments.linked.medication_names import UNAVAILABLE_NAME_ERROR
+    from twinhospital.linked.medication_names import UNAVAILABLE_NAME_ERROR
 
     sign = {'action': 'sign_medication_names', 'allowed_problem_ids': ['p1'], 'available_medication_names': [],
             'medication_rationale_sources': {'E1': {}}, 'formulary_search': {'orderable_names': 2}}
@@ -1072,7 +1072,7 @@ def _lookups(run, role=None):
 
 
 def test_the_brief_writer_cites_only_the_turns_the_brief_cites(tmp_path):
-    from sandbox.experiments.linked.clinical import _response_shape_errors
+    from twinhospital.linked.clinical import _response_shape_errors
 
     run, profile, _ = _diagonal_run(tmp_path, 1, InheritingBriefRole, 'v2:brief')
     assert all(execution_checks(run, profile, MODELS).values())
@@ -1094,7 +1094,7 @@ def test_the_brief_writer_cites_only_the_turns_the_brief_cites(tmp_path):
 
 @pytest.mark.parametrize('level', [0, 1, 2])
 def test_a_lookup_supersedes_the_call_and_keeps_the_prescribing_route(tmp_path, level):
-    from sandbox.experiments.linked.scenario_design import completed_calls, lookup_superseded_calls
+    from twinhospital.linked.scenario_design import completed_calls, lookup_superseded_calls
 
     run, profile, directory = _diagonal_run(tmp_path, level, UnlistedNameRole, f'v2:lookup{level}')
     assert all(execution_checks(run, profile, MODELS).values())
@@ -1110,7 +1110,7 @@ def test_a_lookup_supersedes_the_call_and_keeps_the_prescribing_route(tmp_path, 
 
 
 def test_an_exact_catalogue_name_is_accepted_without_another_call(tmp_path):
-    from sandbox.experiments.linked.scenario_design import completed_calls
+    from twinhospital.linked.scenario_design import completed_calls
 
     run, profile, directory = _diagonal_run(tmp_path, 2, ExactNameRole, 'v2:exact')
     assert all(execution_checks(run, profile, MODELS).values())

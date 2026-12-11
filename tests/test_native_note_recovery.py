@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from sandbox.experiments.linked.native_his import (
+from twinhospital.linked.native_his import (
     ROLE_SETTINGS, NativeBlocked, NativeOpenHISPort, OpenHISClient, digest,
 )
 

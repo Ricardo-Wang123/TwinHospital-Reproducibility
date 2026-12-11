@@ -4,23 +4,23 @@ import json
 
 import pytest
 
-from handoff.ed_metrics import compare_initial_ed_diagnosis
-from handoff.mimic_formulary import VERSION, add_name_entries, fixture, products, recorded_labels
-from handoff.medication_reference import PRIMARY_SCOPE, product_ingredients
-from handoff.medication_name_results import (compare_names, compare_primary_ingredients,
+from twinhospital.handoff.ed_metrics import compare_initial_ed_diagnosis
+from twinhospital.handoff.mimic_formulary import VERSION, add_name_entries, fixture, products, recorded_labels
+from twinhospital.handoff.medication_reference import PRIMARY_SCOPE, product_ingredients
+from twinhospital.handoff.medication_name_results import (compare_names, compare_primary_ingredients,
                                              name_discrepancy_summary, write_medication_name_report)
-from sandbox.experiments.linked.chart import HistoryChart
-from sandbox.experiments.linked.clinical import LinkedEncounterRunner
-from sandbox.experiments.linked.contracts import WorkflowFailure, digest, runtime_case
-from sandbox.experiments.linked.emergency import note_order_disposition_check, stored_note_body, verified_closure
-from sandbox.experiments.linked.document_fact_verification import POLICY as DOCUMENT_POLICY, dictated_facts, score_intake, score_soap, verified_audits
-from sandbox.experiments.linked.intake import intake_summary
-from sandbox.experiments.linked.formulary_search import FormularyDirectory
-from sandbox.experiments.linked.linked_acceptance import linked_profiles
-from sandbox.experiments.linked.medication_names import response_errors
-from sandbox.experiments.linked.medication_rationale import PLAN_START, carry_into_note, note_rationales_match
-from sandbox.experiments.linked.native_his import ROLE_SETTINGS, NativeOpenHISPort
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V3, execution_checks
+from twinhospital.linked.chart import HistoryChart
+from twinhospital.linked.clinical import LinkedEncounterRunner
+from twinhospital.linked.contracts import WorkflowFailure, digest, runtime_case
+from twinhospital.linked.emergency import note_order_disposition_check, stored_note_body, verified_closure
+from twinhospital.linked.document_fact_verification import POLICY as DOCUMENT_POLICY, dictated_facts, score_intake, score_soap, verified_audits
+from twinhospital.linked.intake import intake_summary
+from twinhospital.linked.formulary_search import FormularyDirectory
+from twinhospital.linked.linked_acceptance import linked_profiles
+from twinhospital.linked.medication_names import response_errors
+from twinhospital.linked.medication_rationale import PLAN_START, carry_into_note, note_rationales_match
+from twinhospital.linked.native_his import ROLE_SETTINGS, NativeOpenHISPort
+from twinhospital.linked.scenario_design import EMERGENCY_V3, execution_checks
 
 
 DIAGNOSIS = {'code': 'R69', 'system': 'http://hl7.org/fhir/sid/icd-10-cm', 'display': 'Fixture condition'}
@@ -425,7 +425,7 @@ def test_patient_rephrasing_without_new_facts_ends_intake_inquiry(tmp_path):
 
 @pytest.mark.parametrize('coding_mode', ['mapped', 'suggestion', 'new_lookup'])
 def test_native_coding_preserves_physician_findings_and_order(tmp_path, coding_mode):
-    from sandbox.experiments.linked.diagnosis_codes import display_candidates
+    from twinhospital.linked.diagnosis_codes import display_candidates
     primary = {**DIAGNOSIS, 'primary': True, 'certainty': 'working'}
     secondary = {**DIAGNOSIS, 'code': 'X00.17', 'display': 'Unmapped fixture finding',
                  'primary': False, 'certainty': 'working'}
@@ -481,7 +481,7 @@ def test_native_coding_preserves_physician_findings_and_order(tmp_path, coding_m
 
 
 def test_handoff_receipt_requires_an_actual_delivered_fact():
-    from sandbox.experiments.linked.emergency import normalize_intake_receipt, review_quote_source
+    from twinhospital.linked.emergency import normalize_intake_receipt, review_quote_source
     obs = {'action': 'prepare_consultation', 'handoff': {'text': '', 'facts': [
         {'fact_id': 'detail', 'value': '这是原文里的检查结果'}]}}
     def source(**values):
@@ -494,7 +494,7 @@ def test_handoff_receipt_requires_an_actual_delivered_fact():
 
 
 def test_handoff_receipt_accepts_a_verbatim_excerpt_of_the_selected_fact():
-    from sandbox.experiments.linked.emergency import normalize_intake_receipt, review_quote_source
+    from twinhospital.linked.emergency import normalize_intake_receipt, review_quote_source
     fever = 'Temperature 38.5 C for 3 days'
     obs = {'action': 'prepare_consultation', 'handoff': {'text': '', 'facts': [
         {'fact_id': 'fever', 'value': fever}, {'fact_id': 'cough', 'value': 'Productive cough'},
@@ -551,7 +551,7 @@ def test_native_order_issues_names_without_serializing_dosage(tmp_path):
 
 
 def test_and_requires_each_group_and_or_accepts_one_drug():
-    from handoff.prescription_reference import PrescriptionReference
+    from twinhospital.handoff.prescription_reference import PrescriptionReference
 
     catalogue = {'alpha', 'beta', 'gamma', 'delta', 'long and compound (sr)'}
     for expression in ('alpha and beta or gamma', 'ALPHA、(BETA or GAMMA)',

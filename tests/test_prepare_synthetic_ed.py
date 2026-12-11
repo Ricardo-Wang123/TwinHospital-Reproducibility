@@ -3,15 +3,15 @@
 from copy import deepcopy
 import json
 
-from handoff import prepare_synthetic_ed as fictional
-from handoff.prescription_reference import PrescriptionReference, catalogue_keys
-from sandbox.experiments.linked import soap_visit
-from sandbox.experiments.linked.chart import HistoryChart
-from sandbox.experiments.linked.contracts import digest
-from sandbox.experiments.linked.formulary_search import directory_for_case
-from sandbox.experiments.linked.linked_acceptance import linked_profiles
-from sandbox.experiments.linked.run_batch import validate_diagnosis_mapping
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V3, execution_checks
+from twinhospital.handoff import prepare_synthetic_ed as fictional
+from twinhospital.handoff.prescription_reference import PrescriptionReference, catalogue_keys
+from twinhospital.linked import soap_visit
+from twinhospital.linked.chart import HistoryChart
+from twinhospital.linked.contracts import digest
+from twinhospital.linked.formulary_search import directory_for_case
+from twinhospital.linked.linked_acceptance import linked_profiles
+from twinhospital.linked.run_batch import validate_diagnosis_mapping
+from twinhospital.linked.scenario_design import EMERGENCY_V3, execution_checks
 
 from test_medication_names import MODELS
 from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, profile_for, soap_runner, visit_order_holds

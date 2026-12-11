@@ -1,7 +1,7 @@
 """PriMock57 timing tool, on fictional TextGrid transcripts."""
 import pytest
 
-from tools import primock57_timing as timing
+from twinhospital.tools import primock57_timing as timing
 
 
 def textgrid(intervals):

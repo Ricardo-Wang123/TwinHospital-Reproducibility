@@ -15,9 +15,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from sandbox.experiments.linked.continuation import (EncounterDeferred,
+from twinhospital.linked.continuation import (EncounterDeferred,
                                                     JournaledEncounterContinuation as Journal)
-from sandbox.experiments.linked.provider import ModelCallError
+from twinhospital.linked.provider import ModelCallError
 
 
 def records(path):
@@ -384,9 +384,9 @@ def test_interruption_resolution_and_recorded_parse_error_survive_resume(tmp_pat
 
 
 def test_fictional_soap_encounter_replays_every_call_and_closure(tmp_path, monkeypatch):
-    from sandbox.experiments.linked.clinical import LinkedEncounterRunner
-    from sandbox.experiments.linked.formulary_search import FormularyDirectory
-    from sandbox.experiments.linked.linked_acceptance import linked_profiles
+    from twinhospital.linked.clinical import LinkedEncounterRunner
+    from twinhospital.linked.formulary_search import FormularyDirectory
+    from twinhospital.linked.linked_acceptance import linked_profiles
     from test_medication_names import MODELS, catalogue
     from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, soap_case
 
@@ -414,7 +414,7 @@ def test_fictional_soap_encounter_replays_every_call_and_closure(tmp_path, monke
 
 @pytest.mark.parametrize('design,filename', [('emergency-v3','continuation.jsonl')])
 def test_execute_case_opens_the_v3_journal_before_creating_backend(tmp_path, monkeypatch, design, filename):
-    from sandbox.experiments.linked import run_batch
+    from twinhospital.linked import run_batch
     class BackendReached(Exception):
         pass
     def backend(*args, **kwargs):
@@ -437,7 +437,7 @@ def test_execute_case_opens_the_v3_journal_before_creating_backend(tmp_path, mon
 @pytest.mark.parametrize('fork_helper', [False, True])
 def test_failed_dispatch_holds_one_lock_through_index_publication(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fork_helper: bool) -> None:
-    from sandbox.experiments.linked import continuation, run_batch
+    from twinhospital.linked import continuation, run_batch
 
     profile = {'label': run_batch.BASELINE_LABEL, 'config_id': 'fixture-config'}
     case = {'case_id': 'fixture', 'data_kind': 'synthetic'}

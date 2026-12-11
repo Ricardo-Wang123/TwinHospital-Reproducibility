@@ -15,13 +15,13 @@ reads the sheet back and keeps the lists of the reviewed cases only.
 
 Run from the repository root on Linux or macOS; soap_visit imports POSIX modules, so on Windows use WSL:
 
-    PYTHONPATH=simulator python data/preparation/draft_key_facts.py draft \\
+    uv run python data/preparation/draft_key_facts.py draft \\
         --cohort data/ED-100 \\
         --extract private/note-extract/ed100_note_extract.private.json \\
         --output private/note-extract/ed100_key_facts.draft.private.json \\
         --sheet private/note-extract/ed100_key_fact_review.private.xlsx
 
-    PYTHONPATH=simulator python data/preparation/draft_key_facts.py reviewed \\
+    uv run python data/preparation/draft_key_facts.py reviewed \\
         --draft private/note-extract/ed100_key_facts.draft.private.json \\
         --sheet private/note-extract/ed100_key_fact_review.private.xlsx \\
         --output private/note-extract/ed100_key_facts.private.json
@@ -47,9 +47,9 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from sandbox.experiments.linked import clinical_text as ctext, ed_allergy_review as allergies, soap_visit
-from sandbox.experiments.linked.chart import HistoryChart
-from sandbox.experiments.linked.contracts import digest
+from twinhospital.linked import clinical_text as ctext, ed_allergy_review as allergies, soap_visit
+from twinhospital.linked.chart import HistoryChart
+from twinhospital.linked.contracts import digest
 
 VERSION = 'key_facts_draft_v1'
 REVIEWED_VERSION = 'key_facts_reviewed_v1'

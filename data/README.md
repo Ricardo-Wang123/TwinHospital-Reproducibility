@@ -1,6 +1,6 @@
 # Case data
 
-The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target; `emergency-v3` gives it to the prescriber only under `--prescribing-diagnosis assigned`. `emergency-v3` scores names against a clinician medication form via `--medication-reference` alongside `--reference` for diagnosis and disposition ([Evaluation references](#evaluation-references-for-emergency-v3)). [Study design](../study/README.md) · [Run instructions](../simulator/README.md)
+The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target; `emergency-v3` gives it to the prescriber only under `--prescribing-diagnosis assigned`. `emergency-v3` scores names against a clinician medication form via `--medication-reference` alongside `--reference` for diagnosis and disposition ([Evaluation references](#evaluation-references-for-emergency-v3)). [Study design](../study/README.md) · [Run instructions](../docs/simulator.md)
 
 ## Index ED encounter
 
@@ -11,13 +11,13 @@ Each source patient contributes one emergency department (ED) stay. Link `ed.eds
 | Longitudinal patient record | All patient rows from the local hospital, ICU and ED tables, with the dictionary rows needed to interpret them. A visit index links each row to its ED stay, hospital admission or ICU stay when the source provides a link. Unassigned rows remain at patient level. |
 | FHIR archive | Apply the MIMIC-IV on FHIR 2.1 mappings to the source data. Package the patient resources and their referenced shared resources as one R4 `Bundle` with `type: collection`. Native rows preserve source fields outside the published mappings. [MIMIC mapping](https://physionet.org/content/mimic-iv-fhir/2.1/) · [R4 Bundle](https://hl7.org/fhir/R4/bundle.html) |
 | Opening view | The triage record supplies the presenting complaint and vital signs. The patient role receives separately attributed statements when available. In this cohort, the complaint is attributed to staff triage. The IPS-based physician summary includes medication reconciliation recorded by arrival and the simulation's fixed longitudinal allergy history. [Opening-summary sections](MIMIC_FHIR.md) |
-| Patient medication recall | The patient can recall the documented discharge medication list from the latest prior encounter when it ended within 90 days. The 90-day window is a simulation parameter. Prior prescriptions retain their historical attribution. Medication names documented by arrival are available at opening. A later ED medication reconciliation becomes available to the patient and physician when that chart record is released. The same rules apply across consultation conditions. [MIMIC-IV-ED medication reconciliation](https://mimic.mit.edu/docs/iv/modules/ed/medrecon.html) · [Recall implementation](../simulator/sandbox/experiments/linked/patient_medications.py) |
-| Later clinical evidence | All conditions use the same release times. The physician reviews home medication reconciliation as it is charted and investigation findings as they are reported. A result in a comments field retains its value, source column, and posting time. The prescription uses eligible records posted before ED departure. Historical encounters must have ended before arrival. Prior outpatient measurements retain their dates. [ED case preparation](../simulator/handoff/ed_workup.py) |
+| Patient medication recall | The patient can recall the documented discharge medication list from the latest prior encounter when it ended within 90 days. The 90-day window is a simulation parameter. Prior prescriptions retain their historical attribution. Medication names documented by arrival are available at opening. A later ED medication reconciliation becomes available to the patient and physician when that chart record is released. The same rules apply across consultation conditions. [MIMIC-IV-ED medication reconciliation](https://mimic.mit.edu/docs/iv/modules/ed/medrecon.html) · [Recall implementation](../src/twinhospital/linked/patient_medications.py) |
+| Later clinical evidence | All conditions use the same release times. The physician reviews home medication reconciliation as it is charted and investigation findings as they are reported. A result in a comments field retains its value, source column, and posting time. The prescription uses eligible records posted before ED departure. Historical encounters must have ended before arrival. Prior outpatient measurements retain their dates. [ED case preparation](../src/twinhospital/handoff/ed_workup.py) |
 | Outcome reference | Link medication records and the discharge narrative for the first-ranked ED diagnosis. The evaluator extracts the exact recorded medication names attributed to the principal condition from the separate reference file. Each distinct spelling contributes once per encounter. |
 
 The aligned cohort contains 100 encounters and 169 patient–reference-name pairs. Every historical name in all 100 encounters is available in the shared v3 directory. Each simulation has one prescribing decision using the available ED evidence. [Single-prescription case preparation](preparation/freeze_single_prescription.py)
 
-The longitudinal archive is retrospective. The MAS opens the case-specific runtime view for the selected visit. The historical-reference report compares the issued medication names with the documented principal-condition regimen. [Medication scoring](../simulator/handoff/medication_name_results.py)
+The longitudinal archive is retrospective. The MAS opens the case-specific runtime view for the selected visit. The historical-reference report compares the issued medication names with the documented principal-condition regimen. [Medication scoring](../src/twinhospital/handoff/medication_name_results.py)
 
 ### Prepare the local study package
 
@@ -37,27 +37,27 @@ For source-aligned ED replay, enable `--align-source-notes` during single-prescr
 | `history.private.sqlite` | Frozen cohort preparation input. The packer checks its identity. No role input includes retrieved histories of other patients. |
 | `reference.private.json` | Evaluator-only primary-condition ingredients, continuation/addition status, medication evidence, the first-ranked ED diagnosis (`ed_primary_icd`), ED disposition and visit linkage. |
 
-Use the aligned directory as the input to `handoff.inputs pack`. The bundle records the case files and the shared formulary by checksum. The evaluator reference stays outside the bundle; `handoff.run report --reference` reads it after the run. [Freeze the cases](../simulator/README.md#run-an-experiment)
+Use the aligned directory as the input to `handoff.inputs pack`. The bundle records the case files and the shared formulary by checksum. The evaluator reference stays outside the bundle; `handoff.run report --reference` reads it after the run. [Freeze the cases](../docs/simulator.md#run-an-experiment)
 
 Build the private catalogue from the full source release before evaluating cohort coverage. The builder reads the published medication and formulary code systems, the prescriptions table and the product-coded `product_description` and `product_description_other` fields in eMAR detail. Numeric placeholders, explicitly investigational terms and other non-drug entries are filtered. A name without a recorded orderable presentation is issued by literal name, with a technical billing unit and no inferred clinical strength, route or dose.
 
 ```sh
-PYTHONPATH=simulator python -m handoff.mimic_formulary --guide "$MIMIC_IG" \
+uv run python -m twinhospital.handoff.mimic_formulary --guide "$MIMIC_IG" \
   --prescriptions "$MIMIC_HOSP/prescriptions.csv.gz" --emar-detail "$MIMIC_HOSP/emar_detail.csv.gz" --output "$NEW_CATALOGUE"
-PYTHONPATH=simulator python data/preparation/bind_medication_directory.py \
+uv run python data/preparation/bind_medication_directory.py \
   --source "$EXISTING_COHORT" --catalogue "$NEW_CATALOGUE" --output "$NEW_COHORT"
 ```
 
 The private v3 cohort has 11,945 distinct selectable names and 18,779 product rows. The human directory and the agent index are checked against the same product-to-name mapping. The bilingual quick list provides a subset for navigation. A case membership or reference prescription is never an input to catalogue construction.
 
 ```sh
-PYTHONPATH=simulator python -m handoff.physician_sheet \
+uv run python -m twinhospital.handoff.physician_sheet \
   --directory "$NEW_COHORT/formulary_directory.json" --workbook "$CLINICIAN_CATALOGUE"
 ```
 
 ## Evaluation references for `emergency-v3`
 
-`emergency-v3` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `handoff.run report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v3`'s released sources to build the clinician review sheet, which the offline verifier v3 scorer (`simulator/sandbox/experiments/linked/note_verifier.py`) reads after review. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
+`emergency-v3` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `handoff.run report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v3`'s released sources to build the clinician review sheet, which the offline verifier v3 scorer (`src/twinhospital/linked/note_verifier.py`) reads after review. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
 
 | Input | Contents | Use |
 | --- | --- | --- |
@@ -104,7 +104,7 @@ Separate current patient-reported facts, historical chart entries, and current s
 
 The manifest is a JSON object with a top-level `cases` array. Each entry includes `path`, `case_id`, `patient_key`, `group`, `split`, and `data_kind`. Resolve `path` relative to the manifest's directory and copy the five metadata fields from the case JSON. Each case and source patient appears once.
 
-The packer computes `file_sha256`, `case_hash`, and `runtime_input_hash` when it freezes the input. For one case, pass the case JSON directly with `--case`. [Pack the cases](../simulator/README.md#run-an-experiment)
+The packer computes `file_sha256`, `case_hash`, and `runtime_input_hash` when it freezes the input. For one case, pass the case JSON directly with `--case`. [Pack the cases](../docs/simulator.md#run-an-experiment)
 
 For an approved hospital dataset use `hospital_derived`, set `provenance.uses_patient_records` to `true`, and name the source in `provenance.source_dataset`. Supply the endpoint's processing record when configuring the run.
 

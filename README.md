@@ -15,7 +15,7 @@ TwinHospital is a hospital simulation framework that combines virtual hospital m
 | Subpackage | Contents |
 | --- | --- |
 | [data/](data/) | Case preparation, input formats, and instructions for obtaining the source data. |
-| [simulator/](simulator/) | [CAMEL roles](simulator/agents/), AI tools, configuration templates, and experiment commands. |
+| [src/twinhospital/](src/twinhospital/) | [CAMEL roles](src/twinhospital/agents/), AI tools, configuration templates, and experiment commands. |
 | [openhis/](openhis/) | Hospital runtime, clinical catalogues, deployment, and interfaces. |
 | [study/](study/) | Workflow conditions and matched comparison design. |
 | [results/](results/) | Outcome measures and report generation. |
@@ -32,7 +32,7 @@ The study uses `emergency-v3`, the default and only design. Its decisions run S/
 6. After approval, the system writes the Plan from the approved order and the disposition, and the note is locked. Completion requires matching readbacks of the order, the locked note and the disposition for this encounter.
 7. With `--verify-document-facts`, the facts in the intake report and the note are checked during the visit against the sources available to each author. After closure, the report compares the diagnosis with the source ED diagnosis, the signed names with a reference and the disposition with the source disposition, and reports encounter completion and agreement separately. For `emergency-v3`, `handoff.run report` accepts `--reference` (source diagnosis and disposition) together with `--medication-reference` (clinician medication form).
 
-[Document verification and denominators](results/README.md#document-fact-verification) · [Data and source boundaries](data/README.md) · [Workflow conditions](study/README.md) · [Run the ED comparison](simulator/README.md#run-an-experiment) · [Outcomes](results/README.md)
+[Document verification and denominators](results/README.md#document-fact-verification) · [Data and source boundaries](data/README.md) · [Workflow conditions](study/README.md) · [Run the ED comparison](docs/simulator.md#run-an-experiment) · [Outcomes](results/README.md)
 
 ## Workflow comparison
 
@@ -50,7 +50,7 @@ To compare a choice at one stage, pair encounters from the same case with the ot
 
 1. **Author one case JSON per source patient.** Record the case identity, partition, and provenance. Define what the patient can report and what the clinician can see in the chart. For an index ED encounter, build the physician’s opening chart from evidence available at that point in the visit.
 2. **Define the formulary and evaluation references.** Map medications and diagnoses to the OpenHIS catalogues. Freeze the independent ED outcome reference separately from the agent inputs before running the comparison.
-3. **Pack and run the dataset.** List the case files in a manifest and freeze the inputs. Configure the role and tool models, run the assigned encounters, and generate the report after auditing the OpenHIS records. [Run an experiment](simulator/README.md#run-an-experiment)
+3. **Pack and run the dataset.** List the case files in a manifest and freeze the inputs. Configure the role and tool models, run the assigned encounters, and generate the report after auditing the OpenHIS records. [Run an experiment](docs/simulator.md#run-an-experiment)
 
 ## Study dataset
 
@@ -60,4 +60,4 @@ The [case preparation guide](data/README.md#index-ed-encounter) describes the ho
 
 The software archive contains the simulator, OpenHIS deployment assets, case preparation, reporting and review tooling. Use the fictional example for an initial installation check. For a credentialed study, obtain the source data through PhysioNet and prepare the cohort in the authorized environment. The source ED diagnosis and disposition serve as historical comparisons. The medication reference is a clinician form, answered for each case's principal disease before seeing the source prescriptions.
 
-[Run the fictional example](simulator/README.md#fictional-example) · [Review the implementation](study/REVIEW.md) · [Data access](data/README.md)
+[Run the fictional example](docs/simulator.md#fictional-example) · [Review the implementation](study/REVIEW.md) · [Data access](data/README.md)

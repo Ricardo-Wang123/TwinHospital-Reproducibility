@@ -8,9 +8,9 @@ import stat
 
 import pytest
 
-from handoff import post_run_analysis as pra
-from handoff.ed_metrics import medication_name_paired_contrasts
-from sandbox.experiments.linked import note_verifier as nv, scenario_design
+from twinhospital.handoff import post_run_analysis as pra
+from twinhospital.handoff.ed_metrics import medication_name_paired_contrasts
+from twinhospital.linked import note_verifier as nv, scenario_design
 from test_note_verifier import _run_v2_encounter
 from test_timeline import final_lineage
 

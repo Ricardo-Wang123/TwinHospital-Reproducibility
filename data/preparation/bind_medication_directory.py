@@ -6,8 +6,8 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 
-from sandbox.experiments.linked.contracts import digest, runtime_case
-from sandbox.experiments.linked.formulary_search import FILENAME, FormularyDirectory, directory_for_case
+from twinhospital.linked.contracts import digest, runtime_case
+from twinhospital.linked.formulary_search import FILENAME, FormularyDirectory, directory_for_case
 
 
 def read(path):

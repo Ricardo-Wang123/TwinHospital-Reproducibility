@@ -1,4 +1,5 @@
 """Arrival-only trimming of MIMIC-Note-Extract, on a fictional archive."""
+from twinhospital.paths import REPOSITORY_ROOT
 import csv
 import gzip
 import importlib.util
@@ -11,7 +12,7 @@ import pytest
 
 
 def preparation_script(name):
-    path = Path(__file__).resolve().parents[1] / 'data' / 'preparation' / f'{name}.py'
+    path = REPOSITORY_ROOT / 'data' / 'preparation' / f'{name}.py'
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

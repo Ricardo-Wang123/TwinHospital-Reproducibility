@@ -15,14 +15,13 @@ import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'simulator'))
-from handoff.ed_workup import clinical_note_sections, ed_order_checkpoints, source_ref
-from sandbox.experiments.linked.chart import HistoryChart
-from sandbox.experiments.linked.contracts import digest, runtime_case
-from sandbox.experiments.linked.emergency import is_triage_reason, patient_account
-from sandbox.experiments.linked.ed_protocol import POST_SIGNATURE_REVIEW
-from sandbox.experiments.linked.patient_medications import with_medication_memory
-from sandbox.experiments.linked.run_batch import file_sha256
+from twinhospital.handoff.ed_workup import clinical_note_sections, ed_order_checkpoints, source_ref
+from twinhospital.linked.chart import HistoryChart
+from twinhospital.linked.contracts import digest, runtime_case
+from twinhospital.linked.emergency import is_triage_reason, patient_account
+from twinhospital.linked.ed_protocol import POST_SIGNATURE_REVIEW
+from twinhospital.linked.patient_medications import with_medication_memory
+from twinhospital.linked.run_batch import file_sha256
 
 
 VERSION = 'ed_source_replay_v2'

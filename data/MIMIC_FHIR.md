@@ -33,7 +33,7 @@ All three documentation conditions request the same four headings. In `emergency
 Run from the simulator root. Use either the credentialed, published profile NDJSON directory or the output of the authors' pinned SQL for a licensed source cohort. The source index is the private `provenance.json` produced with the original historical starter. It links the scenario's patient and anchor to the public mapping. Set `--source-timezone` to the timezone used to interpret MIMIC timestamps in the conversion (default UTC).
 
 ```sh
-python -m handoff.mimic_fhir --resources "$MIMIC_FHIR" --case "$SCENARIO" --terminology "$MIMIC_IG_PACKAGE" \
+uv run python -m twinhospital.handoff.mimic_fhir --resources "$MIMIC_FHIR" --case "$SCENARIO" --terminology "$MIMIC_IG_PACKAGE" \
   --source-index "$HISTORY/provenance.json" --hosp "$MIMIC_HOSP" --output "$NEW_CASE"
 ```
 

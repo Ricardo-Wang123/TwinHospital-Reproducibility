@@ -1,4 +1,5 @@
 """The frozen emergency-v3 workflow on fictional ED cases and role clients."""
+from twinhospital.paths import CONFIG_DIR
 from copy import deepcopy
 import hashlib
 from itertools import product
@@ -9,14 +10,14 @@ import re
 
 import pytest
 
-from handoff import ed_metrics, timeline
-from sandbox.experiments.linked import emergency, note_verifier, scenario_design as design, soap_visit, vllm
-from sandbox.experiments.linked.actors import role_type
-from sandbox.experiments.linked.ed_protocol import POST_SIGNATURE_REVIEW, PROTOCOL
-from sandbox.experiments.linked.formulary_search import FormularyDirectory
-from sandbox.experiments.linked.linked_acceptance import linked_profiles
+from twinhospital.handoff import ed_metrics, timeline
+from twinhospital.linked import emergency, note_verifier, scenario_design as design, soap_visit, vllm
+from twinhospital.linked.actors import role_type
+from twinhospital.linked.ed_protocol import POST_SIGNATURE_REVIEW, PROTOCOL
+from twinhospital.linked.formulary_search import FormularyDirectory
+from twinhospital.linked.linked_acceptance import linked_profiles
 from test_medication_names import MODELS
-from sandbox.experiments.linked.clinical import LinkedEncounterRunner
+from twinhospital.linked.clinical import LinkedEncounterRunner
 from test_soap_visit import (RoleActors, SoapActors, SoapHIS, SoapRole, assert_soap_visit, catalogue,
                              profile_for, soap_case, soap_runner, visit_order_holds)
 
@@ -181,7 +182,7 @@ def test_v3_cache_and_physician_binding_require_matching_trace_events(tmp_path):
 
 def packed_v3_bundle(tmp_path, monkeypatch):
     import sys
-    from handoff import inputs, prepare_synthetic_ed
+    from twinhospital.handoff import inputs, prepare_synthetic_ed
 
     source, bundle, assets = (tmp_path/name for name in ('source', 'bundle', 'assets'))
     prepare_synthetic_ed.write(source)
@@ -199,7 +200,7 @@ def packed_v3_bundle(tmp_path, monkeypatch):
 
 def configure_v3(monkeypatch, bundle, assets, dest, *extra):
     import sys
-    from handoff import inputs
+    from twinhospital.handoff import inputs
 
     monkeypatch.setattr(sys, 'argv', list(map(str, ['inputs', 'configure', '--bundle', bundle, '--assets', assets,
                              '--output', dest, '--batch', 'fictional-ed-v3', '--mode', 'comparison',
@@ -210,7 +211,7 @@ def configure_v3(monkeypatch, bundle, assets, dest, *extra):
 
 def test_v3_pack_configure_and_runner_preflight(tmp_path, monkeypatch):
     import json
-    from handoff import run as handoff_run
+    from twinhospital.handoff import run as handoff_run
 
     dest = tmp_path/'dest'
     bundle, assets = packed_v3_bundle(tmp_path, monkeypatch)
@@ -243,13 +244,13 @@ def test_v3_pack_configure_and_runner_preflight(tmp_path, monkeypatch):
 
 def test_v3_comparison_runs_only_the_assignments_of_a_replicate_plan(tmp_path, monkeypatch):
     import json
-    from handoff import run as handoff_run
-    from sandbox.experiments.linked import assignment_repeat
-    from sandbox.experiments.linked.contracts import linked_config_id
+    from twinhospital.handoff import run as handoff_run
+    from twinhospital.linked import assignment_repeat
+    from twinhospital.linked.contracts import linked_config_id
 
     bundle, assets = packed_v3_bundle(tmp_path, monkeypatch)
     cases = json.loads((bundle/'manifest.json').read_text())['cases']
-    tool_models = json.loads((handoff_run.ROOT/'config/provider.example.json').read_text())['tool_models']
+    tool_models = json.loads((CONFIG_DIR / 'provider.example.json').read_text())['tool_models']
     profiles, _ = linked_profiles(tool_models, factorial=True, scenario_design=design.EMERGENCY_V3)
     baseline = next(label for label, conditions in profiles.items()
                     if all(condition.workflow in design.BASELINES for condition in conditions.values()))

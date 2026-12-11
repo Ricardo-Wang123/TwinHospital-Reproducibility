@@ -1,4 +1,5 @@
 """Provider migration tests use only independent fictional messages and mock HTTP."""
+from twinhospital.paths import CONFIG_DIR
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -7,12 +8,12 @@ import unittest
 
 import pytest
 
-from sandbox.experiments.linked.provider import BudgetedTransport, BudgetLedger, ModelCallError, DataPolicyError
-from sandbox.experiments.linked.provider_profile import VERSION, PROTOCOL, validate
-from sandbox.experiments.linked.json_boundary import POLICY as JSON_POLICY
-from sandbox.experiments.linked.provider_content import POLICY as CONTENT_POLICY
-from sandbox.experiments.linked.camel_provider import BudgetedCamelFactory
-from sandbox.experiments.linked.contracts import paper_conditions
+from twinhospital.linked.provider import BudgetedTransport, BudgetLedger, ModelCallError, DataPolicyError
+from twinhospital.linked.provider_profile import VERSION, PROTOCOL, validate
+from twinhospital.linked.json_boundary import POLICY as JSON_POLICY
+from twinhospital.linked.provider_content import POLICY as CONTENT_POLICY
+from twinhospital.linked.camel_provider import BudgetedCamelFactory
+from twinhospital.linked.contracts import paper_conditions
 
 
 def profile():
@@ -168,9 +169,9 @@ class ProfileTests(unittest.TestCase):
     def test_vllm_profile_and_transport_attach_per_action_json_schema_and_skip_probe(self):
         import requests
         from unittest.mock import patch
-        from sandbox.experiments.linked import vllm
+        from twinhospital.linked import vllm
 
-        template = Path(__file__).resolve().parents[1] / 'simulator/config/provider.vllm.example.json'
+        template = CONFIG_DIR / 'provider.vllm.example.json'
         cfg = json.loads(template.read_text(encoding='utf-8'))
         validate(cfg)
         ledger = BudgetLedger(self.root / 'vllm.sqlite', None)
@@ -228,8 +229,8 @@ class ProfileTests(unittest.TestCase):
     def test_vllm_chat_drops_unique_items_that_vllm_grammars_reject(self):
         import requests
         from unittest.mock import patch
-        from sandbox.experiments.linked import vllm
-        from sandbox.experiments.linked.contracts import digest
+        from twinhospital.linked import vllm
+        from twinhospital.linked.contracts import digest
 
         chat = vllm.VLLMChat('http://127.0.0.1:8000/v1', {'local-model': {'context_window_tokens': 4096}})
         observation = {'action': 'answer',

@@ -1,4 +1,5 @@
 """Provision fresh, independent fictional projects without Docker, accounts or live services."""
+from twinhospital.paths import DEPLOY_DIR
 import hashlib
 import importlib.util
 import json
@@ -11,7 +12,7 @@ import time
 import pytest
 
 
-MANAGER = Path(__file__).resolve().parents[1] / 'simulator/deploy/openhis-experiment/manage.py'
+MANAGER = DEPLOY_DIR / 'openhis-experiment/manage.py'
 UPSTREAM = """
 import hashlib, json, os, secrets, time
 from pathlib import Path

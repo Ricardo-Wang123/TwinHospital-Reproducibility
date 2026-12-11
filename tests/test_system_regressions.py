@@ -1,3 +1,4 @@
+from twinhospital.paths import REPOSITORY_ROOT, PACKAGE_DIR
 import json
 from hashlib import sha256
 from pathlib import Path
@@ -5,15 +6,15 @@ import sys
 
 import pytest
 
-from sandbox.experiments.linked import assignment_repeat, scenario_design
-from sandbox.experiments.linked.contracts import digest, linked_config_id
-from sandbox.experiments.linked.linked_acceptance import BASELINE_LABEL, freeze_design, linked_profiles
+from twinhospital.linked import assignment_repeat, scenario_design
+from twinhospital.linked.contracts import digest, linked_config_id
+from twinhospital.linked.linked_acceptance import BASELINE_LABEL, freeze_design, linked_profiles
 
 
 @pytest.fixture
 def native_capture(tmp_path):
     pytest.importorskip("fcntl")
-    from sandbox.experiments.linked import native_observation
+    from twinhospital.linked import native_observation
 
     class FakeDB:
         deployment_dir = tmp_path
@@ -77,7 +78,7 @@ def test_capture_still_rejects_an_unclassified_operation(native_capture, monkeyp
 
 
 def test_capture_retries_lock_before_writing_one_intent(native_capture, monkeypatch):
-    from sandbox.experiments.linked import file_lock
+    from twinhospital.linked import file_lock
     _, _, session = native_capture
     original = file_lock.fcntl.flock
     attempts = []
@@ -98,8 +99,8 @@ def test_gateway_can_log_during_another_workers_native_write(native_capture, mon
     from concurrent.futures import ThreadPoolExecutor
     import os
     from types import SimpleNamespace
-    from handoff.native_reconcile import unresolved_requests
-    from sandbox.experiments.linked.trace_evidence import prepare_capture
+    from twinhospital.handoff.native_reconcile import unresolved_requests
+    from twinhospital.linked.trace_evidence import prepare_capture
 
     module, _, session = native_capture
     session.start()
@@ -142,7 +143,7 @@ def test_gateway_can_log_during_another_workers_native_write(native_capture, mon
 @pytest.mark.parametrize('failure', ['expired_session', 'rejected_without_write', 'rejected_with_mutation', 'timeout'])
 def test_observed_client_renews_only_when_rejection_is_proven(native_capture, failure):
     from types import SimpleNamespace
-    from sandbox.experiments.linked.native_his import NativeTransportError, NativeUnauthorized
+    from twinhospital.linked.native_his import NativeTransportError, NativeUnauthorized
 
     module, db, capture = native_capture
     capture.start()
@@ -204,8 +205,8 @@ def test_observed_client_renews_only_when_rejection_is_proven(native_capture, fa
 def test_ed_scheduler_preserves_technical_attempt_and_retries_the_same_assignment(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from threading import Event
-    from sandbox.experiments.linked import continuation, run_batch, technical_attempts
-    from sandbox.experiments.linked.linked_acceptance import attempt_label
+    from twinhospital.linked import continuation, run_batch, technical_attempts
+    from twinhospital.linked.linked_acceptance import attempt_label
 
     refs = [{'case_id': name} for name in ('technical', 'clinical', 'uncertain', 'provider')]
     profile = {'label': BASELINE_LABEL, 'config_id': 'fixed-config'}
@@ -270,9 +271,9 @@ def test_ed_scheduler_preserves_technical_attempt_and_retries_the_same_assignmen
 def test_paper_halt_counts_only_the_dispatch_trigger(tmp_path, monkeypatch, code, category):
     from threading import Event
     from types import SimpleNamespace
-    from handoff.medication_name_results import workflow_halt_summary
-    from sandbox.experiments.linked import run_batch, technical_attempts
-    from sandbox.experiments.linked.linked_acceptance import attempt_label
+    from twinhospital.handoff.medication_name_results import workflow_halt_summary
+    from twinhospital.linked import run_batch, technical_attempts
+    from twinhospital.linked.linked_acceptance import attempt_label
 
     profiles = [{'label': BASELINE_LABEL, 'config_id': 'fixed-config'}]
     refs = [{'case_id': case, 'group': 'copd'} for case in ('first', 'next')]
@@ -309,7 +310,7 @@ def test_paper_halt_counts_only_the_dispatch_trigger(tmp_path, monkeypatch, code
 
 
 def test_shared_intake_waits_for_a_contended_filesystem_lock(tmp_path, monkeypatch):
-    from sandbox.experiments.linked import file_lock, intake
+    from twinhospital.linked import file_lock, intake
 
     original_lock = file_lock.fcntl.flock
     lock_calls = []
@@ -329,10 +330,10 @@ def test_shared_intake_waits_for_a_contended_filesystem_lock(tmp_path, monkeypat
 
 
 def test_private_location_guard_covers_the_whole_checkout(tmp_path):
-    from handoff.run import CHECKOUT, require_private_location
+    from twinhospital.handoff.run import require_private_location
     # data/ is outside simulator/ and, apart from the frozen cohort, not ignored by Git.
     with pytest.raises(ValueError, match='outside the checkout'):
-        require_private_location(CHECKOUT / 'data' / 'fixture_extract', 'Keep it outside the checkout.')
+        require_private_location(REPOSITORY_ROOT / 'data' / 'fixture_extract', 'Keep it outside the checkout.')
     require_private_location(tmp_path / 'bundle', 'Keep it outside the checkout.')
 
 
@@ -340,16 +341,16 @@ def test_code_fingerprint_hashes_every_engine_module_it_imports():
     import ast
     import hashlib
     import sys
-    from sandbox.experiments.linked import run_batch, study_registration
+    from twinhospital.linked import run_batch, study_registration
 
-    root = Path(run_batch.__file__).resolve().parents[4]
-    simulator = root / 'simulator'
+    root = REPOSITORY_ROOT
+    package = PACKAGE_DIR
     hashes = {root / study_registration.code_path(name): value
               for name, value in run_batch.code_fingerprint().items()}
     external = sys.stdlib_module_names | {'camel', 'requests', 'certifi', 'urllib3', 'openai', 'pydantic',
                                           'jsonschema', 'json_repair', 'openpyxl', 'yaml', 'dotenv'}
-    pending = [simulator / name for name in ('handoff/run.py', 'handoff/inputs.py',
-                                             'sandbox/experiments/linked/run_batch.py')]
+    pending = [package / name for name in ('handoff/run.py', 'handoff/inputs.py',
+                                             'linked/run_batch.py')]
     seen = set()
     while pending:
         path = pending.pop()
@@ -359,14 +360,14 @@ def test_code_fingerprint_hashes_every_engine_module_it_imports():
         assert hashes.get(path) == hashlib.sha256(path.read_bytes()).hexdigest(), path
         for node in ast.walk(ast.parse(path.read_text(encoding='utf-8-sig'))):
             if isinstance(node, ast.Import):
-                names, base = [alias.name for alias in node.names], simulator
+                names, base = [alias.name for alias in node.names], package.parent
             elif isinstance(node, ast.ImportFrom):
                 names = [node.module] if node.module else [alias.name for alias in node.names]
-                base = path.parents[node.level - 1] if node.level else simulator
+                base = path.parents[node.level - 1] if node.level else package.parent
             else:
                 continue
             for name in names:
-                if base == simulator and name.split('.')[0] in external:
+                if base == package.parent and name.split('.')[0] in external:
                     continue
                 module = base.joinpath(*name.split('.'))
                 options = (module.with_suffix('.py'), module / '__init__.py')
@@ -384,14 +385,14 @@ def test_code_fingerprint_hashes_every_engine_module_it_imports():
                 else:
                     assert resolved, (path, node.lineno, name)
 
-    for name in ('sandbox/experiments/visibility.py', 'tools/batch_chains.py', 'handoff/physician_sheet.py'):
-        assert simulator / name in seen
+    for name in ('visibility.py', 'tools/batch_chains.py', 'handoff/physician_sheet.py'):
+        assert package / name in seen
 
 
 @pytest.fixture
 def ed_report_inputs(tmp_path):
     from test_medication_names import catalogue
-    from sandbox.experiments.linked.formulary_search import FormularyDirectory
+    from twinhospital.linked.formulary_search import FormularyDirectory
 
     cases = [
         {"case_id": "fictional-a", "patient_key": "a", "group": "copd"},
@@ -429,7 +430,7 @@ def ed_report_inputs(tmp_path):
 
 
 def ed_report(tmp_path, batch, spec, manifest):
-    from handoff.medication_name_results import write_medication_name_report
+    from twinhospital.handoff.medication_name_results import write_medication_name_report
 
     (batch / "specification.json").write_text(json.dumps(spec), encoding="utf-8")
     output = tmp_path / "report"

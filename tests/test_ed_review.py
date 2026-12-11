@@ -1,8 +1,8 @@
 import json
 
-from sandbox.experiments.linked.clinical import _response_shape_errors
-from sandbox.experiments.linked.emergency import chart_excerpt_present
-from sandbox.experiments.linked.vllm import response_format
+from twinhospital.linked.clinical import _response_shape_errors
+from twinhospital.linked.emergency import chart_excerpt_present
+from twinhospital.linked.vllm import response_format
 
 
 def test_local_document_format_bounds_citations_to_available_dialogue():

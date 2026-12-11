@@ -41,7 +41,7 @@ For `emergency-v3` runs, `handoff.run report` accepts `--reference` (source diag
 
 **Physician time.** The report charges the `DEFAULT_TIMING` constants. `handoff/timeline.py` rebuilds physician time offline from a batch's traces at measured human speeds and compares workflows within cases ([post-hoc timeline reconstruction](../study/SOAP_WORKFLOW.md#post-hoc-timeline-reconstruction)). Each timeline and paired contrast reports documentation time both with and without physician dictation. The baseline calibration uses the audit-log category without dictation. For a recovered comparison, pass the terminal batch directories with `--final-batches`. The report lists how many final assignments have a saved trace. For MIMIC runs its output is MIMIC-derived and stays in the authorized environment.
 
-**Workflow halts and anomalies.** The batch's frozen halt policy decides what stops dispatch ([workflow halts](../simulator/README.md#recover-an-interrupted-comparison)).
+**Workflow halts and anomalies.** The batch's frozen halt policy decides what stops dispatch ([workflow halts](../docs/simulator.md#recover-an-interrupted-comparison)).
 - `app_iii_workflow_halts` counts each dispatcher session's halt by category and disease group.
 - Under `first_classified_terminal_anomaly_per_session` the first classified anomaly halts, so an encounter's own anomaly appears only as a halt.
 - Under `encounter_anomalies_per_assignment_v1` only a model service interruption, an OpenHIS write or readback anomaly and the rate breaker (`encounter_anomaly_rate`) halt. A model call that returned an unusable response counts as a model output format anomaly (`model_output_length_limit`, `model_output_channel_invalid`), and its attempt stays a final failure.
@@ -57,14 +57,14 @@ The final-attempt view follows the batch indexes in lineage order. A later index
 - A batch under a code amendment also reruns the assignments the amendment could have altered, whatever their result. Their rows come from the amended code. All other rows come from code that the amendment leaves unchanged on their path.
 - Workflow halts are summed across batches. Each batch keeps its own dispatch counts under `by_batch`.
 - Recorded anomalies are summed across the batches that recorded them. Each batch keeps its counts and halt policy under `by_batch`. When some batches ran under the first-anomaly policy, the status is `partially_recorded` and `batches_without_anomaly_recording` names them.
-- `interruption_recovery` lists the batch chain and names any code amendment. [Recovery procedure](../simulator/README.md#recover-an-interrupted-comparison)
+- `interruption_recovery` lists the batch chain and names any code amendment. [Recovery procedure](../docs/simulator.md#recover-an-interrupted-comparison)
 - A merged report (`report --merge`) counts the assignments of all parts of one comparison. Its denominators are those of one batch with every part's cases. `merged_parts` lists the parts, and `interruption_recovery.parts` holds each part's chain.
 - `app_iii_workflow_anomalies.by_batch` identifies each batch's part, recording policy, dispatcher session start and finish, workers and code-hash digest where recorded. The merged counts cover attempts from every batch with verified anomaly recording. A missing or incomplete log under the recording policy makes the pooled count unavailable.
 - The pilot changed code, concurrency and anomaly recording during its run. Compare recorded anomalies within the periods that used the same policy. Earlier batches contribute closure outcomes and recorded halts. Using all planned encounters as the denominator for a pooled per-attempt anomaly rate would mix measurement periods and units.
 
 ```sh
-python -m handoff.run --config "$RUN" audit --observe-native
-python -m handoff.run --config "$RUN" report --reference "$ED_COHORT/reference.private.json"
+uv run twinhospital-run --config "$RUN" audit --observe-native
+uv run twinhospital-run --config "$RUN" report --reference "$ED_COHORT/reference.private.json"
 ```
 
 ## Frozen server comparison
@@ -82,4 +82,4 @@ Configure the ED comparison with `--medication-names-only --verify-document-fact
 | Signed SOAP note | Read the locked document from OpenHIS and score its Subjective, Objective and Assessment sections against the treating physician’s available sources. Preserve both version-specific denominators. |
 | Plan | Compare the system-written Plan with the approved order and the signed disposition from the same encounter. |
 
-For each SOAP section, the verifier indexes up to 12 unique source statements of at most 320 characters each. A checkable line cites a source identifier and its text in the appropriate section. A recorded measurement may omit its time qualifier. A stated time, value and unit must match the source. Repeating a citation earns no additional credit, including an Objective fact cited with and without its recording time. Untagged narrative and malformed identifiers are counted as unscored lines. Assessment support measures faithful reporting of the physician’s recorded diagnosis and certainty. A low coverage score warrants inspection of the narrative before attributing a clinical omission. [Verifier](../simulator/sandbox/experiments/linked/document_fact_verification.py)
+For each SOAP section, the verifier indexes up to 12 unique source statements of at most 320 characters each. A checkable line cites a source identifier and its text in the appropriate section. A recorded measurement may omit its time qualifier. A stated time, value and unit must match the source. Repeating a citation earns no additional credit, including an Objective fact cited with and without its recording time. Untagged narrative and malformed identifiers are counted as unscored lines. Assessment support measures faithful reporting of the physician’s recorded diagnosis and certainty. A low coverage score warrants inspection of the narrative before attributing a clinical omission. [Verifier](../src/twinhospital/linked/document_fact_verification.py)

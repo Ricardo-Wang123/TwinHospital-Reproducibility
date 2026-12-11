@@ -7,9 +7,9 @@ import pytest
 import requests
 from jsonschema import Draft202012Validator, ValidationError, validate
 
-from sandbox.experiments.linked import clinical, medication_names, vllm, response_contracts, soap_visit
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V3
-from sandbox.experiments.linked.technical_attempts import TechnicalWorkflowFailure
+from twinhospital.linked import clinical, medication_names, vllm, response_contracts, soap_visit
+from twinhospital.linked.scenario_design import EMERGENCY_V3
+from twinhospital.linked.technical_attempts import TechnicalWorkflowFailure
 
 
 def note():
@@ -164,8 +164,8 @@ def test_binding_repair_requires_an_explicit_original_row_and_preserves_other_me
 
 @pytest.mark.parametrize('confirm', [True, False])
 def test_v3_visit_requires_the_same_physician_to_resolve_cross_problem_signature(tmp_path, monkeypatch, confirm):
-    from sandbox.experiments.linked.formulary_search import FormularyDirectory
-    from sandbox.experiments.linked.linked_acceptance import linked_profiles
+    from twinhospital.linked.formulary_search import FormularyDirectory
+    from twinhospital.linked.linked_acceptance import linked_profiles
     from test_medication_names import MODELS, catalogue
     from test_soap_visit import SoapRole, diagonal, soap_case, soap_runner
 

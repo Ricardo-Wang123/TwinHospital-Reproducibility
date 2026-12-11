@@ -5,9 +5,9 @@ import json
 
 import pytest
 
-from handoff.medication_name_results import require_same_comparison
-from sandbox.experiments.linked.contracts import digest
-from sandbox.experiments.linked.native_partition import NativePartitionPlan, bind_native_partition
+from twinhospital.handoff.medication_name_results import require_same_comparison
+from twinhospital.linked.contracts import digest
+from twinhospital.linked.native_partition import NativePartitionPlan, bind_native_partition
 
 
 def fixture_plan(tmp_path):

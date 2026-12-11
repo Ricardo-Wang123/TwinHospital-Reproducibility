@@ -1,10 +1,11 @@
 """Merged report over the parts of one ED medication-name comparison. Fictional fixtures only."""
+from twinhospital.paths import REPOSITORY_ROOT
 from copy import deepcopy
 import json
 
 import pytest
 
-from handoff import medication_name_results as results
+from twinhospital.handoff import medication_name_results as results
 
 
 class Directory:
@@ -133,10 +134,10 @@ def test_report_cli_merges_three_policy_periods_into_the_written_summary(tmp_pat
     from pathlib import Path
     import subprocess
     import sys
-    from handoff import prepare_synthetic_ed, run
-    from sandbox.experiments.linked import workflow_events
-    from sandbox.experiments.linked.contracts import digest
-    from sandbox.experiments.linked.linked_acceptance import linked_profiles
+    from twinhospital.handoff import prepare_synthetic_ed, run
+    from twinhospital.linked import workflow_events
+    from twinhospital.linked.contracts import digest
+    from twinhospital.linked.linked_acceptance import linked_profiles
     from test_medication_names import MODELS
 
     def write(path, value):
@@ -177,8 +178,8 @@ def test_report_cli_merges_three_policy_periods_into_the_written_summary(tmp_pat
         (batch / 'batch_sessions.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events), encoding='utf-8')
 
     output = tmp_path / 'merged'
-    subprocess.run([sys.executable, '-m', 'handoff.run', '--config', configs[0], 'report', '--merge', configs[1],
-                    '--merge', configs[2], '--output', str(output)], cwd=Path(run.__file__).resolve().parents[1],
+    subprocess.run([sys.executable, '-m', 'twinhospital.handoff.run', '--config', configs[0], 'report', '--merge', configs[1],
+                    '--merge', configs[2], '--output', str(output)], cwd=REPOSITORY_ROOT,
                    check=True, stdout=subprocess.DEVNULL)
     summary = json.loads((output / 'medication_names_workflow' / 'summary.json').read_bytes())
     assert summary['planned'] == 3

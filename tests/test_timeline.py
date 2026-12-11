@@ -1,18 +1,19 @@
 """Post-hoc timeline reconstruction. Fictional fixtures only."""
+from twinhospital.paths import CONFIG_DIR
 import json
 from pathlib import Path
 
 import pytest
 
-from handoff import timeline
-from sandbox.experiments.linked.formulary_search import FormularyDirectory
-from sandbox.experiments.linked.linked_acceptance import linked_profiles
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V3
+from twinhospital.handoff import timeline
+from twinhospital.linked.formulary_search import FormularyDirectory
+from twinhospital.linked.linked_acceptance import linked_profiles
+from twinhospital.linked.scenario_design import EMERGENCY_V3
 
 from test_medication_names import MODELS, catalogue
 from test_soap_visit import soap_case, soap_runner
 
-PARAMETERS = timeline.load_parameters(Path(timeline.__file__).resolve().parents[1] / 'config'
+PARAMETERS = timeline.load_parameters(CONFIG_DIR
                                       / 'timing_parameters.json')
 P = timeline.central(PARAMETERS)
 
@@ -499,7 +500,7 @@ def test_parameter_files_from_v11_keep_their_values_and_pick_up_the_two_new_cost
 def final_lineage(tmp_path):
     """A fictional first batch with a completed, a driver-error and a stopped assignment, and the recovery batch
     that reruns the stopped one."""
-    from sandbox.experiments.linked import batch_recovery
+    from twinhospital.linked import batch_recovery
 
     def write(path, value):
         path.parent.mkdir(parents=True, exist_ok=True)

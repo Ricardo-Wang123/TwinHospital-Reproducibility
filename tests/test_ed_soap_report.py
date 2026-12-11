@@ -2,14 +2,14 @@
 
 import pytest
 
-from sandbox.experiments.linked import scenario_design
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V3, design_for, is_emergency
+from twinhospital.linked import scenario_design
+from twinhospital.linked.scenario_design import EMERGENCY_V3, design_for, is_emergency
 
 
 @pytest.mark.parametrize('design', [EMERGENCY_V3])
 def test_ed_workflow_policy_accepts_both_ed_designs(design):
-    from sandbox.experiments.linked.emergency import WINDOW_CONSTRAINTS, WINDOW_END
-    from sandbox.experiments.linked.workflow_analysis import validate_policy
+    from twinhospital.linked.emergency import WINDOW_CONSTRAINTS, WINDOW_END
+    from twinhospital.linked.workflow_analysis import validate_policy
 
     policy = {'clock': 'per_run_monotonic_seconds', 'start_boundary': 'queue_entry_persisted',
               'end_boundary': WINDOW_END, 'constraints': list(WINDOW_CONSTRAINTS),
@@ -20,7 +20,7 @@ def test_ed_workflow_policy_accepts_both_ed_designs(design):
 
 
 def test_cross_system_diagnosis_counts_toward_group_agreement_only():
-    from handoff.ed_metrics import initial_ed_diagnosis_summary, score_primary_diagnosis
+    from twinhospital.handoff.ed_metrics import initial_ed_diagnosis_summary, score_primary_diagnosis
 
     icd10 = {'system': 'http://hl7.org/fhir/sid/icd-10-cm', 'display': 'Fixture'}
     rows = [
@@ -46,10 +46,10 @@ def run_two_drug_batch(tmp_path, base_catalogue, *, verify=False):
     from copy import deepcopy
     import json
 
-    from sandbox.experiments.linked.contracts import digest, runtime_case
-    from sandbox.experiments.linked.document_fact_verification import POLICY as DOCUMENT_POLICY
-    from sandbox.experiments.linked.formulary_search import FormularyDirectory
-    from sandbox.experiments.linked.linked_acceptance import linked_profiles
+    from twinhospital.linked.contracts import digest, runtime_case
+    from twinhospital.linked.document_fact_verification import POLICY as DOCUMENT_POLICY
+    from twinhospital.linked.formulary_search import FormularyDirectory
+    from twinhospital.linked.linked_acceptance import linked_profiles
     from test_medication_names import MODELS
     from test_soap_visit import SoapActors, SoapHIS, SoapRole, soap_case, soap_runner
 
@@ -169,7 +169,7 @@ def run_two_drug_batch(tmp_path, base_catalogue, *, verify=False):
     batch.mkdir()
     attempts, profile_rows = {}, []
     for (label, conditions), opts in zip(diagonal, options, strict=True):
-        from sandbox.experiments.linked.clinical import LinkedEncounterRunner
+        from twinhospital.linked.clinical import LinkedEncounterRunner
         runner = LinkedEncounterRunner(
             TwoDrugActors(**opts), TwoDrugHIS(), medication_directory=directory, close_prescription_loop=True,
             verify_document_facts=verify,
@@ -199,7 +199,7 @@ def test_emergency_v3_report_scores_dual_references_primary_lines_and_decision_m
     import json
     import openpyxl
 
-    from handoff.medication_name_results import write_medication_name_report
+    from twinhospital.handoff.medication_name_results import write_medication_name_report
 
     base_catalogue = {
         'version': 'fixture', 'native_mapping_sha256': 'fixture',
@@ -285,8 +285,8 @@ def test_emergency_v3_report_scores_dual_references_primary_lines_and_decision_m
 
 
 def test_name_based_paired_contrasts_match_within_case_and_bootstrap_across_cases():
-    from handoff.ed_metrics import medication_name_paired_contrasts
-    from sandbox.experiments.linked.linked_acceptance import linked_profiles
+    from twinhospital.handoff.ed_metrics import medication_name_paired_contrasts
+    from twinhospital.linked.linked_acceptance import linked_profiles
     from test_medication_names import MODELS
 
     profiles_map, _ = linked_profiles(MODELS['tool_models'], factorial=True, scenario_design=EMERGENCY_V3)
@@ -345,7 +345,7 @@ def test_name_based_paired_contrasts_match_within_case_and_bootstrap_across_case
 def test_registered_ed_estimator_keeps_the_frozen_plan():
     import hashlib
     import json
-    from results.summarize_paid_runs import heldout_effort_plan
+    from twinhospital.results.summarize_paid_runs import heldout_effort_plan
 
     encoded = json.dumps(heldout_effort_plan(), sort_keys=True).encode()
     assert hashlib.sha256(encoded).hexdigest() == "166ee778afffa94928e87d43ea3d6700e1a3cb4a8353892b18e208d9e0687d90"
@@ -353,8 +353,8 @@ def test_registered_ed_estimator_keeps_the_frozen_plan():
 
 def test_explicit_no_drug_and_insufficient_evidence_survive_sheet_import(tmp_path):
     from openpyxl import Workbook
-    from handoff.physician_sheet import read_answers
-    from handoff.prescription_reference import PrescriptionReference
+    from twinhospital.handoff.physician_sheet import read_answers
+    from twinhospital.handoff.prescription_reference import PrescriptionReference
     workbook = Workbook()
     worksheet = workbook.active
     worksheet.title = '最终用药'

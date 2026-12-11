@@ -20,7 +20,7 @@ Both assisted conditions use the standard opening followed by a physician-select
 | B2 · AI draft | AI proposes a regimen using the available evidence. The treating physician selects and signs the prescription. |
 | B3 · AI feedback | The physician proposes a regimen for AI review, considers the feedback, and signs the prescription. |
 
-All three conditions use one prescribing decision and the same hospital formulary. The pharmacist reviews every signed version. The same physician resolves the concerns on each return, validates the complete prescription, and signs it again. OpenHIS receives only the approved names; the reviews and returned versions stay in the trace. [Condition definitions](../simulator/sandbox/experiments/linked/scenario_design.py)
+All three conditions use one prescribing decision and the same hospital formulary. The pharmacist reviews every signed version. The same physician resolves the concerns on each return, validates the complete prescription, and signs it again. OpenHIS receives only the approved names; the reviews and returned versions stay in the trace. [Condition definitions](../src/twinhospital/linked/scenario_design.py)
 
 ## Documentation
 

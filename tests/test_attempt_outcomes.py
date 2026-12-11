@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
-from sandbox.experiments.linked import batch_recovery as recovery
-from sandbox.experiments.linked.outcomes import STATUS_RULES, classify
+from twinhospital.linked import batch_recovery as recovery
+from twinhospital.linked.outcomes import STATUS_RULES, classify
 
 
 @pytest.mark.parametrize('status', [*STATUS_RULES, None, 'unknown_historical_status'])

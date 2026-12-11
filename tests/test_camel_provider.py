@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from sandbox.experiments.linked.camel_provider import BudgetedCamelFactory, MEMORY_POLICY
-from sandbox.experiments.linked.provider import ModelCallError, ProviderUnavailable, GENERATION_POLICY_V3
+from twinhospital.linked.camel_provider import BudgetedCamelFactory, MEMORY_POLICY
+from twinhospital.linked.provider import ModelCallError, ProviderUnavailable, GENERATION_POLICY_V3
 
 
 class FakeTransport:

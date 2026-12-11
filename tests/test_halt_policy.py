@@ -9,11 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from handoff.medication_name_results import workflow_anomaly_summary, workflow_halt_summary
-from sandbox.experiments.linked import batch_recovery, continuation, run_batch, technical_attempts
-from sandbox.experiments.linked.assignment_repeat import VERSION as REPEAT_VERSION
-from sandbox.experiments.linked.linked_acceptance import BASELINE_LABEL, attempt_label
-from sandbox.experiments.linked.workflow_events import (ENCOUNTER_ANOMALIES, HALT_CATEGORIES, HALT_CODES,
+from twinhospital.handoff.medication_name_results import workflow_anomaly_summary, workflow_halt_summary
+from twinhospital.linked import batch_recovery, continuation, run_batch, technical_attempts
+from twinhospital.linked.assignment_repeat import VERSION as REPEAT_VERSION
+from twinhospital.linked.linked_acceptance import BASELINE_LABEL, attempt_label
+from twinhospital.linked.workflow_events import (ENCOUNTER_ANOMALIES, HALT_CATEGORIES, HALT_CODES,
                                                         HaltPolicy, binomial_tail, halt_policy, settled_status,
                                                         terminal_anomaly)
 from test_batch_recovery import CASES, PROFILES, TECHNICAL, close, closed_batch, saved_run, specification, write
@@ -193,7 +193,7 @@ def test_a_stopped_model_service_is_an_interruption_under_both_policies():
     ('unavailable', 'http_503', 'model_service_interruption'),
 ])
 def test_the_provider_reason_code_tells_an_unusable_response_from_a_failed_service(tmp_path, reply, reason, code):
-    from sandbox.experiments.linked.provider import BudgetedTransport, BudgetLedger, ModelCallError
+    from twinhospital.linked.provider import BudgetedTransport, BudgetLedger, ModelCallError
     from test_provider_profile import HTTP, profile
 
     class Replies(HTTP):
@@ -223,11 +223,11 @@ def test_the_provider_reason_code_tells_an_unusable_response_from_a_failed_servi
 
 
 def test_a_run_records_the_reason_code_of_the_model_call_that_ended_it(tmp_path):
-    from sandbox.experiments.linked.clinical import LinkedEncounterRunner
-    from sandbox.experiments.linked.formulary_search import FormularyDirectory
-    from sandbox.experiments.linked.linked_acceptance import linked_profiles
-    from sandbox.experiments.linked.provider import ModelCallError
-    from sandbox.experiments.linked.scenario_design import EMERGENCY_V3
+    from twinhospital.linked.clinical import LinkedEncounterRunner
+    from twinhospital.linked.formulary_search import FormularyDirectory
+    from twinhospital.linked.linked_acceptance import linked_profiles
+    from twinhospital.linked.provider import ModelCallError
+    from twinhospital.linked.scenario_design import EMERGENCY_V3
     from test_medication_names import MODELS, RecordedActors, RecordedHIS, RecordedRole, catalogue, name_case
 
     class Truncated(RecordedRole):

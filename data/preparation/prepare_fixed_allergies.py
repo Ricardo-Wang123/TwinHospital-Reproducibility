@@ -12,11 +12,10 @@ import re
 import unicodedata
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'simulator'))
-from sandbox.experiments.linked import run_batch
-from sandbox.experiments.linked import ed_allergy_review as allergies
-from sandbox.experiments.linked.chart import HistoryChart
-from sandbox.experiments.linked.contracts import digest, runtime_case
+from twinhospital.linked import run_batch
+from twinhospital.linked import ed_allergy_review as allergies
+from twinhospital.linked.chart import HistoryChart
+from twinhospital.linked.contracts import digest, runtime_case
 
 
 HEAD = re.compile(r'^[ \t]*(?:drug +)?allerg(?:y|ies)[ \t]*:[ \t]*([^\r\n]*)', re.M | re.I)

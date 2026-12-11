@@ -12,13 +12,13 @@ The native registration service creates an ambulatory OpenHIS registration for t
 | --- | --- |
 | `openhis-twinhospital-runtime.tar.gz` | Java 17 backend, PostgreSQL seed and local provisioning files. Extracts to `openhis-reader/`. |
 | `openhis-backend-source-2.0.5.tar.gz` | Java and Maven source corresponding to the packaged backend, with upstream notices. |
-| [Deployment configuration](../simulator/deploy/openhis-experiment/compose.yaml) | Docker Compose services for the isolated backend, database and gateway. |
+| [Deployment configuration](../deploy/openhis-experiment/compose.yaml) | Docker Compose services for the isolated backend, database and gateway. |
 
 The ACL source ZIP contains the deployment configuration and bridge. Supply the OpenHIS runtime from your installation. Set `OPENHIS_RUNTIME_ARCHIVE` to its archive when following the simulator setup guide.
 
 ## Start OpenHIS
 
-The experiment launcher sets `TH_OPENHIS_ASSETS` and provisions the hospital. For direct deployment, set `OPENHIS` to the extracted `openhis-reader/` directory and run the commands below from `simulator/`. [Run an experiment](../simulator/README.md#run-an-experiment)
+The experiment launcher sets `TH_OPENHIS_ASSETS` and provisions the hospital. For direct deployment, set `OPENHIS` to the extracted `openhis-reader/` directory and run the commands below from the repository root. [Run an experiment](../docs/simulator.md#run-an-experiment)
 
 ```sh
 export TH_OPENHIS_ASSETS="$OPENHIS"
@@ -36,15 +36,15 @@ export TH_OPENHIS_PORT=28082
 
 One instance holds one batch's observation session at a time; a second batch stops with `An observation session already owns the instance`. Each instance has its own observation write lock, so batches on separate instances do not wait for one another's OpenHIS writes.
 
-On a Linux host without Docker, put `simulator/deploy/openhis-native/bin` first on `PATH`. Its `docker` stand-in runs the same services natively on loopback, and the commands above work unchanged. [Native deployment](../simulator/deploy/openhis-native/README.md)
+On a Linux host without Docker, put `deploy/openhis-native/bin` first on `PATH`. Its `docker` stand-in runs the same services natively on loopback, and the commands above work unchanged. [Native deployment](../deploy/openhis-native/README.md)
 
 ## Database and clinical dictionaries
 
-The startup database uses the matching OpenHIS schema, software terminology, frequencies, access roles, and settings. The virtual institution, registration service, self-pay contract, document type, and pharmacy routing are defined in [reader-bootstrap.sql](../simulator/deploy/openhis-experiment/reader-bootstrap.sql). Provisioning adds local role accounts, a rolling schedule, and the simulated formulary. It also registers the ED disposition form type (`TH_ED_DISPOSITION`) when the seed lacks it. OpenHIS creates documents of an unregistered type but shows them without a type name. Patients, encounters, prescriptions, notes, and transactions start empty. [Schedule](../simulator/deploy/openhis-experiment/reader-schedule.sql) · [Formulary fixture](../simulator/deploy/openhis-experiment/experiment-fixtures.sql)
+The startup database uses the matching OpenHIS schema, software terminology, frequencies, access roles, and settings. The virtual institution, registration service, self-pay contract, document type, and pharmacy routing are defined in [reader-bootstrap.sql](../deploy/openhis-experiment/reader-bootstrap.sql). Provisioning adds local role accounts, a rolling schedule, and the simulated formulary. It also registers the ED disposition form type (`TH_ED_DISPOSITION`) when the seed lacks it. OpenHIS creates documents of an unregistered type but shows them without a type name. Patients, encounters, prescriptions, notes, and transactions start empty. [Schedule](../deploy/openhis-experiment/reader-schedule.sql) · [Formulary fixture](../deploy/openhis-experiment/experiment-fixtures.sql)
 
-The reader runtime includes five simulated products and a diagnosis catalogue. Product entries distinguish dose units from dispensing units. Prices and stock belong to the simulated institution. Inputs that add products or diagnoses also supply matching catalogue entries and provisioning fixtures. [Product mappings](../simulator/deploy/openhis-experiment/catalog_mapping.json) · [Diagnosis mappings](../simulator/deploy/openhis-experiment/diagnosis_mapping.json)
+The reader runtime includes five simulated products and a diagnosis catalogue. Product entries distinguish dose units from dispensing units. Prices and stock belong to the simulated institution. Inputs that add products or diagnoses also supply matching catalogue entries and provisioning fixtures. [Product mappings](../deploy/openhis-experiment/catalog_mapping.json) · [Diagnosis mappings](../deploy/openhis-experiment/diagnosis_mapping.json)
 
-OpenHIS creates new patient and encounter identifiers for each assignment. [Encounter records and read-back](#records-supported-across-protocols) · [OpenHIS connector](../simulator/sandbox/experiments/linked/native_his.py)
+OpenHIS creates new patient and encounter identifiers for each assignment. [Encounter records and read-back](#records-supported-across-protocols) · [OpenHIS connector](../src/twinhospital/linked/native_his.py)
 
 ## Hospital interfaces
 
@@ -56,7 +56,7 @@ The ED comparison uses `--his-interface fhir-r4`. The native adapter also accept
 
 ### FHIR R4 workflow operations
 
-The FHIR R4 bridge receives `application/fhir+json` at `POST [base]/$th-…` on an assignment-scoped loopback endpoint. `GET [base]/metadata` returns the `CapabilityStatement`. `GET [base]/OperationDefinition/{id}` describes each operation's parameters and cardinalities. Requests carry `Parameters` with logical `Patient` and `Encounter` references and identifiers for the case, assignment, actor, and target objects. Historical FHIR collections enter as a `Bundle` resource parameter on the project-defined `$th-history-fhir-import` operation. The encounter study store supplies the physician’s chart pages. Other structured workflow artifacts use JSON `Attachment` fields. The response is a `Parameters` receipt with the read-back or an `OperationOutcome` on rejection or error. Reconcile transport uncertainty before retrying. [Bridge implementation](../simulator/sandbox/experiments/linked/fhir_his.py)
+The FHIR R4 bridge receives `application/fhir+json` at `POST [base]/$th-…` on an assignment-scoped loopback endpoint. `GET [base]/metadata` returns the `CapabilityStatement`. `GET [base]/OperationDefinition/{id}` describes each operation's parameters and cardinalities. Requests carry `Parameters` with logical `Patient` and `Encounter` references and identifiers for the case, assignment, actor, and target objects. Historical FHIR collections enter as a `Bundle` resource parameter on the project-defined `$th-history-fhir-import` operation. The encounter study store supplies the physician’s chart pages. Other structured workflow artifacts use JSON `Attachment` fields. The response is a `Parameters` receipt with the read-back or an `OperationOutcome` on rejection or error. Reconcile transport uncertainty before retrying. [Bridge implementation](../src/twinhospital/linked/fhir_his.py)
 
 | Workflow step | FHIR R4 project operations | OpenHIS action and read-back |
 | --- | --- | --- |

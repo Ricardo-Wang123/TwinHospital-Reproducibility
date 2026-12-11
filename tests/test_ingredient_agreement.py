@@ -6,15 +6,15 @@ from random import Random
 
 import pytest
 
-from handoff import prepare_synthetic_ed as fictional
-from handoff.ed_metrics import medication_name_paired_contrasts
-from handoff.ingredient_identity import catalogue_ingredients, name_ingredients
-from handoff.medication_name_results import (INGREDIENT_RULE, IngredientIndex, compare_ingredients, compare_names,
+from twinhospital.handoff import prepare_synthetic_ed as fictional
+from twinhospital.handoff.ed_metrics import medication_name_paired_contrasts
+from twinhospital.handoff.ingredient_identity import catalogue_ingredients, name_ingredients
+from twinhospital.handoff.medication_name_results import (INGREDIENT_RULE, IngredientIndex, compare_ingredients, compare_names,
                                              ingredient_index, write_medication_name_report)
-from handoff.prescription_reference import closest_union
-from sandbox.experiments.linked.formulary_search import FormularyDirectory
-from sandbox.experiments.linked.linked_acceptance import linked_profiles
-from sandbox.experiments.linked.scenario_design import EMERGENCY_V3
+from twinhospital.handoff.prescription_reference import closest_union
+from twinhospital.linked.formulary_search import FormularyDirectory
+from twinhospital.linked.linked_acceptance import linked_profiles
+from twinhospital.linked.scenario_design import EMERGENCY_V3
 
 from test_ed_soap_report import run_two_drug_batch
 from test_medication_names import MODELS
@@ -164,7 +164,7 @@ def test_name_only_ingredient_rules(name, expected):
 
 
 def test_declared_ingredients_take_precedence_and_product_code_scoring_keeps_its_rule():
-    from handoff.medication_reference import product_ingredients
+    from twinhospital.handoff.medication_reference import product_ingredients
 
     product = {'name': 'Fictionalol [Brand] 10 mg + Testazine 2 mg'}
     assert catalogue_ingredients(product) == {'fictionalol', 'testazine'}

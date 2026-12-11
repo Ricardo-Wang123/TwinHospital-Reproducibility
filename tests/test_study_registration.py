@@ -9,14 +9,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from handoff.run import RunConfig
-from sandbox.experiments.linked import batch_recovery, study_registration as study
-from sandbox.experiments.linked.contracts import digest
-from sandbox.experiments.linked.linked_acceptance import freeze_design, summarize_gate
-from sandbox.experiments.linked.native_partition import NativePartitionPlan
-from sandbox.experiments.linked.provider import check_data_policy
+from twinhospital.handoff.run import RunConfig
+from twinhospital.linked import batch_recovery, study_registration as study
+from twinhospital.linked.contracts import digest
+from twinhospital.linked.linked_acceptance import freeze_design, summarize_gate
+from twinhospital.linked.native_partition import NativePartitionPlan
+from twinhospital.linked.provider import check_data_policy
 from test_provider_profile import profile
-from tools.batch_chains import frozen_bundle, new_part, part_routes
+from twinhospital.tools.batch_chains import frozen_bundle, new_part, part_routes
 
 
 def put(path, data):
@@ -28,14 +28,14 @@ def put(path, data):
 @pytest.fixture
 def server(tmp_path, monkeypatch):
     root, work = tmp_path/'release', tmp_path/'work'
-    monkeypatch.setattr(study, 'ROOT', root)
+    monkeypatch.setattr(study, 'REPOSITORY_ROOT', root)
     tag = 'fictional_server'
     chain = work/'chains'/tag
-    project = root/'simulator/deploy/openhis-native/bin'
+    project = root/'deploy/openhis-native/bin'
     cli = put(project/'docker', 'INERT TEST FILE')
     cli.chmod(0o700)
     monkeypatch.setenv('PATH', str(project))
-    tracked = 'simulator/sandbox/experiments/linked/study_registration.py'
+    tracked = 'src/twinhospital/linked/study_registration.py'
     code = put(root/tracked, 'fictional bytes to check')
     codes = put(chain/'release_code_sha256.json', {tracked:study.sha(code)})
     archive = put(work/'fake-archive', 'offline test archive')
@@ -88,7 +88,7 @@ def server(tmp_path, monkeypatch):
     args=SimpleNamespace(study_comparison=chain/study.DECLARATION,study_part='p1',reader_comparison=True,reader_quick=False,
           engineering_only=False,his_interface='fhir-r4',capture_native=True,close_prescription_loop=True,
           verify_document_facts=True,medication_names_only=True,prescribing_diagnosis='own_assessment',
-          his_url=f"http://127.0.0.1:{part['port']}/api/app",observation_deploy=root/'simulator/deploy/openhis-experiment')
+          his_url=f"http://127.0.0.1:{part['port']}/api/app",observation_deploy=root/'deploy/openhis-experiment')
     return SimpleNamespace(plan=plan,spec=spec,args=args,config=cfg,primary=primary,medication=medication,work=work)
 
 
@@ -175,22 +175,24 @@ def configured_part(s, monkeypatch, before_registration=None):
     parsers. Dispatches nothing. ``before_registration`` may change the fictional release first."""
     import shutil
     import sys
-    from handoff import inputs, prepare_synthetic_ed as fictional
-    from handoff.mimic_formulary import fixture as product_fixture
-    from sandbox.experiments.linked.formulary_search import FILENAME, FormularyDirectory, NAME_SYSTEM
+    from twinhospital.handoff import inputs, prepare_synthetic_ed as fictional
+    from twinhospital.handoff.mimic_formulary import fixture as product_fixture
+    from twinhospital.linked.formulary_search import FILENAME, FormularyDirectory, NAME_SYSTEM
 
     plan = study.read(s.plan)
     part = plan['parts'][0]
     fixture = s.work/'fictional_inputs'
     sample = fictional.write(fixture)
-    root = study.ROOT/'simulator'
-    (root/'config').mkdir(parents=True)
-    shutil.copy(inputs.ROOT/'config/workflow.template.json', root/'config')
+    root = study.REPOSITORY_ROOT
+    (root/'src/twinhospital/config').mkdir(parents=True)
+    shutil.copy(inputs.CONFIG_DIR/'workflow.template.json', root/'src/twinhospital/config')
     deploy = root/'deploy/openhis-experiment'
     deploy.mkdir(parents=True)
     for name in ('manage.py','observation-v1.sql','compose.yaml'):
-        shutil.copy(inputs.ROOT/'deploy/openhis-experiment'/name, deploy/name)
-    monkeypatch.setattr(inputs,'ROOT',root)
+        shutil.copy(inputs.DEPLOY_DIR/'openhis-experiment'/name, deploy/name)
+    monkeypatch.setattr(inputs,'CONFIG_DIR',root/'src/twinhospital/config')
+    monkeypatch.setattr(inputs,'DEPLOY_DIR',root/'deploy')
+    monkeypatch.setattr(inputs,'REPOSITORY_ROOT',root)
     for name in inputs.RELEASE_REQUIRED:
         put(s.work/'assets'/name,'inert fictional release asset')
     directory, catalog = fictional.catalogues()
@@ -249,7 +251,7 @@ def configured_part(s, monkeypatch, before_registration=None):
 def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, capsys):
     """Execute the real CLI parsers with fictional cases and inert native assets; dispatch nothing."""
     import sys
-    from sandbox.experiments.linked import run_batch
+    from twinhospital.linked import run_batch
 
     s = server
     target, registration, generated = configured_part(s, monkeypatch)
@@ -269,14 +271,14 @@ def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, c
 
     # Exercise the real ED audit and scored report commands on an undispatched fixture.
     # They must retain the entire planned denominator and preserve its study identity.
-    from handoff import run as handoff
+    from twinhospital.handoff import run as handoff
     put(cfg.batch/'specification.json',spec)
     put(cfg.batch/'batch_summary.json',{'batch':cfg.name,'cases':[]})
-    monkeypatch.setattr(sys,'argv',['handoff.run','--config',str(target/'run.local.json'),'audit'])
+    monkeypatch.setattr(sys,'argv',['twinhospital.handoff.run','--config',str(target/'run.local.json'),'audit'])
     report=handoff.main()
     assert report['formal_experiment'] and report['planned']==len(generated)*27
     assert report['reference_sha256'] is None
-    monkeypatch.setattr(sys,'argv',['handoff.run','--config',str(target/'run.local.json'),'report',
+    monkeypatch.setattr(sys,'argv',['twinhospital.handoff.run','--config',str(target/'run.local.json'),'report',
                                     '--reference',str(s.primary),'--medication-reference',str(s.medication)])
     report=handoff.main()
     assert report['study_comparison']==spec['study_comparison']
@@ -288,7 +290,7 @@ def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, c
              for j,p in enumerate(profiles)}} for i,case in enumerate(spec['cases'])]
     put(cfg.batch/'batch_summary.json',{'batch':cfg.name,'cases':indexed,'native_observation':{'status':'closed'}})
     recovery=s.work/'cli_recovery'
-    monkeypatch.setattr(sys,'argv',['handoff.run','--config',str(target/'run.local.json'),'plan-recovery',
+    monkeypatch.setattr(sys,'argv',['twinhospital.handoff.run','--config',str(target/'run.local.json'),'plan-recovery',
                                     '--batch',cfg.name+'_r1','--output',str(recovery)])
     handoff.main()
     cfg2=RunConfig(recovery/'run.local.json')
@@ -302,7 +304,7 @@ def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, c
     assert renewed['linked_acceptance']['counts_as_formal_experiment']
     assert renewed['linked_acceptance']['assignment_plan']['kept_final_statuses']=={'completed':len(generated)*27-1}
     put(s.medication,{**study.read(s.medication),'extra-fiction':{}})
-    monkeypatch.setattr(sys,'argv',['handoff.run','--config',str(target/'run.local.json'),'report',
+    monkeypatch.setattr(sys,'argv',['twinhospital.handoff.run','--config',str(target/'run.local.json'),'report',
                                     '--reference',str(s.primary),'--medication-reference',str(s.medication)])
     with pytest.raises(ValueError,match='original registered'):
         handoff.main()
@@ -330,7 +332,7 @@ def registered_release_with_amendment_files(s):
     """Before registration: the fictional registered release also holds the amendment's files and one other source."""
     chain = s.plan.parent
     files = {study.code_path(name): f'registered {name}' for name in FILES if name != 'study_registration.py'}
-    manifest = install(study.ROOT, chain/'release_code_sha256.json', {**files, 'simulator/handoff/run.py': 'unchanged'})
+    manifest = install(study.REPOSITORY_ROOT, chain/'release_code_sha256.json', {**files, 'src/twinhospital/handoff/run.py': 'unchanged'})
     receipt = study.read(chain/'release_receipt.json')
     put(chain/'release_receipt.json', {**receipt, 'frozen_files': len(manifest),
                                        'tracked_code_manifest_sha256': study.sha(chain/'release_code_sha256.json')})
@@ -341,7 +343,7 @@ def install_amendment_release(s, tmp_path, changed=None, amendment=AMENDMENT):
     """A separately installed fictional release that changes the amendment's files and one document."""
     root, folder = tmp_path/'amend'/amendment, s.plan.parent/'amendments'/amendment
     files = {**{study.code_path(name): f'amended {name}' for name in FILES},
-             'simulator/handoff/run.py': 'unchanged', 'simulator/README.md': 'fictional amendment notes', **(changed or {})}
+             'src/twinhospital/handoff/run.py': 'unchanged', 'docs/simulator.md': 'fictional amendment notes', **(changed or {})}
     manifest = install(root, folder/'release_code_sha256.json', files)
     archive = put(s.work/f'{amendment}-archive', 'offline amendment archive')
     put(folder/'release_receipt.json', {'git_commit': 'b'*40, 'release_root': str(root), 'plan_sha256': study.sha(s.plan),
@@ -352,10 +354,10 @@ def install_amendment_release(s, tmp_path, changed=None, amendment=AMENDMENT):
 
 
 def test_a_registered_amendment_release_runs_only_its_declared_recovery(server, tmp_path, monkeypatch):
-    from handoff.medication_name_results import require_same_comparison
+    from twinhospital.handoff.medication_name_results import require_same_comparison
 
     s = server
-    registered_root = study.ROOT
+    registered_root = study.REPOSITORY_ROOT
     registered = registered_release_with_amendment_files(s)
     s.args.study_registration_sha256 = study.register(s.plan)
     source = {name: registered[study.code_path(name)] for name in FILES}
@@ -365,9 +367,9 @@ def test_a_registered_amendment_release_runs_only_its_declared_recovery(server, 
 
     with pytest.raises(ValueError, match='from the amendment release'):
         study.register_amendment(s.plan, AMENDMENT)
-    root = install_amendment_release(s, tmp_path, {'simulator/handoff/run.py': 'patched'})
-    monkeypatch.setattr(study, 'ROOT', root)
-    with pytest.raises(ValueError, match='beyond the amendment: simulator/handoff/run.py'):
+    root = install_amendment_release(s, tmp_path, {'src/twinhospital/handoff/run.py': 'patched'})
+    monkeypatch.setattr(study, 'REPOSITORY_ROOT', root)
+    with pytest.raises(ValueError, match='beyond the amendment: src/twinhospital/handoff/run.py'):
         study.register_amendment(s.plan, AMENDMENT)
     target = s.plan.parent/'amendments'/AMENDMENT/study.AMENDMENT_DECLARATION
     assert not target.exists()
@@ -376,7 +378,7 @@ def test_a_registered_amendment_release_runs_only_its_declared_recovery(server, 
     assert study.register_amendment(s.plan, AMENDMENT) == checksum
     record, pinned = study.pinned_amendment(s.plan, AMENDMENT)
     assert pinned == checksum and record['source_code_hashes'] == source
-    assert sorted(record['changed_files']) == sorted([*map(study.code_path, FILES), 'simulator/README.md'])
+    assert sorted(record['changed_files']) == sorted([*map(study.code_path, FILES), 'docs/simulator.md'])
     assert study.read(s.plan.with_name('state.json'))['study_amendments'] == {AMENDMENT: checksum}
     amended = record['code_hashes']
 
@@ -415,14 +417,14 @@ def test_a_registered_amendment_release_runs_only_its_declared_recovery(server, 
     tampered['linked_acceptance']['study_amendment']['sha256'] = '0'*64
     with pytest.raises(ValueError, match='registered study amendment'):
         native.comparison_view(tampered)
-    monkeypatch.setattr(study, 'ROOT', tmp_path/'elsewhere')
+    monkeypatch.setattr(study, 'REPOSITORY_ROOT', tmp_path/'elsewhere')
     with pytest.raises(ValueError, match='installed release'):
         study.bind(recovery(), s.args, s.config)
-    monkeypatch.setattr(study, 'ROOT', root)
-    put(registered_root/'simulator/handoff/run.py', 'changed after registration')
+    monkeypatch.setattr(study, 'REPOSITORY_ROOT', root)
+    put(registered_root/'src/twinhospital/handoff/run.py', 'changed after registration')
     with pytest.raises(ValueError, match='Installed source differs'):
         study.bind(recovery(), s.args, s.config)
-    put(registered_root/'simulator/handoff/run.py', 'unchanged')
+    put(registered_root/'src/twinhospital/handoff/run.py', 'unchanged')
     put(target, {**study.read(target), 'rerun': 'every assignment'})
     with pytest.raises(ValueError, match='declaration changed'):
         study.bind(recovery(), s.args, s.config)
@@ -433,8 +435,8 @@ def test_a_registered_amendment_release_runs_only_its_declared_recovery(server, 
 def test_registered_amendment_recovery_through_the_normal_cli(server, tmp_path, monkeypatch, capsys):
     """plan-recovery --amendment and the runner's dry run from the amendment release, as the server runs them."""
     import sys
-    from handoff import run as handoff
-    from sandbox.experiments.linked import run_batch
+    from twinhospital.handoff import run as handoff
+    from twinhospital.linked import run_batch
 
     s = server
     target, registration, generated = configured_part(s, monkeypatch, lambda: registered_release_with_amendment_files(s))
@@ -461,16 +463,16 @@ def test_registered_amendment_recovery_through_the_normal_cli(server, tmp_path, 
 
     # The study first registered continuation_lock_release_v1 from its own release, which never runs.
     first = 'continuation_lock_release_v1'
-    monkeypatch.setattr(study, 'ROOT', install_amendment_release(s, tmp_path, amendment=first))
+    monkeypatch.setattr(study, 'REPOSITORY_ROOT', install_amendment_release(s, tmp_path, amendment=first))
     first_checksum = study.register_amendment(s.plan, first)
     # The amendment release holds this checkout's code of the amendment's files.
     linked = Path(run_batch.__file__).parent
     root = install_amendment_release(s, tmp_path, {study.code_path(name): (linked/name).read_bytes() for name in FILES})
-    monkeypatch.setattr(study, 'ROOT', root)
+    monkeypatch.setattr(study, 'REPOSITORY_ROOT', root)
     checksum = study.register_amendment(s.plan, AMENDMENT)
     assert study.read(s.plan.with_name('state.json'))['study_amendments'] == {first: first_checksum, AMENDMENT: checksum}
     recovery = s.work/'cli_amendment'
-    monkeypatch.setattr(sys, 'argv', ['handoff.run', '--config', str(target/'run.local.json'), 'plan-recovery',
+    monkeypatch.setattr(sys, 'argv', ['twinhospital.handoff.run', '--config', str(target/'run.local.json'), 'plan-recovery',
                                       '--batch', cfg.name + '_r1', '--output', str(recovery), '--amendment', AMENDMENT])
     handoff.main()
     command = RunConfig(recovery/'run.local.json').command(target/'provider.local.json')
@@ -495,7 +497,7 @@ def test_registered_amendment_recovery_through_the_normal_cli(server, tmp_path, 
         {'case_id': row['case_id'], 'attempts': {row['profile']: {'config_id': row['config_id'],
                                                                   'status': 'not_run_provider_unavailable'}}}]})
     follow_dir = s.work/'cli_amendment_follow'
-    monkeypatch.setattr(sys, 'argv', ['handoff.run', '--config', str(recovery/'run.local.json'), 'plan-recovery',
+    monkeypatch.setattr(sys, 'argv', ['twinhospital.handoff.run', '--config', str(recovery/'run.local.json'), 'plan-recovery',
                                       '--batch', cfg.name + '_r2', '--output', str(follow_dir)])
     handoff.main()
     command = RunConfig(follow_dir/'run.local.json').command(target/'provider.local.json')

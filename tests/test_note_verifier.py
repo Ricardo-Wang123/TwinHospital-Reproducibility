@@ -6,9 +6,9 @@ import stat
 
 import pytest
 
-from sandbox.experiments.linked import note_verifier as nv, soap_visit
-from sandbox.experiments.linked.formulary_search import FormularyDirectory
-from sandbox.experiments.linked.linked_acceptance import linked_profiles
+from twinhospital.linked import note_verifier as nv, soap_visit
+from twinhospital.linked.formulary_search import FormularyDirectory
+from twinhospital.linked.linked_acceptance import linked_profiles
 from test_medication_names import MODELS
 from test_soap_visit import SoapActors, SoapRole, catalogue, soap_case, soap_runner
 

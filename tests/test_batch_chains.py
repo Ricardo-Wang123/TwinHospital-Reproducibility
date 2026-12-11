@@ -11,7 +11,7 @@ import threading
 
 import pytest
 
-from tools import batch_chains as bc
+from twinhospital.tools import batch_chains as bc
 
 TAG = 'fict'
 NATIVE_PATH = '/opt/fictional/native/bin:/usr/bin:/bin'
@@ -52,7 +52,7 @@ class Host:
         return self.up
 
     def call(self, argv, log, env):
-        action = argv[5] if argv[2] == 'handoff.run' else argv[3]
+        action = argv[5] if argv[2] == 'twinhospital.handoff.run' else argv[3]
         self.calls.append((action, list(argv), env))
         status, output = self.results.get(action, (0, ''))
         if status == 0 and action == 'close':
@@ -109,7 +109,7 @@ def setup(work, parts=1, state='running'):
               f'TH_OPENHIS_PROJECT=twinhospital-exp-smoke-{TAG}-{spec["part"]}\nTH_OPENHIS_PORT={spec["port"]}\n'
               f'TH_FICTIONAL_OPTIONS=a=b:c\nPATH={NATIVE_PATH}\n')
         if state == 'running':
-            host.processes.append(['bash', 'tools/native_batch.sh', spec['first_batch'], str(spec['port']),
+            host.processes.append(['bash', 'scripts/native_batch.sh', spec['first_batch'], str(spec['port']),
                                    spec['bundle'], '--workers', '2'])
     return host, bc.Chains(TAG, work=work, seams=host.seams(), echo=False)
 
@@ -152,7 +152,7 @@ def test_a_halted_batch_is_followed_by_a_checked_recovery_batch(tmp_path):
                                  'halt': 'model_output_contract_invalid', 'left': 4}]
     assert host.actions() == ['plan-recovery', 'check'] and host.amendments == [None]
     _, plan_argv, env = host.calls[0]
-    assert plan_argv[:3] == [sys.executable, '-m', 'handoff.run']
+    assert plan_argv[:3] == [sys.executable, '-m', 'twinhospital.handoff.run']
     assert plan_argv[3:] == ['--config', str(tmp_path / 'fict_p1' / 'run.local.json'), 'plan-recovery',
                              '--batch', 'fict_p1_r1', '--output', str(tmp_path / 'fict_p1_r1')]
     assert env['TH_OPENHIS_PORT'] == '28150' and env['PATH'] == NATIVE_PATH and env['TZ'] == 'Asia/Shanghai'
@@ -163,7 +163,7 @@ def test_a_halted_batch_is_followed_by_a_checked_recovery_batch(tmp_path):
     assert (folder / 'openhis.env').read_text() == (tmp_path / 'fict_p1' / 'openhis.env').read_text()
     assert stat.S_IMODE((folder / 'openhis.env').stat().st_mode) == 0o600
     (argv, run_log, launch_env), = host.launched
-    assert argv == [sys.executable, '-m', 'tools.batch_chains', 'run-batch', TAG, 'fict_p1_r1']
+    assert argv == [sys.executable, '-m', 'twinhospital.tools.batch_chains', 'run-batch', TAG, 'fict_p1_r1']
     assert run_log == tmp_path / 'logs' / 'fict_p1_r1_run.log' and launch_env['TH_WORK'] == str(tmp_path)
     assert (tmp_path / 'logs' / 'fict_p1_r1_plan.log').is_file() and (tmp_path / 'logs' / 'fict_p1_r1_check.log').is_file()
     text = log(tmp_path)
@@ -306,7 +306,7 @@ def test_a_wrapper_that_died_without_batch_done_holds_the_part(tmp_path):
     chains.tick()
     assert part(chains)['state'] == 'running'
     # A runner keeps its batch running after its wrapper was killed.
-    host.processes = [['bash', 'tools/native_batch.sh', 'fict_p10', '28159', 'inputs-fict-p10'],
+    host.processes = [['bash', 'scripts/native_batch.sh', 'fict_p10', '28159', 'inputs-fict-p10'],
                       ['/opt/fictional/.venv/bin/python', '-m', bc.RUNNER, '--batch', 'fict_p1', '--workers', '2']]
     chains.tick()
     assert part(chains)['state'] == 'running'
@@ -385,7 +385,7 @@ def test_a_first_batch_whose_run_was_refused_runs_again_with_run_batch(tmp_path)
     state = part(chains)
     assert (state['state'], state['batch'], state['hold'], state['released']) == ('running', 'fict_p1', None, None)
     argv, run_log, env = host.launched[-1]
-    assert argv == [sys.executable, '-m', 'tools.batch_chains', 'run-batch', TAG, 'fict_p1']
+    assert argv == [sys.executable, '-m', 'twinhospital.tools.batch_chains', 'run-batch', TAG, 'fict_p1']
     assert run_log == tmp_path / 'logs' / 'fict_p1_run.log' and not run_log.exists()
     assert 'BATCH_DONE' in (tmp_path / 'logs' / 'fict_p1_run.1.log').read_text()
     assert host.calls == [] and 'p1: started fict_p1 again' in log(tmp_path)
@@ -411,8 +411,8 @@ def test_a_first_batch_that_stopped_before_its_run_starts_again_once_its_folder_
     state = part(chains)
     assert (state['state'], state['batch']) == ('running', 'fict_p1')
     argv, run_log, env = host.launched[-1]
-    assert argv == ['bash', 'tools/native_batch.sh', 'fict_p1', '28150', 'inputs-fict-p1', '--workers', '2']
-    assert env['TH_REPO'] == str(bc.REPOSITORY) and not run_log.exists()
+    assert argv == ['bash', 'scripts/native_batch.sh', 'fict_p1', '28150', 'inputs-fict-p1', '--workers', '2']
+    assert env['TH_REPO'] == str(bc.REPOSITORY_ROOT) and not run_log.exists()
     assert (tmp_path / 'logs' / 'fict_p1_run.1.log').read_text().endswith('provision failed\n')
 
 
@@ -437,7 +437,7 @@ def test_a_failed_check_uses_up_its_index_and_a_foreign_folder_holds_the_part(tm
 
 
 def test_a_pause_stops_running_batches_now_or_once_their_runner_starts(tmp_path):
-    from sandbox.experiments.linked.run_batch import operator_stop_request
+    from twinhospital.linked.run_batch import operator_stop_request
 
     host, chains = setup(tmp_path, parts=3)
     running = tmp_path / 'fict_p1' / 'batches' / 'fict_p1'
@@ -513,10 +513,10 @@ def test_the_recovery_planner_drives_the_dry_run(tmp_path, statuses, observation
 def test_the_matched_messages_still_occur_in_the_planner_and_reconcile(tmp_path):
     from datetime import datetime, timezone
 
-    from handoff.native_reconcile import no_native_effect
+    from twinhospital.handoff.native_reconcile import no_native_effect
 
-    planner = (bc.SIMULATOR / 'sandbox/experiments/linked/batch_recovery.py').read_text(encoding='utf-8')
-    reconcile = (bc.SIMULATOR / 'handoff/native_reconcile.py').read_text(encoding='utf-8')
+    planner = (bc.PACKAGE_DIR / 'linked/batch_recovery.py').read_text(encoding='utf-8')
+    reconcile = (bc.PACKAGE_DIR / 'handoff/native_reconcile.py').read_text(encoding='utf-8')
     assert bc.RECONCILE_FIRST in planner and bc.NOTHING_TO_RECOVER in planner
     assert bc.LATE_COMMIT in reconcile
     now = datetime.now(timezone.utc)
@@ -552,11 +552,11 @@ def test_start_runs_each_new_part_with_native_batch_and_starts_one_watcher(tmp_p
     (chains.dir / 'stop').touch()  # Left behind by a watcher that has ended.
     chains.start()
     (first, run_log, env), (second, _, _), (watcher, watch_log, _) = host.launched
-    assert first == ['bash', 'tools/native_batch.sh', 'fict_p1', '28150', 'inputs-fict-p1', '--workers', '2']
+    assert first == ['bash', 'scripts/native_batch.sh', 'fict_p1', '28150', 'inputs-fict-p1', '--workers', '2']
     assert second[2:5] == ['fict_p2', '28151', 'inputs-fict-p2']
     assert run_log == tmp_path / 'logs' / 'fict_p1_run.log'
-    assert env['TH_REPO'] == str(bc.REPOSITORY) and env['TH_WORK'] == str(tmp_path)
-    assert watcher == [sys.executable, '-m', 'tools.batch_chains', 'watch', TAG, '--interval', '60']
+    assert env['TH_REPO'] == str(bc.REPOSITORY_ROOT) and env['TH_WORK'] == str(tmp_path)
+    assert watcher == [sys.executable, '-m', 'twinhospital.tools.batch_chains', 'watch', TAG, '--interval', '60']
     assert watch_log == tmp_path / 'logs' / 'fict_watch.log' and not (chains.dir / 'stop').exists()
     assert [part(chains, name)['state'] for name in ('p1', 'p2')] == ['running', 'running']
     chains.start()
@@ -603,7 +603,7 @@ def test_release_checks_the_amendment_and_refuses_one_while_a_watcher_runs(tmp_p
         chains.release(['p1'], amendment='fictional_amendment_v9')
     with pytest.raises(ValueError, match='Unknown part'):
         chains.release(['p9'])
-    host.processes.append([sys.executable, '-m', 'tools.batch_chains', 'watch', TAG, '--interval', '60'])
+    host.processes.append([sys.executable, '-m', 'twinhospital.tools.batch_chains', 'watch', TAG, '--interval', '60'])
     with pytest.raises(ValueError, match='A watcher runs'):
         chains.release(['p1'], amendment=AMENDMENT)
     chains.release(['p1'])  # Without an amendment, the running watcher takes the part.
@@ -614,24 +614,24 @@ def test_release_checks_the_amendment_and_refuses_one_while_a_watcher_runs(tmp_p
 
 
 def test_wrappers_runners_and_watchers_are_matched_by_separate_arguments():
-    assert bc.runs_batch(['bash', 'tools/native_batch.sh', 'fict_p1', '28150', 'inputs-fict-p1'], 'fict_p1')
-    assert bc.runs_batch(['bash', '/opt/fictional/simulator/tools/native_batch.sh', 'fict_p1'], 'fict_p1')
-    assert not bc.runs_batch(['bash', 'tools/native_batch.sh', 'fict_p10', '28159'], 'fict_p1')
-    run = ['/opt/fictional/.venv/bin/python', '-m', 'tools.batch_chains', 'run-batch', TAG, 'fict_p1_r2']
+    assert bc.runs_batch(['bash', 'scripts/native_batch.sh', 'fict_p1', '28150', 'inputs-fict-p1'], 'fict_p1')
+    assert bc.runs_batch(['bash', '/opt/fictional/scripts/native_batch.sh', 'fict_p1'], 'fict_p1')
+    assert not bc.runs_batch(['bash', 'scripts/native_batch.sh', 'fict_p10', '28159'], 'fict_p1')
+    run = ['/opt/fictional/.venv/bin/python', '-m', 'twinhospital.tools.batch_chains', 'run-batch', TAG, 'fict_p1_r2']
     assert bc.runs_batch(run, 'fict_p1_r2') and not bc.runs_batch(run, 'fict_p1_r1')
-    handoff = ['python', '-m', 'handoff.run', '--config', '/opt/fictional/work/fict_p1_r2/run.local.json', 'run']
+    handoff = ['python', '-m', 'twinhospital.handoff.run', '--config', '/opt/fictional/work/fict_p1_r2/run.local.json', 'run']
     assert bc.runs_batch(handoff, 'fict_p1_r2') and not bc.runs_batch(handoff, 'p1_r2')
-    assert not bc.runs_batch(['python', '-m', 'handoff.run', '--config', 'fict_p1_r2/run.local.json'], 'fict_p1_r2')
+    assert not bc.runs_batch(['python', '-m', 'twinhospital.handoff.run', '--config', 'fict_p1_r2/run.local.json'], 'fict_p1_r2')
     runner = ['python', '-m', bc.RUNNER, '--batch', 'fict_p1_r2', '--output', '/opt/fictional/work/fict_p1_r2/batches']
     assert bc.runs_batch(runner, 'fict_p1_r2') and not bc.runs_batch(runner, 'fict_p1')
     assert bc.runs_batch(runner, 'fict_p1_r2', wrappers=False) and bc.runs_batch(handoff, 'fict_p1_r2', wrappers=False)
     assert not bc.runs_batch(run, 'fict_p1_r2', wrappers=False)
-    assert not bc.runs_batch(['bash', 'tools/native_batch.sh', 'fict_p1'], 'fict_p1', wrappers=False)
-    assert not bc.runs_batch(['python', '-m', 'handoff.run', 'plan-recovery', '--batch', 'fict_p1_r2'], 'fict_p1_r2')
+    assert not bc.runs_batch(['bash', 'scripts/native_batch.sh', 'fict_p1'], 'fict_p1', wrappers=False)
+    assert not bc.runs_batch(['python', '-m', 'twinhospital.handoff.run', 'plan-recovery', '--batch', 'fict_p1_r2'], 'fict_p1_r2')
     assert not bc.runs_batch([], 'fict_p1')
-    assert bc.is_watcher(['python', '-m', 'tools.batch_chains', 'watch', TAG, '--interval', '60'], TAG)
-    assert not bc.is_watcher(['python', '-m', 'tools.batch_chains', 'status', TAG], TAG)
-    assert not bc.is_watcher(['python', '-m', 'tools.batch_chains', 'watch', 'other'], TAG)
+    assert bc.is_watcher(['python', '-m', 'twinhospital.tools.batch_chains', 'watch', TAG, '--interval', '60'], TAG)
+    assert not bc.is_watcher(['python', '-m', 'twinhospital.tools.batch_chains', 'status', TAG], TAG)
+    assert not bc.is_watcher(['python', '-m', 'twinhospital.tools.batch_chains', 'watch', 'other'], TAG)
     rows = bc.live_processes()
     assert rows and all(row and all(isinstance(item, str) for item in row) for row in rows)
 
@@ -993,8 +993,8 @@ def test_selected_parts_start_once_and_remaining_parts_join_the_same_plan(tmp_pa
 
 
 def test_v3_plan_binds_the_runtime_inputs_policy_and_release(cohort, monkeypatch):
-    from sandbox.experiments.linked.contracts import digest
-    from sandbox.experiments.linked.provider import check_data_policy
+    from twinhospital.linked.contracts import digest
+    from twinhospital.linked.provider import check_data_policy
 
     work, manifest = cohort
     host = Host()
@@ -1022,7 +1022,7 @@ def test_v3_plan_binds_the_runtime_inputs_policy_and_release(cohort, monkeypatch
     monkeypatch.setenv('TH_COMPARISON_PLAN', '/old/fixture.json')
     monkeypatch.setenv('TH_COMPARISON_PART', 'stale')
     assert chains.prepare(manifest, 2, 28155, routes=routes, scenario_design='emergency-v3',
-                          release_root=bc.REPOSITORY) == 0
+                          release_root=bc.REPOSITORY_ROOT) == 0
     plan = chains.load_plan()
     assert plan['scenario_design'] == 'emergency-v3'
     assert plan['source_manifest_sha256'] == hashlib.sha256(manifest.read_bytes()).hexdigest()
@@ -1058,7 +1058,7 @@ def test_v3_plan_binds_the_runtime_inputs_policy_and_release(cohort, monkeypatch
     for action, _, env in host.calls:
         if action != 'pack':
             assert (env['TH_COMPARISON_PLAN'], env['TH_COMPARISON_PART']) == (str(chains.dir / 'plan.json'), 'p2')
-    monkeypatch.setattr(bc, 'REPOSITORY', work / 'unrelated-code')
+    monkeypatch.setattr(bc, 'REPOSITORY_ROOT', work / 'unrelated-code')
     with pytest.raises(ValueError, match='prepared release'):
         chains.start(watch=False)
     assert len(host.launched) == 1

@@ -7,8 +7,8 @@ import sys
 
 import pytest
 
-from handoff import run
-from sandbox.experiments.linked import batch_recovery, run_batch
+from twinhospital.handoff import run
+from twinhospital.linked import batch_recovery, run_batch
 from test_batch_recovery import closed_batch, write
 
 
@@ -36,7 +36,7 @@ def test_preview_matches_planner_without_changing_source(
     def contents() -> dict:
         return {p: p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
     before = contents()
-    argv = ['handoff.run', '--config', str(config), 'plan-recovery', '--preview']
+    argv = ['twinhospital.handoff.run', '--config', str(config), 'plan-recovery', '--preview']
     if amend:
         argv += ['--amendment', name]
     monkeypatch.setattr(sys, 'argv', argv)
@@ -51,7 +51,7 @@ def test_preview_matches_planner_without_changing_source(
     assert stat.S_IMODE(output.stat().st_mode) == 0o600
     with pytest.raises(ValueError, match='new file'):
         run.main()
-    monkeypatch.setattr(sys, 'argv', [*argv, '--preview-output', str(run.CHECKOUT / 'private' / 'preview.json')])
+    monkeypatch.setattr(sys, 'argv', [*argv, '--preview-output', str(run.REPOSITORY_ROOT / 'private' / 'preview.json')])
     with pytest.raises(ValueError, match='outside the checkout'):
         run.main()
     output.unlink()
@@ -75,7 +75,7 @@ def test_empty_preview_and_private_read_error(tmp_path: Path, capsys: pytest.Cap
 
 def test_preview_checks_the_frozen_amendment_release(tmp_path: Path) -> None:
     release = tmp_path / 'release'
-    linked = release / 'simulator/sandbox/experiments/linked'
+    linked = release / 'src/twinhospital/linked'
     linked.mkdir(parents=True)
     (linked / 'run_batch.py').write_text('# fictional runner\n')
     (linked / 'batch_recovery.py').write_text('# fictional amendment\n')

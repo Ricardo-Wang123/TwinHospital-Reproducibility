@@ -1,1 +1,0 @@
-"""TwinHospital outpatient simulation."""

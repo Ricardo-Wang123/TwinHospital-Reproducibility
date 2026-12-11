@@ -2,8 +2,8 @@
 import io
 import json
 
-from sandbox.experiments.linked.native_his import NativeOpenHISPort, write_private
-from sandbox.experiments.linked.protocol_his import PaperProtocolPort
+from twinhospital.linked.native_his import NativeOpenHISPort, write_private
+from twinhospital.linked.protocol_his import PaperProtocolPort
 
 
 def test_hospital_state_files_are_one_line_with_the_same_content(tmp_path):

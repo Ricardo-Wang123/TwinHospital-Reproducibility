@@ -1,12 +1,13 @@
 """Fixed dialogue, report and fictional case text is English."""
 
+from twinhospital.paths import REPOSITORY_ROOT
 import importlib.util
 from pathlib import Path
 import re
 
-from sandbox.experiments.linked import ed_allergy_review as allergies
-from sandbox.experiments.linked.intake import UNKNOWN_REPLY, intake_summary, patient_answer
-from sandbox.experiments.linked.patient_medications import MEDRECON, with_medication_memory
+from twinhospital.linked import ed_allergy_review as allergies
+from twinhospital.linked.intake import UNKNOWN_REPLY, intake_summary, patient_answer
+from twinhospital.linked.patient_medications import MEDRECON, with_medication_memory
 
 CJK = re.compile(r'[　-〿㐀-鿿＀-￯]')
 ALLERGY = {'fact_id': 'allergy', 'topic': allergies.PATIENT_TOPIC, 'status': 'reported',
@@ -15,7 +16,7 @@ ALLERGY = {'fact_id': 'allergy', 'topic': allergies.PATIENT_TOPIC, 'status': 're
 
 
 def preparation_script(name):
-    path = Path(__file__).resolve().parents[1] / 'data' / 'preparation' / f'{name}.py'
+    path = REPOSITORY_ROOT / 'data' / 'preparation' / f'{name}.py'
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

@@ -1,4 +1,5 @@
 """First-use secrets for concurrent native and Compose projects. All inputs are fictional."""
+from twinhospital.paths import DEPLOY_DIR
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import importlib.util
@@ -11,7 +12,7 @@ import pytest
 
 @pytest.fixture
 def manage(tmp_path, monkeypatch):
-    file = Path(__file__).resolve().parents[1] / 'simulator/deploy/openhis-experiment/manage.py'
+    file = DEPLOY_DIR / 'openhis-experiment/manage.py'
     monkeypatch.setenv('TH_OPENHIS_PROJECT', 'twinhospital-exp-smoke-fixture')
     spec = importlib.util.spec_from_file_location('fixture_manage', file)
     module = importlib.util.module_from_spec(spec)

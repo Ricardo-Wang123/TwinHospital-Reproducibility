@@ -1,4 +1,5 @@
 """Gold key-fact drafting and review (data/preparation/draft_key_facts.py), on fictional ED cases only."""
+from twinhospital.paths import REPOSITORY_ROOT
 from copy import deepcopy
 import hashlib
 import importlib.util
@@ -10,12 +11,12 @@ import stat
 import openpyxl
 import pytest
 
-from handoff import prepare_synthetic_ed as fictional
-from sandbox.experiments.linked import soap_visit
+from twinhospital.handoff import prepare_synthetic_ed as fictional
+from twinhospital.linked import soap_visit
 
 
 def preparation_script(name):
-    path = Path(__file__).resolve().parents[1] / 'data' / 'preparation' / f'{name}.py'
+    path = REPOSITORY_ROOT / 'data' / 'preparation' / f'{name}.py'
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
