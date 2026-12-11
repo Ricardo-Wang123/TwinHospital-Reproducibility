@@ -1,4 +1,4 @@
-"""Lightweight NME-aligned note verification for emergency-v2 (document_fact_verification_v3.2).
+"""Lightweight NME-aligned note verification for SOAP-ordered ED notes.
 
 Design record: study/NOTE_VERIFIER.md.
 
@@ -41,7 +41,7 @@ from twinhospital.linked import ed_allergy_review as allergies
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.intake import _fact_text
 
-POLICY = "document_fact_verification_v3.2"
+POLICY = "document_fact_verification"
 
 CC = ("Subjective", "Chief Complaint")
 HPI = ("Subjective", "History of Present Illness")
@@ -3618,11 +3618,11 @@ def validate_with_error_injection(run, *, key_facts=(), case=None, judge=None):
 
 
 def summarize_verifications(results):
-    """Pool verifier v3 counts across encounters without exposing any patient text."""
+    """Pool verifier counts across encounters without exposing any patient text."""
     results = list(results)
     policies = {r.get("policy") for r in results}
-    if len(policies) > 1 or not policies <= {POLICY, "document_fact_verification_v3"}:
-        raise ValueError("Summarize a single verifier policy version at a time.")
+    if not policies <= {POLICY}:
+        raise ValueError("Summarize results of this verifier only.")
     by_version = {}
     for version in ("draft", "confirmed", "signed"):
         rows = [r["versions"][version] for r in results if version in r.get("versions", {})]
@@ -3658,17 +3658,13 @@ def summarize_verifications(results):
         for scope, codes in [("statement", STATEMENT_CODES), ("checklist", CHECKLIST_CODES)]:
             labels = {v[0] for v in codes.values()} | {"needs_judge"}
             verdicts = [v for row in rows for v in row[scope + "_verdicts"]]
-            legacy = policies == {"document_fact_verification_v3"}
-            for k, allowed in [
-                ("label", labels),
-                ("detail_code", set(codes) | ({"legacy_unclassified"} if legacy else set())),
-            ]:
-                counts = Counter(v.get(k, "legacy_unclassified") for v in verdicts)
+            for k, allowed in [("label", labels), ("detail_code", set(codes))]:
+                counts = Counter(v.get(k) for v in verdicts)
                 if any(value not in allowed for value in counts):
                     raise ValueError("Unexpected verifier category in counts")
                 by_version[version][scope + "_by_" + k] = dict(sorted(counts.items()))
     return {
-        "policy": next(iter(policies), POLICY),
+        "policy": POLICY,
         "encounters": len(results),
         "encounters_with_commit_drift": sum(bool(r["commit_drift"]) for r in results),
         "by_version": by_version,
@@ -3676,7 +3672,7 @@ def summarize_verifications(results):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Offline note verification (v3.2) over SOAP-ordered ED traces.")
+    parser = argparse.ArgumentParser(description="Offline note verification over SOAP-ordered ED traces.")
     parser.add_argument("runs", nargs="+", type=Path, help="run.json files or directories to scan for run.json")
     parser.add_argument("--key-facts", type=Path, help="Reviewed key-fact JSON from draft_key_facts.py reviewed")
     parser.add_argument("--output", type=Path, required=True, help="Private output JSON path (mode 0600)")

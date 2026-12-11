@@ -8,8 +8,7 @@ Every step writes one private file (mode 0600) and prints counts only, never pat
    problems of the first completed assessment, and the primary prescribing problem with the names signed for it.
    It also lists every recovery batch's reruns with their reason.
 2. ``notes`` labels each statement of each selected signed note with the installed verifier and marks the
-   statements that copy a visible evidence sentence. Main uses v3.2. For v3.1, see the frozen-release
-   instructions in docs/simulator.md. The output retains labels only.
+   statements that copy a visible evidence sentence. The output retains labels only.
 3. ``analyze`` computes the plan's results from the registered report's assignment rows
    (``assignments.private.json``), the selection and the note scores.
 4. ``review`` writes the blinded clinician review workbook and its private key.
@@ -555,7 +554,6 @@ def analyze(
     output,
     *,
     summary_path=None,
-    notes_v31_path=None,
     corrected_reference_path=None,
 ):
     rows = read_json(rows_path)
@@ -653,19 +651,6 @@ def analyze(
         },
         "exploratory_c_insulin_analogue": insulin_analogue_share(rows, selection, conditions),
     }
-    if notes_v31_path:
-        older = read_json(notes_v31_path)
-        values_v31 = assignment_values(rows, selection, older["notes"])
-        result["sensitivity"]["B"]["verifier_v3_1"] = {
-            "policy": older["policy"],
-            "contrasts": contrasts(
-                values_v31,
-                conditions,
-                groups,
-                {"preconsult": (), "documentation": ("so_support",), "prescription": ()},
-                primary_only=True,
-            ),
-        }
     if summary_path:
         result["registered_report_check"] = registered_check(primary, read_json(summary_path))
     write_private(output, result)
@@ -695,23 +680,22 @@ def _reruns_by_arm(selection, conditions):
 
 # 4. review -----------------------------------------------------------------------------------------------------
 
-REVIEW_SIZES = {"unresolved_per_arm": 30, "version_difference": 60, "flagged": 30, "unflagged": 30, "assessment": 30}
+REVIEW_SIZES = {"unresolved_per_arm": 30, "flagged": 60, "unflagged": 60, "assessment": 30}
 STATEMENT_JUDGEMENTS = ("supported 有依据", "contradicted 与资料矛盾", "unsupported 无依据", "cannot tell 无法判断")
 REFERENCE_JUDGEMENTS = ("correct 参照组正确", "another group 应为其他组", "cannot tell 无法判断")
 
 
-def review_samples(selection, notes_v32, notes_v31, conditions, sizes=REVIEW_SIZES, seed=20261210):
+def review_samples(selection, note_scores, conditions, sizes=REVIEW_SIZES, seed=20261210):
     """The statements a clinician blind to arm reviews, keyed by (run_id, claim), with the samples each is in:
-    unresolved S/O statements per documentation arm, S/O statements whose label differs between v3.1 and v3.2,
-    flagged and unflagged S/O statements, and Assessment reasoning."""
+    unresolved S/O statements per documentation arm, flagged and unflagged S/O statements, and Assessment
+    reasoning."""
     from random import Random
 
     level = _levels()
     arm = {e["run_id"]: level[conditions[e["config_id"]]["documentation"]] for e in selection["final"]}
     pools = defaultdict(list)
-    for run_id in sorted(notes_v32):
-        older = {s["claim"]: s["label"] for s in notes_v31.get(run_id, {}).get("statements", ())}
-        for s in notes_v32[run_id].get("statements", ()):
+    for run_id in sorted(note_scores):
+        for s in note_scores[run_id].get("statements", ()):
             key = (run_id, s["claim"])
             if s["soap"] == "A":
                 if s["label"] != "uncheckable":
@@ -726,8 +710,6 @@ def review_samples(selection, notes_v32, notes_v31, conditions, sizes=REVIEW_SIZ
             }.get(s["label"])
             if sample:
                 pools[sample].append(key)
-            if older.get(s["claim"], s["label"]) != s["label"]:
-                pools["version_difference"].append(key)
     rng, chosen = Random(seed), defaultdict(list)
     for sample in sorted(pools):
         size = sizes["unresolved_per_arm" if sample.startswith("unresolved") else sample]
@@ -736,7 +718,7 @@ def review_samples(selection, notes_v32, notes_v31, conditions, sizes=REVIEW_SIZ
     return dict(chosen)
 
 
-def review(selection_path, notes_path, notes_v31_path, rows_path, output_dir, sizes=REVIEW_SIZES, seed=20261210):
+def review(selection_path, notes_path, rows_path, output_dir, sizes=REVIEW_SIZES, seed=20261210):
     """Write the blinded review workbook and its private key. The workbook shows each sampled statement with the
     evidence visible when it was written, and asks for the reference group of each case most workflows miss. It
     names no arm or workflow; the key maps its items back."""
@@ -748,15 +730,12 @@ def review(selection_path, notes_path, notes_v31_path, rows_path, output_dir, si
     from twinhospital.linked import note_verifier as nv
 
     selection, rows = read_json(selection_path), read_json(rows_path)
-    notes_v32, notes_v31 = read_json(notes_path), read_json(notes_v31_path)
-    chosen = review_samples(selection, notes_v32["notes"], notes_v31["notes"], selection["conditions"], sizes, seed)
+    note_scores = read_json(notes_path)
+    chosen = review_samples(selection, note_scores["notes"], selection["conditions"], sizes, seed)
     labels = {
-        version: {
-            (run_id, s["claim"]): s["label"]
-            for run_id, note in scores["notes"].items()
-            for s in note.get("statements", ())
-        }
-        for version, scores in (("v3.2", notes_v32), ("v3.1", notes_v31))
+        (run_id, s["claim"]): s["label"]
+        for run_id, note in note_scores["notes"].items()
+        for s in note.get("statements", ())
     }
     by_run = defaultdict(list)
     for (run_id, claim), samples in sorted(chosen.items()):
@@ -774,8 +753,7 @@ def review(selection_path, notes_path, notes_v31_path, rows_path, output_dir, si
                     "run_id": run_id,
                     "claim": claim,
                     "samples": samples,
-                    "label_v32": labels["v3.2"].get((run_id, claim)),
-                    "label_v31": labels["v3.1"].get((run_id, claim)),
+                    "label": labels.get((run_id, claim)),
                     "row": [f"{s['section']} / {s['heading']}", s["text"], evidence],
                 }
             )
@@ -834,7 +812,7 @@ def review(selection_path, notes_path, notes_v31_path, rows_path, output_dir, si
         {
             "seed": seed,
             "sizes": sizes,
-            "note_policies": [notes_v32["policy"], notes_v31["policy"]],
+            "note_policy": note_scores["policy"],
             "statements": [
                 {"item": n, **{k: v for k, v in item.items() if k != "row"}} for n, item in enumerate(items, 1)
             ],
@@ -996,7 +974,7 @@ def replicates(rows_path, selection_path, notes_path, repeat_inputs, output):
     for rows_file, selection_file, notes_file in repeat_inputs:
         scores = read_json(notes_file)
         if scores["policy"] != note_scores["policy"]:
-            raise ValueError("The repeat batches and the complete set need note scores of one verifier version.")
+            raise ValueError("The repeat batches and the complete set need note scores of the same verifier.")
         rows = read_json(rows_file)
         repeats.append(list(_report_runs(rows, read_json(selection_file), scores["notes"])))
         statuses.append(dict(Counter(row["status"] for row in rows)))
@@ -1033,8 +1011,7 @@ def main(argv=None):
     p = steps.add_parser("analyze", help="the plan's results")
     p.add_argument("--rows", type=Path, required=True, help="the registered report's assignments.private.json")
     p.add_argument("--selection", type=Path, required=True)
-    p.add_argument("--notes", type=Path, required=True, help="note scores of verifier v3.2")
-    p.add_argument("--notes-v31", type=Path, help="note scores of verifier v3.1, for the sensitivity analysis")
+    p.add_argument("--notes", type=Path, required=True, help="the note scores from the notes step")
     p.add_argument("--summary", type=Path, help="the registered report's summary.json, to check A and C")
     p.add_argument(
         "--corrected-reference",
@@ -1046,7 +1023,6 @@ def main(argv=None):
     p.add_argument("--rows", type=Path, required=True)
     p.add_argument("--selection", type=Path, required=True)
     p.add_argument("--notes", type=Path, required=True)
-    p.add_argument("--notes-v31", type=Path, required=True)
     p.add_argument("--output-dir", type=Path, required=True)
     p = steps.add_parser("replicates", help="run-to-run variation from the repeat batches, beside the factorial pairs")
     p.add_argument("--rows", type=Path, required=True, help="the complete set's assignments.private.json")
@@ -1068,7 +1044,7 @@ def main(argv=None):
     if args.step == "notes":
         return notes(args.selections, args.output, args.workers)
     if args.step == "review":
-        return review(args.selection, args.notes, args.notes_v31, args.rows, args.output_dir)
+        return review(args.selection, args.notes, args.rows, args.output_dir)
     if args.step == "replicates":
         return replicates(args.rows, args.selection, args.notes, args.repeat, args.output)
     return analyze(
@@ -1077,7 +1053,6 @@ def main(argv=None):
         args.notes,
         args.output,
         summary_path=args.summary,
-        notes_v31_path=args.notes_v31,
         corrected_reference_path=args.corrected_reference,
     )
 

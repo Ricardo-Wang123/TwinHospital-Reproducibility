@@ -175,7 +175,7 @@ def test_review_samples_stratify_unresolved_statements_by_documentation_arm_and_
         return {"claim": claim, "soap": soap, "label": label, "detail_code": code}
 
     selection = {"final": [{"run_id": f"r{n}", "config_id": config_id} for n, config_id in enumerate(PROFILES)]}
-    notes_v32 = {
+    note_scores = {
         f"r{n}": {
             "statements": [
                 statement("s1", "needs_judge"),
@@ -187,22 +187,18 @@ def test_review_samples_stratify_unresolved_statements_by_documentation_arm_and_
         }
         for n in range(len(PROFILES))
     }
-    notes_v31 = {
-        run_id: {"statements": [statement("s1", "needs_judge"), statement("s2", "supported")]} for run_id in notes_v32
-    }
-    sizes = {"unresolved_per_arm": 2, "version_difference": 3, "flagged": 1, "unflagged": 1, "assessment": 1}
-    chosen = pra.review_samples(selection, notes_v32, notes_v31, CONDITIONS, sizes)
-    assert chosen == pra.review_samples(selection, notes_v32, notes_v31, CONDITIONS, sizes)
+    sizes = {"unresolved_per_arm": 2, "flagged": 3, "unflagged": 1, "assessment": 1}
+    chosen = pra.review_samples(selection, note_scores, CONDITIONS, sizes)
+    assert chosen == pra.review_samples(selection, note_scores, CONDITIONS, sizes)
     assert Counter(s for samples in chosen.values() for s in samples) == {
         "unresolved B1": 2,
         "unresolved B2": 2,
         "unresolved B3": 2,
-        "version_difference": 3,
-        "flagged": 1,
+        "flagged": 3,
         "unflagged": 1,
         "assessment": 1,
     }
-    assert all(claim == "s2" for (_, claim), samples in chosen.items() if "version_difference" in samples)
+    assert all(claim == "s2" for (_, claim), samples in chosen.items() if "flagged" in samples)
     assert all(claim != "s4" for _, claim in chosen)
 
 
@@ -241,7 +237,7 @@ def test_the_review_workbook_names_no_arm_and_its_key_maps_every_item_back(tmp_p
     ):
         files[name] = tmp_path / f"{name}.json"
         files[name].write_text(json.dumps(payload))
-    counts = pra.review(files["selection"], files["notes"], files["notes"], files["rows"], tmp_path / "review")
+    counts = pra.review(files["selection"], files["notes"], files["rows"], tmp_path / "review")
     key = json.loads((tmp_path / "review" / "review_key.private.json").read_bytes())
     assert counts["reference_cases"] == len(key["reference_cases"]) == 1
     assert counts["statements"] == len(key["statements"]) > 0

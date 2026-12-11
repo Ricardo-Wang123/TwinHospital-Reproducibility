@@ -1,4 +1,4 @@
-"""Lightweight NME-aligned note verification (document_fact_verification_v3) on fictional fixtures only."""
+"""Lightweight NME-aligned note verification on fictional fixtures only."""
 
 import json
 import stat
@@ -538,18 +538,11 @@ def test_distinct_insulin_products_and_combination_brands_do_not_substitute_for_
         assert one_claim("Medications", claimed, evidence)[1]["label"] == "needs_judge"
 
 
-def test_legacy_summary_keeps_the_recorded_policy_and_fixed_fallback_code():
+def test_summary_refuses_results_of_another_verifier():
     score, _ = one_claim("Past Medical History", "Some fictional history", {})
-    for name in ["needs_judge", "checklist_needs_judge", "must_resolved", "invention_assessed_claims"]:
-        score.pop(name)
-    for item in score["statement_verdicts"]:
-        item.pop("detail_code")
-    old = {"policy": "document_fact_verification_v3", "versions": {"signed": score}, "commit_drift": []}
-    assert nv.summarize_verifications([old])["by_version"]["signed"]["statement_by_detail_code"] == {
-        "legacy_unclassified": len(score["statement_verdicts"])
-    }
-    with pytest.raises(ValueError, match="single verifier policy"):
-        nv.summarize_verifications([old, {**old, "policy": nv.POLICY}])
+    other = {"policy": "another_verifier", "versions": {"signed": score}, "commit_drift": []}
+    with pytest.raises(ValueError, match="this verifier only"):
+        nv.summarize_verifications([other])
 
 
 def test_specific_denial_does_not_establish_no_known_allergies_or_a_positive_allergy():
@@ -574,7 +567,7 @@ def test_specific_denial_does_not_establish_no_known_allergies_or_a_positive_all
 
 
 def test_a_negation_does_not_reach_an_examination_finding_asserted_after_a_comma():
-    """v3.2: "no" negates its own comma element and a bare list of findings, not a later asserted finding."""
+    """A "no" cue negates its own comma element and a bare list of findings, not a later asserted finding."""
     exam = {
         "exam_findings": [
             {"id": "skin", "text": "Skin: no jaundice, capillary refill 2 seconds, dry palms, red patch on left shin"},
