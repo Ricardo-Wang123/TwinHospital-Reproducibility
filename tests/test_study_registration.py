@@ -4,6 +4,7 @@ The files below are inert fictional metadata. No source patient, endpoint or HIS
 """
 
 import json
+import sys
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from twinhospital.linked.contracts import digest
 from twinhospital.linked.linked_acceptance import freeze_design, summarize_gate
 from twinhospital.linked.native_partition import NativePartitionPlan
 from twinhospital.linked.provider import check_data_policy
+from twinhospital.tools import batch_chains
 from twinhospital.tools.batch_chains import frozen_bundle, new_part, part_routes
 
 
@@ -29,7 +31,8 @@ def put(path, data):
 
 
 @pytest.fixture
-def server(tmp_path, monkeypatch):
+def server(tmp_path, monkeypatch, request):
+    scenario_design = getattr(request, "param", "emergency-v3")
     root, work = tmp_path / "release", tmp_path / "work"
     monkeypatch.setattr(study, "REPOSITORY_ROOT", root)
     tag = "fictional_server"
@@ -38,6 +41,10 @@ def server(tmp_path, monkeypatch):
     cli = put(project / "docker", "INERT TEST FILE")
     cli.chmod(0o700)
     monkeypatch.setenv("PATH", str(project))
+    if sys.platform == "win32":
+        # The fictional server uses an extensionless docker and has no POSIX directory fsync.
+        monkeypatch.setenv("PATHEXT", ".")
+        monkeypatch.setattr(batch_chains, "write_json", put)
     tracked = "src/twinhospital/linked/study_registration.py"
     code = put(root / tracked, "fictional bytes to check")
     codes = put(chain / "release_code_sha256.json", {tracked: study.sha(code)})
@@ -110,7 +117,7 @@ def server(tmp_path, monkeypatch):
         {
             "tag": tag,
             "version": "twinhospital.batch-chains/1",
-            "scenario_design": "emergency-v3",
+            "scenario_design": scenario_design,
             "release_root": str(root),
             "manifest": str(source),
             "source_manifest_sha256": study.sha(source),
@@ -148,11 +155,11 @@ def server(tmp_path, monkeypatch):
     pr = check_data_policy("mimic_derived", cfg["data_policy"], cfg["endpoint"], formal=True)
     assigned = cases[::12]
     design = freeze_design(
-        assigned, cfg["tool_models"], reader=True, factorial=True, max_attempts=1, scenario_design="emergency-v3"
+        assigned, cfg["tool_models"], reader=True, factorial=True, max_attempts=1, scenario_design=scenario_design
     )
     spec = {
         "batch": part["first_batch"],
-        "scenario_design": "emergency-v3",
+        "scenario_design": scenario_design,
         "models": {k: cfg[k] for k in ["role_model", "tool_models", "endpoint"]},
         "cases": assigned,
         "data_policy_hash": digest(cfg["data_policy"]),
@@ -188,6 +195,7 @@ def test_formal_registration_pins_native_factorial_report(server):
     assert study.pin(s.plan, "p1") is None
     s.args.study_registration_sha256 = study.register(s.plan)
     assert study.register(s.plan) == s.args.study_registration_sha256
+    assert "scenario_design" not in study.read(s.args.study_comparison)  # Legacy v3 declaration bytes.
     link = study.pin(s.plan, "p1")
     fields = {
         "batch": s.spec["batch"],
@@ -299,11 +307,9 @@ def test_registration_requires_unstarted_complete_bound_evidence(server, change)
     assert not (folder / study.DECLARATION).exists()
 
 
-def configured_part(s, monkeypatch, before_registration=None):
-    """Pack part p1 of the fictional study, register the study and configure p1's first batch through the real CLI
-    parsers. Dispatches nothing. ``before_registration`` may change the fictional release first."""
+def pack_study(s, monkeypatch, *, all_parts=False):
+    """Replace the selected skeleton bundles with packed fictional cases before sealing the plan."""
     import shutil
-    import sys
 
     from twinhospital.handoff import inputs
     from twinhospital.handoff import prepare_synthetic_ed as fictional
@@ -311,7 +317,6 @@ def configured_part(s, monkeypatch, before_registration=None):
     from twinhospital.linked.formulary_search import FILENAME, NAME_SYSTEM, FormularyDirectory
 
     plan = study.read(s.plan)
-    part = plan["parts"][0]
     fixture = s.work / "fictional_inputs"
     sample = fictional.write(fixture)
     root = study.REPOSITORY_ROOT
@@ -343,38 +348,36 @@ def configured_part(s, monkeypatch, before_registration=None):
     del sample["his_initial"]["time_basis"]["ed_prescribing_schedule"]
     source_path = Path(plan["manifest"])
     source = study.read(source_path)
-    part_file = study.read(s.work / part["bundle"] / "manifest.json")
-    members = {r["case_id"] for r in part_file["cases"]}
-    generated = []
-    for row in source["cases"]:
-        if row["case_id"] in members:
+    by_id = {row["case_id"]: row for row in source["cases"]}
+    for part in plan["parts"] if all_parts else plan["parts"][:1]:
+        bundle = s.work / part["bundle"]
+        members = study.read(bundle / "manifest.json")["cases"]
+        bundle.rename(s.work / ("skeleton-" + part["part"]))
+        generated = []
+        for member in members:
+            row = by_id[member["case_id"]]
             content = {**sample, **{k: row[k] for k in inputs.CASE_KEYS}}
             file = put(fixture / "cases" / (row["case_id"] + ".json"), content)
             row["file_sha256"] = study.sha(file)
             generated.append(file)
+        pack = [
+            "inputs",
+            "pack",
+            "--assets",
+            str(s.work / "assets"),
+            "--output",
+            str(bundle),
+            "--catalog",
+            str(fixture / "catalog.json"),
+            "--diagnosis-catalog",
+            str(fixture / "diagnosis_mapping.json"),
+        ]
+        for file in generated:
+            pack.extend(("--case", str(file)))
+        monkeypatch.setattr(sys, "argv", pack)
+        inputs.main()
+        part.update(frozen_bundle(bundle, part["route"]))
     put(source_path, source)
-    bundle = s.work / part["bundle"]
-    bundle.rename(s.work / "skeleton-bundle")
-    common = ["--assets", str(s.work / "assets")]
-    monkeypatch.setenv("TH_COMPARISON_PLAN", str(s.plan))
-    monkeypatch.setenv("TH_COMPARISON_PART", "p1")
-    pack = [
-        "inputs",
-        "pack",
-        *common,
-        "--output",
-        str(bundle),
-        "--catalog",
-        str(fixture / "catalog.json"),
-        "--diagnosis-catalog",
-        str(fixture / "diagnosis_mapping.json"),
-    ]
-    for file in generated:
-        pack.extend(("--case", str(file)))
-    monkeypatch.setattr(sys, "argv", pack)
-    inputs.main()
-    binding = part_routes([("p1", part["route"]["provider"], part["route"]["data_policy"])], 1)["p1"]
-    part.update(frozen_bundle(bundle, binding))
     plan["source_manifest_sha256"] = study.sha(source_path)
     put(s.plan, plan)
     for name in ("preparation_receipt.json", "release_receipt.json"):
@@ -384,25 +387,34 @@ def configured_part(s, monkeypatch, before_registration=None):
         if name.startswith("preparation"):
             data["source_manifest_sha256"] = plan["source_manifest_sha256"]
         put(receipt, data)
-    if before_registration:
-        before_registration()
-    registration = study.register(s.plan)
-    target = s.work / "cli_run"
+
+
+def configure_part(s, part, scenario_design, monkeypatch):
+    from twinhospital.handoff import inputs
+
+    target = s.work / part["first_batch"]
+    monkeypatch.setenv("TH_COMPARISON_PLAN", str(s.plan))
+    monkeypatch.setenv("TH_COMPARISON_PART", part["part"])
+    monkeypatch.setenv("TH_OPENHIS_PROJECT", "twinhospital-exp-smoke-" + part["first_batch"].replace("_", "-"))
+    monkeypatch.setenv("TH_OPENHIS_PORT", str(part["port"]))
     monkeypatch.setattr(
         sys,
         "argv",
         [
             "inputs",
             "configure",
-            *common,
+            "--assets",
+            str(s.work / "assets"),
             "--bundle",
-            str(bundle),
+            str(s.work / part["bundle"]),
             "--output",
             str(target),
             "--mode",
             "comparison",
             "--scenario-design",
-            "emergency-v3",
+            scenario_design,
+            "--workers",
+            "15",
             "--his-interface",
             "fhir-r4",
             "--medication-names-only",
@@ -418,58 +430,31 @@ def configured_part(s, monkeypatch, before_registration=None):
         ],
     )
     inputs.main()
-    return target, registration, generated
+    return target
 
 
-def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, capsys):
-    """Execute the real CLI parsers with fictional cases and inert native assets; dispatch nothing."""
-    import sys
+def configured_part(s, monkeypatch, before_registration=None):
+    pack_study(s, monkeypatch)
+    if before_registration:
+        before_registration()
+    registration = study.register(s.plan)
+    plan = study.read(s.plan)
+    part = plan["parts"][0]
+    return configure_part(s, part, plan["scenario_design"], monkeypatch), registration, part["cases"]
 
+
+def dry_run(cfg, monkeypatch, capsys):
     from twinhospital.linked import run_batch
 
-    s = server
-    target, registration, generated = configured_part(s, monkeypatch)
-    cfg = RunConfig(target / "run.local.json")
-    assert cfg.fields["study_comparison"]["sha256"] == registration
-    command = cfg.command(target / "provider.local.json")
-    assert "--engineering-only" not in command
+    command = cfg.command(cfg.path("provider_config"))
     capsys.readouterr()
     monkeypatch.setattr(sys, "argv", ["run_batch", *command[3:], "--dry-run"])
     run_batch.main()
-    spec = json.loads(capsys.readouterr().out)["specification"]
-    assert spec["formal_experiment"] is spec["linked_acceptance"]["counts_as_formal_experiment"] is True
-    assert spec["native_partition"] == {"plan_sha256": study.sha(s.plan), "part": "p1"}
-    assert spec["linked_acceptance"]["planned_unique_encounters"] == len(generated) * 27
-    assert spec["study_comparison"]["registration_sha256"] == registration
     assert not cfg.batch.exists()
+    return json.loads(capsys.readouterr().out)["specification"]
 
-    # Exercise the real ED audit and scored report commands on an undispatched fixture.
-    # They must retain the entire planned denominator and preserve its study identity.
-    from twinhospital.handoff import run as handoff
 
-    put(cfg.batch / "specification.json", spec)
-    put(cfg.batch / "batch_summary.json", {"batch": cfg.name, "cases": []})
-    monkeypatch.setattr(sys, "argv", ["twinhospital.handoff.run", "--config", str(target / "run.local.json"), "audit"])
-    report = handoff.main()
-    assert report["formal_experiment"] and report["planned"] == len(generated) * 27
-    assert report["reference_sha256"] is None
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "twinhospital.handoff.run",
-            "--config",
-            str(target / "run.local.json"),
-            "report",
-            "--reference",
-            str(s.primary),
-            "--medication-reference",
-            str(s.medication),
-        ],
-    )
-    report = handoff.main()
-    assert report["study_comparison"] == spec["study_comparison"]
-    assert report["reference_sha256"] == study.sha(s.primary)
+def write_interrupted_summary(cfg, spec):
     # A closed, interrupted fake batch with exactly one outstanding cell.
     profiles = spec["linked_acceptance"]["profiles"]
     indexed = [
@@ -489,6 +474,166 @@ def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, c
         cfg.batch / "batch_summary.json",
         {"batch": cfg.name, "cases": indexed, "native_observation": {"status": "closed"}},
     )
+
+
+@pytest.mark.parametrize("server", ["emergency-v4"], indirect=True)
+def test_registered_v4_preflight_recovery_and_partition_report(server, monkeypatch, capsys):
+    from twinhospital.handoff import run as handoff
+    from twinhospital.tools.audit_linked_workflows import audit_batch
+
+    s = server
+    pack_study(s, monkeypatch, all_parts=True)
+    registration = study.register(s.plan)
+    plan = study.read(s.plan)
+    native = NativePartitionPlan(s.plan)
+    chains = batch_chains.Chains(plan["tag"], s.work, echo=False)
+    assignments = set()
+    tips = []
+    for part in plan["parts"]:
+        env = chains.environment(plan, part)
+        assert env["TH_COMPARISON_PLAN"] == str(s.plan)
+        assert env["TH_COMPARISON_PART"] == part["part"]
+        assert env["TH_SCENARIO_DESIGN"] == "emergency-v4"
+        target = configure_part(s, part, env["TH_SCENARIO_DESIGN"], monkeypatch)
+        cfg = RunConfig(target / "run.local.json")
+        assert cfg.fields["study_comparison"] == study.pin(s.plan, part["part"])
+        spec = dry_run(cfg, monkeypatch, capsys)
+        assert study.validated_scope(spec)
+        assert spec["study_comparison"]["scenario_design"] == spec["scenario_design"] == "emergency-v4"
+        assert spec["study_comparison"]["registration_sha256"] == registration
+        assert spec["native_partition"] == {"part": part["part"], "plan_sha256": native.sha256}
+        design = spec["linked_acceptance"]
+        pairs = {(c["case_id"], p["config_id"]) for c in spec["cases"] for p in design["profiles"]}
+        assert len(pairs) == design["planned_unique_encounters"] == 27 * part["cases"]
+        assert assignments.isdisjoint(pairs)
+        assignments.update(pairs)
+
+        # Closed fictional batch metadata lets the real planner and report read an undispatched comparison.
+        put(cfg.batch / "specification.json", spec)
+        put(
+            cfg.batch / "batch_summary.json",
+            {"batch": cfg.name, "cases": [], "native_observation": {"status": "closed"}},
+        )
+        if part["part"] == "p1":
+            write_interrupted_summary(cfg, spec)
+            target = s.work / (cfg.name + "_r1")
+            handoff.plan_recovery(cfg, target.name, target)
+            cfg = RunConfig(target / "run.local.json")
+            recovered = dry_run(cfg, monkeypatch, capsys)
+            recovery = recovered["linked_acceptance"]["assignment_plan"]
+            assert recovery["scenario_design"] == "emergency-v4"
+            assert [(row["case_id"], row["config_id"]) for row in recovery["assignments"]] == [
+                (spec["cases"][0]["case_id"], design["profiles"][0]["config_id"])
+            ]
+            assert recovery["kept_final_statuses"] == {"completed": len(pairs) - 1}
+            assert recovered["study_comparison"] == spec["study_comparison"]
+            assert recovered["native_partition"] == spec["native_partition"]
+            put(cfg.batch / "specification.json", recovered)
+            put(cfg.batch / "batch_summary.json", {"batch": cfg.name, "cases": []})
+        if part["part"] in {"p1", "p2"}:
+            (cfg.batch / "batch.lock").touch()
+            audit = audit_batch(cfg.batch, target / "audit", target / "audit.json", catalog_path=cfg.path("catalog"))
+            assert audit["audited_units"] == (1 if part["part"] == "p1" else len(pairs))
+        tips.append(target / "run.local.json")
+    assert len(tips) == 12 and len(assignments) == 2700
+
+    argv = ["handoff.run", "--config", str(tips[0]), "report", "--partition-plan", str(s.plan)]
+    for tip in tips[1:]:
+        argv.extend(("--merge", str(tip)))
+    argv.extend(
+        ("--reference", str(s.primary), "--medication-reference", str(s.medication), "--output", str(s.work / "merged"))
+    )
+    monkeypatch.setattr(sys, "argv", argv)
+    report = handoff.main()
+    assert report["planned"] == 2700 and len(report["merged_parts"]) == 12
+    assert report["merged_parts"][0]["batch"] == tips[0].parent.name
+    assert report["formal_experiment"] and report["study_comparison"]["registration_sha256"] == registration
+    assert report["partition_plan_sha256"] == native.sha256
+    assert report["reference_sha256"] == study.sha(s.primary)
+    assert report["medication_reference_sha256"] == study.sha(s.medication)
+    put(tips[-1], {**study.read(tips[-1]), "scenario_design": "emergency-v3"})
+    with pytest.raises(ValueError, match="partition plan's design"):
+        handoff.main()
+
+
+@pytest.mark.parametrize(
+    ("server", "other"), [("emergency-v3", "emergency-v4"), ("emergency-v4", "emergency-v3")], indirect=["server"]
+)
+def test_registration_refuses_other_design(server, other, monkeypatch, capsys):
+    s = server
+    pack_study(s, monkeypatch)
+    s.args.study_registration_sha256 = study.register(s.plan)
+    plan = study.read(s.plan)
+    part = plan["parts"][0]
+    with pytest.raises(SystemExit) as refused:
+        configure_part(s, part, other, monkeypatch)
+    assert refused.value.code == 1 and "Registered study design differs" in capsys.readouterr().err
+    cfg = RunConfig(configure_part(s, part, plan["scenario_design"], monkeypatch) / "run.local.json")
+    spec = dry_run(cfg, monkeypatch, capsys)
+    switched = {
+        **spec,
+        "scenario_design": other,
+        "linked_acceptance": {**spec["linked_acceptance"], "scenario_design": other},
+    }
+    with pytest.raises(ValueError, match="native"):
+        study.bind(switched, s.args, s.config)
+    with pytest.raises(ValueError, match="provenance"):
+        study.validated_scope(switched)
+    with pytest.raises(ValueError, match="native"):
+        NativePartitionPlan(s.plan).comparison_view(switched)
+    del cfg.fields["study_comparison"]
+    with pytest.raises(ValueError, match="pinned study configuration"):
+        dry_run(cfg, monkeypatch, capsys)
+
+
+def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, capsys):
+    """Execute the real CLI parsers with fictional cases and inert native assets; dispatch nothing."""
+    from twinhospital.linked import run_batch
+
+    s = server
+    target, registration, case_count = configured_part(s, monkeypatch)
+    cfg = RunConfig(target / "run.local.json")
+    assert cfg.fields["study_comparison"]["sha256"] == registration
+    command = cfg.command(target / "provider.local.json")
+    assert "--engineering-only" not in command
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["run_batch", *command[3:], "--dry-run"])
+    run_batch.main()
+    spec = json.loads(capsys.readouterr().out)["specification"]
+    assert spec["formal_experiment"] is spec["linked_acceptance"]["counts_as_formal_experiment"] is True
+    assert spec["native_partition"] == {"plan_sha256": study.sha(s.plan), "part": "p1"}
+    assert spec["linked_acceptance"]["planned_unique_encounters"] == case_count * 27
+    assert spec["study_comparison"]["registration_sha256"] == registration
+    assert not cfg.batch.exists()
+
+    # Exercise the real ED audit and scored report commands on an undispatched fixture.
+    # They must retain the entire planned denominator and preserve its study identity.
+    from twinhospital.handoff import run as handoff
+
+    put(cfg.batch / "specification.json", spec)
+    put(cfg.batch / "batch_summary.json", {"batch": cfg.name, "cases": []})
+    monkeypatch.setattr(sys, "argv", ["twinhospital.handoff.run", "--config", str(target / "run.local.json"), "audit"])
+    report = handoff.main()
+    assert report["formal_experiment"] and report["planned"] == case_count * 27
+    assert report["reference_sha256"] is None
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "twinhospital.handoff.run",
+            "--config",
+            str(target / "run.local.json"),
+            "report",
+            "--reference",
+            str(s.primary),
+            "--medication-reference",
+            str(s.medication),
+        ],
+    )
+    report = handoff.main()
+    assert report["study_comparison"] == spec["study_comparison"]
+    assert report["reference_sha256"] == study.sha(s.primary)
+    write_interrupted_summary(cfg, spec)
     recovery = s.work / "cli_recovery"
     monkeypatch.setattr(
         sys,
@@ -514,9 +659,7 @@ def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, c
     assert renewed["linked_acceptance"]["planned_unique_encounters"] == 1
     assert renewed["study_comparison"] == spec["study_comparison"] and renewed["formal_experiment"]
     assert renewed["linked_acceptance"]["counts_as_formal_experiment"]
-    assert renewed["linked_acceptance"]["assignment_plan"]["kept_final_statuses"] == {
-        "completed": len(generated) * 27 - 1
-    }
+    assert renewed["linked_acceptance"]["assignment_plan"]["kept_final_statuses"] == {"completed": case_count * 27 - 1}
     put(s.medication, {**study.read(s.medication), "extra-fiction": {}})
     monkeypatch.setattr(
         sys,
@@ -698,13 +841,11 @@ def test_amendment_release_only_runs_declared_recovery(server, tmp_path, monkeyp
 
 def test_registered_amendment_recovery_through_the_normal_cli(server, tmp_path, monkeypatch, capsys):
     """plan-recovery --amendment and the runner's dry run from the amendment release, as the server runs them."""
-    import sys
-
     from twinhospital.handoff import run as handoff
     from twinhospital.linked import run_batch
 
     s = server
-    target, registration, generated = configured_part(
+    target, registration, case_count = configured_part(
         s, monkeypatch, lambda: registered_release_with_amendment_files(s)
     )
     cfg = RunConfig(target / "run.local.json")
@@ -785,7 +926,7 @@ def test_registered_amendment_recovery_through_the_normal_cli(server, tmp_path, 
     assert design["planned_unique_encounters"] == 1
     assert design["assignment_plan"]["rerun_reasons"] == {"amendment_rerun": 1}
     assert design["assignment_plan"]["assignments"][0]["source_status"] == "driver_error"
-    assert design["assignment_plan"]["kept_final_statuses"] == {"completed": len(generated) * 27 - 1}
+    assert design["assignment_plan"]["kept_final_statuses"] == {"completed": case_count * 27 - 1}
     assert design["study_amendment"]["sha256"] == checksum
     assert renewed["study_comparison"] == spec["study_comparison"] and renewed["formal_experiment"] is True
     assert NativePartitionPlan(s.plan).comparison_view(renewed)["code_hashes"] == spec["code_hashes"]

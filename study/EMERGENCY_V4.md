@@ -2,6 +2,12 @@
 
 `emergency-v4` runs the 27 SOAP workflows with item-level citations. The physician interviews the patient, records the diagnoses, confirms the Subjective, Objective and Assessment sections, then signs medication names and the ED disposition. The pharmacist reviews each signed version. After approval, the system writes the Plan and locks the note under the physician's account. The order, disposition and locked note must match their OpenHIS readbacks. The analysis plan is not yet written. [Visit order](SOAP_WORKFLOW.md) · [Workflow conditions](README.md) · [Operator guide](../docs/simulator.md#run-emergency-v4)
 
+## Registered server comparison
+
+One frozen native plan assigns 100 cases to 12 partitions on four local model endpoints. Each case stays on its partition for all 27 workflows. Register the plan with `scenario_design` set to `emergency-v4` before starting any partition. The declaration names v4 and pins the plan, release and both evaluation references.
+
+Each partition must pass the full native reader comparison preflight with medication names, document verification and the physician's own assessment. Check for 2,700 planned assignments across the 12 specifications. An interrupted partition uses its original design and registration for recovery. Merge one final batch per partition against the registered references. [Registration and reporting commands](../docs/simulator.md#registered-emergency-v4-comparison)
+
 ## What changes from v3
 
 V3 records Subjective and Objective statements under fixed headings and collects dialogue references for the whole draft. V4 records typed facts and cited narrative sentences. The physician reviews the saved version and submits only edits. The physician and scribe receive the typed-note instructions on documentation calls. The designs share the clinical role prompts for other actions, the case format, result releases and workflow factors. The code letters are A for consultation, B for prescribing and C for documentation. [Factor letters](EMERGENCY_V3.md#factor-letters)

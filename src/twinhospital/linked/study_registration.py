@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from twinhospital.linked import batch_recovery, provider_profile
+from twinhospital.linked.emergency import DESIGN_V3, SOAP_DESIGNS
 from twinhospital.linked.linked_acceptance import GROUPS, READER_DESIGN_VERSION, linked_profiles
 from twinhospital.linked.provider import check_data_policy
 from twinhospital.paths import REPOSITORY_ROOT
@@ -196,6 +197,8 @@ def register(plan_path):
             "scope": "prospectively_registered_server_workflow_comparison",
             "clinical_appropriateness": "requires_separate_blinded_clinical_review",
             "plan_sha256": native.sha256,
+            # The original declaration format pins v3 through its plan hash.
+            **({"scenario_design": native.scenario_design} if native.scenario_design != DESIGN_V3 else {}),
             **evidence,
             **references,
             "planned_cases": 100,
@@ -218,7 +221,7 @@ def register(plan_path):
     return checksum
 
 
-def pin(plan_path, part):
+def pin(plan_path, part, *, scenario_design=None):
     path = Path(plan_path).resolve()
     declaration = path.with_name(DECLARATION)
     state_file = path.with_name("state.json")
@@ -226,12 +229,13 @@ def pin(plan_path, part):
     if not checksum and not declaration.exists():
         return None
     require(
-        checksum
-        and declaration.is_file()
-        and sha(declaration) == checksum
-        and read(declaration).get("plan_sha256") == sha(path),
+        checksum and declaration.is_file() and sha(declaration) == checksum,
         "Registered study declaration or plan changed.",
     )
+    record = read(declaration)
+    require(record.get("plan_sha256") == sha(path), "Registered study declaration or plan changed.")
+    if scenario_design is not None:
+        require(record.get("scenario_design", DESIGN_V3) == scenario_design, "Registered study design differs.")
     return {"declaration": str(declaration), "sha256": checksum, "part": part}
 
 
@@ -442,7 +446,9 @@ def validated_scope(spec):
         and all(re.fullmatch("[0-9a-f]{64}", scope.get(k, "")) for k in ("plan_sha256", "registration_sha256", *REFS))
         and scope.get("planned_assignments") == 2700
         and scope.get("workflows_per_case") == 27
-        and spec.get("scenario_design") == "emergency-v3"
+        and spec.get("scenario_design") in SOAP_DESIGNS
+        and scope.get("scenario_design", DESIGN_V3) == spec["scenario_design"]
+        and design.get("scenario_design", DESIGN_V3) == spec["scenario_design"]
         and design.get("factorial") is True
         and design.get("quick") is False
         and len(design.get("profiles", ())) == 27,
@@ -510,7 +516,7 @@ def bind(spec, args, config):
     part = native.parts[args.study_part]
     spec["native_partition"] = native.binding(spec, args.study_part)
     design = spec["linked_acceptance"]
-    profiles = linked_profiles(config["tool_models"], factorial=True, scenario_design="emergency-v3")[0]
+    profiles = linked_profiles(config["tool_models"], factorial=True, scenario_design=native.scenario_design)[0]
     require(
         args.reader_comparison
         and not args.reader_quick

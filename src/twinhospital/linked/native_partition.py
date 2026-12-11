@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from twinhospital.linked.contracts import digest
+from twinhospital.linked.emergency import SOAP_DESIGNS
 
 
 class NativePartitionPlan:
@@ -15,15 +16,16 @@ class NativePartitionPlan:
         raw = Path(path).read_bytes()
         self.sha256 = hashlib.sha256(raw).hexdigest()
         data = json.loads(raw)
-        if data.get("version") != "twinhospital.batch-chains/1" or data.get("scenario_design") != "emergency-v3":
-            raise ValueError("Expected an emergency-v3 native batch-chains plan.")
+        self.scenario_design = data.get("scenario_design")
+        if data.get("version") != "twinhospital.batch-chains/1" or self.scenario_design not in SOAP_DESIGNS:
+            raise ValueError("Expected a native batch-chains plan with a supported SOAP design.")
         self.parts = {p["part"]: p for p in data["parts"]}
         if not self.parts or len(self.parts) != len(data["parts"]):
             raise ValueError("The comparison plan must declare each partition exactly once.")
 
     def binding(self, spec, name):
-        if spec.get("scenario_design") != "emergency-v3" or name not in self.parts:
-            raise ValueError("The run does not belong to this native emergency-v3 comparison.")
+        if spec.get("scenario_design") != self.scenario_design or name not in self.parts:
+            raise ValueError(f"The run does not belong to this native {self.scenario_design} comparison.")
         part = self.parts[name]
         route = part.get("route") or {}
         first = part["first_batch"]

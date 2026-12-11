@@ -560,7 +560,7 @@ def _run():
         help="Clinician medication form (.xlsx or .json) used for medication-name scoring alongside --reference.",
     )
     report_parser.add_argument(
-        "--partition-plan", type=Path, help="Frozen native plan for a complete emergency-v3 cross-endpoint merge."
+        "--partition-plan", type=Path, help="Frozen native SOAP comparison plan for a complete cross-endpoint merge."
     )
     report_parser.add_argument(
         "--merge",
@@ -621,6 +621,12 @@ def _run():
                 if args.output is None:
                     raise ValueError("Give --output for a merged report, apart from each part's own results.")
                 parts = [cfg, *(RunConfig(path) for path in args.merge)]
+                if args.partition_plan:
+                    from twinhospital.linked.native_partition import NativePartitionPlan
+
+                    design = NativePartitionPlan(args.partition_plan).scenario_design
+                    if any(part.scenario_design != design for part in parts):
+                        raise ValueError("Every merged run configuration must match the partition plan's design.")
                 return write_merged_medication_name_report(
                     [(part.batch, read(part.path("manifest"))["cases"]) for part in parts],
                     getattr(args, "reference", None),

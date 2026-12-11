@@ -283,7 +283,19 @@ uv run twinhospital-run --config "$RUN" run --execute
 uv run twinhospital-run --config "$RUN" status
 ```
 
-The private `run.json` holds each author's table beside its call, each note version and the signed medication and review records. Citations are part of the v4 contracts. The verification flag also retains the assisted intake receipt and checks the locked native note. The report counts distinct assisted intake receipts and labels completed cited-note checks `structurally_verified`. The clinical support score is pending. The frozen server study and its partition reports use v3. [V4 fields and checks](../study/EMERGENCY_V4.md)
+The private `run.json` holds each author's table beside its call, each note version and the signed medication and review records. Citations are part of the v4 contracts. The verification flag also retains the assisted intake receipt and checks the locked native note. The report counts distinct assisted intake receipts and labels completed cited-note checks `structurally_verified`. The clinical support score is pending. [V4 fields and checks](../study/EMERGENCY_V4.md)
+
+### Registered emergency-v4 comparison
+
+Prepare the 12 routed partitions with `--scenario-design emergency-v4` and `--release-root` pointing to the frozen release. Once the release and preparation receipts are in place, register the plan from that release before configuring or starting any part.
+
+```sh
+uv run python -m twinhospital.linked.native_partition register-study --plan "$PLAN"
+```
+
+Configure each part with its chain environment and the full comparison flags shown above. Run `twinhospital-run --config RUN check` for each part. The 12 preflights should cover 100 distinct cases and 2,700 assignments under one registration. Use `plan-recovery` on the same part and release after an interruption.
+
+To produce the cross-endpoint report, pass the first partition's terminal configuration with `--config` and each of the other eleven with `--merge`. Supply `--partition-plan "$PLAN"`, both registered references (`--reference` and `--medication-reference`), and a separate `--output` directory. The report checks each tip against the design, membership and route in its plan.
 
 ### Frozen emergency-v3 server run
 

@@ -1146,9 +1146,9 @@ def main() -> Any:
         and args.reader_comparison
         and not args.reader_quick
         and not args.engineering_only
-        and args.scenario_design == "emergency-v3"
+        and args.scenario_design in scenarios.SOAP_DESIGNS
     ):
-        parser.error("A registered study requires the complete native emergency-v3 reader comparison.")
+        parser.error(f"A registered study requires the complete native {args.scenario_design} reader comparison.")
     if args.mode == "linked-acceptance" and (
         not ((args.engineering_only or args.study_comparison) and args.close_prescription_loop and args.capture_native)
         or args.limit is not None
@@ -1376,7 +1376,7 @@ def main() -> Any:
         execution["dispatch_order"] = acceptance["schedule_policy"]
     ledger = BudgetLedger(args.budget_ledger, cap_cny=None if args.uncapped_budget else 1000)
     specification["budget_ledger"] = ledger.identity()
-    if args.scenario_design == "emergency-v3":
+    if args.scenario_design in scenarios.SOAP_DESIGNS:
         from twinhospital.linked import study_registration
         from twinhospital.linked.native_partition import bind_native_partition
 

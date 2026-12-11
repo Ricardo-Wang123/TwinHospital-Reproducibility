@@ -316,10 +316,10 @@ def configure(args):
         workflow_policy="workflow.local.json", patients_per_disease=args.patients_per_disease, workers=window["workers"]
     )
     plan = os.environ.get("TH_COMPARISON_PLAN")
-    if scenario_design == "emergency-v3" and plan:
+    if scenario_design in SOAP_DESIGNS and plan:
         from twinhospital.linked.study_registration import pin
 
-        registration = pin(plan, os.environ.get("TH_COMPARISON_PART"))
+        registration = pin(plan, os.environ.get("TH_COMPARISON_PART"), scenario_design=scenario_design)
         if registration:
             if args.mode != "comparison" or args.quick or assignment_plan is not None or not registration["part"]:
                 raise ValueError("A registered study partition requires the full comparison.")

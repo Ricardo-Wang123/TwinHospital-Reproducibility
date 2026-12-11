@@ -40,6 +40,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
+from twinhospital.linked.emergency import DESIGN_V3, SOAP_DESIGNS
 from twinhospital.paths import DEPLOY_DIR, PACKAGE_DIR, REPOSITORY_ROOT
 
 MODULE = "twinhospital.tools.batch_chains"
@@ -164,7 +165,7 @@ def part_routes(entries, parts):
 def binds_study_inputs(plan, part):
     """Previously prepared routed v3 plans can have bundle hashes without a release root."""
     return bool(
-        plan.get("scenario_design") == "emergency-v3"
+        plan.get("scenario_design") in SOAP_DESIGNS
         and part
         and part.get("route")
         and (plan.get("release_root") or "bundle_receipt_sha256" in part)
@@ -208,8 +209,8 @@ def design_options(design, options):
         else:
             other.append(option)
     if not choices:
-        return "emergency-v3", other
-    if choices != {"emergency-v3"}:
+        return DESIGN_V3, other
+    if len(choices) != 1 or not choices.issubset(SOAP_DESIGNS):
         raise ValueError("Give one ED scenario design for all parts.")
     return choices.pop(), other
 
@@ -469,7 +470,7 @@ class Chains:
             ):
                 raise ValueError("openhis.env differs from the planned instance or its recorded settings.")
             env.update(local)
-        env["TH_SCENARIO_DESIGN"] = plan.get("scenario_design", "emergency-v3")
+        env["TH_SCENARIO_DESIGN"] = plan.get("scenario_design", DESIGN_V3)
         # A recovery wrapper is a new process. Recreate the binding from its own plan and part.
         env.pop("TH_COMPARISON_PLAN", None)
         env.pop("TH_COMPARISON_PART", None)

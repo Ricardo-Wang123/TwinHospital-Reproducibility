@@ -24,6 +24,7 @@ from shutil import copyfileobj
 from tempfile import TemporaryFile
 from typing import TextIO, cast
 
+from twinhospital.linked.emergency import SOAP_DESIGNS
 from twinhospital.linked.linked_acceptance import (
     READER_DESIGN_VERSION,
     attempt_label,
@@ -292,7 +293,7 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
 
     if raw_capture is not None and prepared_capture is None:
         prepared_capture = prepare_capture(raw_capture, spec)
-    if spec.get("scenario_design") != "emergency-v3" or spec.get("mode") != "linked-acceptance":
+    if spec.get("scenario_design") not in SOAP_DESIGNS or spec.get("mode") != "linked-acceptance":
         raise ValueError("Unsupported batch evaluation unit")
     planned = []
     design = spec.get("linked_acceptance")
@@ -323,9 +324,10 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
             max_attempts=1,
             factorial=True,
             reader=True,
+            scenario_design=spec["scenario_design"],
         )
         expected_profiles, _ = linked_profiles(
-            spec["models"]["tool_models"], factorial=True, **({"scenario_design": "emergency-v3"} if study else {})
+            spec["models"]["tool_models"], factorial=True, scenario_design=spec["scenario_design"]
         )
         reconstructed = freeze_repeat(
             reconstructed,
@@ -352,7 +354,7 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
             factorial=design.get("factorial", False),
             reader=reader,
             quick=design.get("quick", False),
-            **({"scenario_design": "emergency-v3"} if study else {}),
+            scenario_design=spec["scenario_design"],
         )
         reconstructed["counts_as_formal_experiment"] = study
         expected, cells = reconstructed["profiles"], reconstructed["task_condition_profiles"]

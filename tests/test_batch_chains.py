@@ -1247,5 +1247,11 @@ def test_freeze_resolves_legacy_design_options():
     )
     assert bc.design_options(None, ["--scenario-design", "emergency-v3"]) == ("emergency-v3", [])
     assert bc.design_options(None, []) == ("emergency-v3", [])
+    assert bc.design_options(None, ["--scenario-design", "emergency-v4"]) == ("emergency-v4", [])
+    assert bc.design_options("emergency-v4", ["--scenario-design=emergency-v4"]) == ("emergency-v4", [])
+    with pytest.raises(ValueError, match="one ED scenario"):
+        bc.design_options("emergency-v3", ["--scenario-design", "emergency-v4"])
+    with pytest.raises(ValueError, match="one ED scenario"):
+        bc.design_options("emergency-v2", [])
     with pytest.raises(ValueError, match="one ED scenario"):
         bc.design_options("emergency-v3", ["--scenario-design", "emergency-v2"])
