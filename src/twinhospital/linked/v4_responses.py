@@ -74,8 +74,10 @@ of heading). An item has the fields of its heading, with cites.
 
 Review the current draft item by item. Use its cites to read the source text in the evidence table. Check that
 each item says what its cited evidence says (values and units, denial versus finding, patient versus
-relative), that nothing important in your evidence is missing, and that the Assessment matches your
-recorded diagnoses. All displayed items will be retained automatically. If the draft is ready, return accept.
+relative), that nothing important in your evidence is missing, and that the Assessment reasoning supports
+your recorded diagnoses. The recorded diagnoses, their codes and problem IDs are fixed at this step: edit the
+reasoning text, not the code. If you disagree with a recorded diagnosis, say so in reason instead of
+revising items to change it. All displayed items will be retained automatically. If the draft is ready, return accept.
 Use add once per missing fact; use replace or delete for the displayed item that needs changing.
 If one item needs correction, send one change. finalized=true
 confirms the changed version after it is saved and read back; use finalized=false when further clinical

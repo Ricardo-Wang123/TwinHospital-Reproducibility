@@ -36,6 +36,15 @@ def check_golden(name, actual):
 def test_all_cited_encounters(tmp_path, label, conditions):
     run, _, _ = run_profile(tmp_path, label, conditions, RoleActors(CitedRole), scenario_design=emergency.DESIGN_V4)
     assert all(v4_checks.execution_checks(run).values())
+    proposal = None
+    for call in run["calls"]:
+        obs = call["observation"]
+        if "prescribing_record" in obs:
+            assert obs["consultation"] and "consultation" not in obs["clinical_context"]
+            if proposal is not None:
+                assert obs["physician_initial_reason"] == proposal["reason"]
+        if call["role"] == "doctor" and call["response"].get("action") == "propose_medication_names":
+            proposal = call["response"]
     check_golden(label, golden_parts(run))
 
 

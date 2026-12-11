@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 
 from tests.support.cited_notes import run_cited
-from twinhospital.linked import v4_checks
+from twinhospital.linked import soap_visit, v4_checks
 
 
 @pytest.fixture(scope="module")
@@ -67,3 +67,29 @@ def test_missing_review_and_signed_version_do_not_pass(completed):
     run["artifacts"]["medication_name_versions"] = []
     checks = v4_checks.execution_checks(run)
     assert not checks["review_changes_applied"] and not checks["signed_names_cite_evidence"]
+
+
+@pytest.mark.parametrize(
+    ("role", "field"),
+    [
+        ("pharmacist", "ed_results"),
+        ("pharmacist", "current_encounter_measurements"),
+        ("patient", "current_encounter_measurements"),
+        ("preconsult_ai", "ed_results"),
+    ],
+)
+def test_objective_record_delivery_is_checked_by_role(completed, role, field):
+    run = deepcopy(completed)
+    obs = next(c["observation"] for c in run["calls"] if c["role"] == role)
+    if role == "pharmacist":
+        del obs["clinical_context"][field]
+    else:
+        obs[field] = run["artifacts"][field]
+    assert not soap_visit.execution_checks(run)["objective_record_shown"]
+
+
+def test_release_evidence_identifies_the_interviewing_physician(completed):
+    run = deepcopy(completed)
+    end = next(e for e in run["events"] if e["event"] == "interview_ended")
+    end["physician_call"] = next(c["sequence"] for c in run["calls"] if c["role"] == "patient")
+    assert not soap_visit.execution_checks(run)["reassessment_released_before_diagnosis"]

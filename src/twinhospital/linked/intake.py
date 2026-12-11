@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from twinhospital.linked import ed_allergy_review as allergies
+from twinhospital.linked.emergency import DESIGN_V4
 from twinhospital.linked.file_lock import acquire_exclusive
 
 SHARED_REPORT_POLICY = "frozen_patient_intake_report_v1"
@@ -85,9 +86,10 @@ def patient_answer(observation, response):
     identifiers = response.get("expressed_fact_ids")
     selected = list(memory.values()) if observation.get("complete_patient_account") else _select(memory, identifiers)
     allergy_mode = observation.get("allergy_dialogue")
+    cited = observation.get("scenario_design") == DESIGN_V4
     allergy_fact = next((fact for fact in memory.values() if fact.get("topic") == allergies.PATIENT_TOPIC), None)
     if allergy_mode in {"question", "reaction", "volunteer"} and allergy_fact:
-        if allergy_mode in {"reaction", "volunteer"}:
+        if allergy_mode == "volunteer" or (allergy_mode == "reaction" and not cited):
             selected = [allergy_fact]
         elif allergy_fact not in selected:
             selected.append(allergy_fact)
@@ -116,7 +118,7 @@ def patient_answer(observation, response):
         or (allergy_mode == "question" and not allergies.MEDICATION_HISTORY_QUESTION.search(observation["question"]))
     )
     unanswered = (
-        (response.get("unanswered") is True and not prompted_allergy)
+        (response.get("unanswered") is True and (not prompted_allergy or (cited and allergy_mode != "volunteer")))
         or not facts
         or unsupported
         or any(fact["status"] == "unknown" for fact in facts)

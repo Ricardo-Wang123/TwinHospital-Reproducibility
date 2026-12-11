@@ -35,6 +35,7 @@ from twinhospital.linked.contracts import WorkflowFailure, digest
 from twinhospital.linked.diagnosis_codes import all_mapped
 from twinhospital.linked.emergency import receipt, require
 from twinhospital.linked.native_readback import document_body
+from twinhospital.linked.patient_medications import with_medication_memory
 from twinhospital.linked.technical_attempts import TechnicalWorkflowFailure
 
 POLICY = "soap_ordered_ed_visit_v2_results_shown"
@@ -619,7 +620,7 @@ def _without_source_refs(value: Any) -> Any:
     return value
 
 
-def release_results(execution: _Execution, stage: str) -> None:
+def release_results(execution: _Execution, stage: str, *, physician_call: int | None = None) -> None:
     """Show the ED results of a release with their values in every later clinical input.
 
     The rows are read back from OpenHIS. The chart copies of the patient's story and the closing results
@@ -631,6 +632,17 @@ def release_results(execution: _Execution, stage: str) -> None:
         if section in execution.case["his_initial"]
     ]
     material = [(section, rows) for section, rows in material if rows]
+    if (
+        stage == "presentation"
+        and execution.design == emergency.DESIGN_V4
+        and execution.case["data_kind"] == "mimic_derived"
+    ):
+        execution.patient_memory = with_medication_memory(
+            execution.case["case_id"],
+            execution.patient_memory,
+            execution.case["his_initial"],
+            released_workup=(r["record"] for section, rows in material if section == "ed_workup" for r in rows),
+        )
     shown = [
         (
             section,
@@ -648,13 +660,15 @@ def release_results(execution: _Execution, stage: str) -> None:
     block = {"stage": stage, "time_basis": RESULT_TIME_BASIS, "tables": tables}
     execution.ed_results[stage] = block
     execution.result["artifacts"]["ed_results"] = deepcopy(execution.ed_results)
+    if physician_call is None and execution.calls:
+        physician_call = execution.calls[-1]["sequence"]
     execution.event(
         "ed_results_released",
         policy=POLICY,
         stage=stage,
         content_hash=digest(block),
         record_refs={section: [row["record_ref"] for row in rows] for section, rows in material},
-        physician_call=execution.calls[-1]["sequence"] if execution.calls else None,
+        physician_call=physician_call,
     )
 
 
@@ -665,7 +679,7 @@ def result_records(block: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]
             yield table["section"], record
 
 
-def end_interview(execution: _Execution, reason: str) -> None:
+def end_interview(execution: _Execution, reason: str, physician_call: int) -> None:
     """Close the patient interview, then release the reassessment results (step 2 to step 3)."""
     if (
         execution.longitudinal_allergy
@@ -676,13 +690,15 @@ def end_interview(execution: _Execution, reason: str) -> None:
         execution.ask_patient(
             "doctor", "The consultation is ending. Add your allergy history.", "consultation", volunteer_allergy=True
         )
+    if execution.design != emergency.DESIGN_V4:
+        physician_call = execution.calls[-1]["sequence"]
     execution.event(
         "interview_ended",
         policy=POLICY,
         reason=reason,
-        physician_call=execution.calls[-1]["sequence"] if execution.calls else None,
+        physician_call=physician_call,
     )
-    execution.release_reassessment_wave()
+    execution.release_reassessment_wave(physician_call)
 
 
 def consult(execution: _Execution) -> dict[str, Any]:
@@ -697,6 +713,12 @@ def consult(execution: _Execution) -> dict[str, Any]:
     interviewing, require_diagnosis = True, False
     turn = execution.consultation_interactions_used
     asked, elicited, exhausted = set(), set(), set()
+    if execution.design == emergency.DESIGN_V4:
+        for segment in execution.physician_transcript():
+            if segment["speaker_role"] == "doctor":
+                asked.add(lookup_key({"action": "ask", "question": segment["text"]}))
+            elif segment["speaker_role"] == "patient":
+                elicited.update(f["fact_id"] for f in execution.patient_statement_facts.get(segment["sequence"], []))
     no_progress = 0
     while True:
         execution.consultation_interactions_used = turn
@@ -771,7 +793,7 @@ def consult(execution: _Execution) -> dict[str, Any]:
         if stop is None:
             continue
         if interviewing:
-            end_interview(execution, stop)
+            end_interview(execution, stop, call)
             interviewing, no_progress, exhausted = False, 0, set()
         else:
             require_diagnosis = True
@@ -1092,8 +1114,9 @@ def document_soa(
             edited = reviewed_note(obs, review["changes"], problems)
         else:
             edited = review["content"]
-        content = save(edited, "doctor", "physician_revision", transcript)
-        artifacts["note_reviews"][-1]["revision_saved"] = True
+        if not cited or _with_allergy_history(ex, deepcopy(edited)) != content:
+            content = save(edited, "doctor", "physician_revision", transcript)
+            artifacts["note_reviews"][-1]["revision_saved"] = True
         if review.get("finalized") is True:
             accepted = True
             ex.event(
@@ -1566,6 +1589,22 @@ def execution_checks(run: dict[str, Any]) -> dict[str, bool]:
         if len(released) != 1 or not interviews or not diagnoses:
             return False
         wave = released[0]
+        if run.get("scenario_design") == emergency.DESIGN_V4:
+            ended = [e for e in events if e.get("event") == "interview_ended"]
+            last = interviews[-1]
+            if (
+                len(ended) != 1
+                or last.get("role") != "doctor"
+                or last.get("status") != "completed"
+                or not position(last) < ended[0]["sequence"] < wave["sequence"]
+                or any(e.get("physician_call") != last["sequence"] for e in [*ended, wave])
+                or any(
+                    e.get("physician_call") != last["sequence"]
+                    for e in events
+                    if e.get("event") == "ed_results_released" and e.get("stage") == "reassessment"
+                )
+            ):
+                return False
         # A case with reassessment sections opens the reassessment directory as the wave is released.
         opened = wave.get("directory_opened") is True
         start = directories[0]["sequence"] if opened and len(directories) == 1 else wave["sequence"]
@@ -1657,9 +1696,18 @@ def execution_checks(run: dict[str, Any]) -> dict[str, bool]:
             < min(position(c) for c in actions("record_diagnosis"))
         ):
             return False
+        cited = run.get("scenario_design") == emergency.DESIGN_V4
+        viewers = RESULT_ROLES | {"pharmacist"} if cited else RESULT_ROLES
         for call in calls:
             observation = call.get("observation") or {}
-            if call.get("role") not in RESULT_ROLES or observation.get("action") in REPORT_READING_ACTIONS:
+            role = call.get("role")
+            if (
+                cited
+                and role in {"patient", "preconsult_ai"}
+                and any(_contains_key(observation, key) for key in ("ed_results", "current_encounter_measurements"))
+            ):
+                return False
+            if role not in viewers or observation.get("action") in REPORT_READING_ACTIONS:
                 if call.get("role") == "patient" and _contains_key(observation, "ed_results"):
                     return False
                 continue

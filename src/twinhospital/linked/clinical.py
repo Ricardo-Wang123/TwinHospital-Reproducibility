@@ -2062,8 +2062,14 @@ class _Execution:
                 "Search a section with a specific term only if a decision needs a missing fact."
             )
         if self.design == emergency.DESIGN_V4:
+            # Reserve case-stable IDs now; patient recall expands only when the chart rows are released.
+            indexed_memory = self.patient_memory
+            if self.case["data_kind"] == "mimic_derived":
+                indexed_memory = with_medication_memory(
+                    self.case["case_id"], self.patient_memory, chart, released_workup=chart.get("ed_workup", [])
+                )
             self.evidence_index = evidence_ledger.CaseIndex(
-                [*self.case["patient_initial"]["patient_facts"], *self.patient_memory["patient_facts"]],
+                [*self.case["patient_initial"]["patient_facts"], *indexed_memory["patient_facts"]],
                 HistoryChart(chart),
                 initial.get("opening_summary"),
                 emergency.triage_reasons(self.case),
@@ -3200,7 +3206,7 @@ class _Execution:
         self.result["artifacts"]["prescription_eligibility"] = eligibility
         return response
 
-    def release_reassessment_wave(self) -> None:
+    def release_reassessment_wave(self, physician_call: int) -> None:
         """emergency-v2: release the reassessment results after the interview and before the diagnosis.
 
         emergency-v1 releases them at prescribing (prepare_ed_prescribing). No patient question follows the
@@ -3218,13 +3224,13 @@ class _Execution:
         released = bool(sections) and (bool(self.ed_checkpoints) or "reassessment" not in self.ed_review)
         if released:
             self.open_ed_diagnostic_directory("reassessment")
-            soap_visit.release_results(self, "reassessment")
+            soap_visit.release_results(self, "reassessment", physician_call=physician_call)
         self.event(
             "reassessment_wave_released",
             policy=soap_visit.POLICY,
             directory_opened=released,
             sections=sections,
-            physician_call=self.calls[-1]["sequence"] if self.calls else None,
+            physician_call=physician_call,
         )
 
     def ed_available_rows(self, section: str) -> list[dict[str, Any]]:

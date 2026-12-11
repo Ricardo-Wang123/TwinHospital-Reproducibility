@@ -720,6 +720,8 @@ def prescribing_context(
         context["physician_initial_medication_names"] = decision_names(proposal)
         if "medications" in proposal:
             context["physician_initial_medications"] = deepcopy(proposal["medications"])
+        if execution.design == DESIGN_V4:
+            context["physician_initial_reason"] = proposal["reason"]
     if condition.model_family:
         advice = choose(
             execution,

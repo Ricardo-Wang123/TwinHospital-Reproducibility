@@ -45,7 +45,7 @@ def prepare_call(ex: _Execution, obs, role):
         ("write_brief", "clinical_brief", "BR"),
         ("dictate_addendum", "clinical_addendum", "AD"),
     ):
-        if obs.get(field) is not None or (role == "doctor" and any(ref.startswith(prefix) for ref in review_cites)):
+        if obs.get(field) is not None or (role == "doctor" and draft):
             call = next(
                 (c for c in reversed(ex.calls) if c["observation"]["action"] == request and c["status"] == "completed"),
                 None,
@@ -54,6 +54,9 @@ def prepare_call(ex: _Execution, obs, role):
                 dictations.append((prefix, field, call["response"]["content"]["items"], call["evidence_ledger"]))
     confirmed = None
     if "prescribing_record" in obs:
+        context = obs["clinical_context"]
+        if "consultation" in context and context["consultation"] == obs.get("consultation"):
+            del context["consultation"]
         if obs.get("assigned_problem") and not assessment_problem_id(
             soap_visit.ASSIGNED_PROBLEM_ID, problems, obs["assigned_problem"]
         ):
@@ -72,7 +75,6 @@ def prepare_call(ex: _Execution, obs, role):
         obs,
         ex.patient_statement_facts,
         dictations=dictations,
-        review_cites=review_cites,
         confirmed=confirmed,
         mixed=evidence_ledger.mixed_unknown_turns(ex.calls, ex.events),
     )
@@ -86,6 +88,11 @@ def prepare_call(ex: _Execution, obs, role):
             signature = ',disposition:{code:"admit"|"discharge",reason:string}'
         shape = f"Return {{action:'{action}',medications:[{{{fields}}}]{signature},reason:string}}. "
         shape += "Use exact catalogue names and search the formulary when needed. "
+        if action == "propose_medication_names" and "physician_initial_medication_names" in obs:
+            shape += (
+                "Review the physician selection in physician_initial_medications and its reason in "
+                "physician_initial_reason on your own assessment: keep, drop or replace names, and say why. "
+            )
         if action == "sign_medication_names":
             shape += "Address any pharmacist return. Review a specific chart record when that action is available. "
         extra = obs["required_response"]["shape_description"].replace(soap_visit.CONTRACTS[action], shape)

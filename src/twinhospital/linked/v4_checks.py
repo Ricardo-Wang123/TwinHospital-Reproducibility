@@ -212,10 +212,14 @@ def review_changes_applied(run):
                 if not (confirmed or rewrite):
                     return False
                 continue
-            if record["revision_saved"] is not True:
-                return False
             expected = v4_responses.reviewed_note(obs, response["changes"], problems)
             confirmed = response["finalized"] is True
+            if record["revision_saved"] is False:
+                if current is None or any(current.get(k) != v for k, v in expected.items()):
+                    return False
+                continue
+            if record["revision_saved"] is not True:
+                return False
         stored = versions[version]
         version += 1
         current = stored["content"]

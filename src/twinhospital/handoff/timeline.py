@@ -138,6 +138,7 @@ PROSE_KEYS = frozenset(
         "pharmacist_return",
         "physician_initial_medication_names",
         "physician_initial_medications",
+        "physician_initial_reason",
         "prescribing_clarifications",
         "previous_draft",
         "prior_signed_disposition",

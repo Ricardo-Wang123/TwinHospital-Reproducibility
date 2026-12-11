@@ -297,3 +297,116 @@ def test_assigned_diagnosis_needs_a_recorded_assessment(tmp_path, matches):
         assert run["status"] == "incomplete_clinical_decision", run.get("failure_reason")
         assert not run["artifacts"].get("approved_medication_names")
         assert all("ed_prescribing_target" not in c["observation"] for c in run["calls"])
+
+
+def test_opening_followup_is_already_answered(tmp_path):
+    class RepeatFollowup(CitedRole):
+        def respond(self, observation):
+            if observation["action"] == "interview":
+                return {
+                    "action": "ask",
+                    "question": "Could you describe the symptom?",
+                    "recipient": "patient",
+                    "question_purpose": "diagnostic",
+                }
+            return super().respond(observation)
+
+    run, _, _ = run_cited(tmp_path, actors=RoleActors(RepeatFollowup))
+    asked = [c for c in run["calls"] if c["observation"].get("question") == "Could you describe the symptom?"]
+    assert len(asked) == 1
+    last = next(c for c in run["calls"] if c["observation"]["action"] == "interview")
+    end = next(e for e in run["events"] if e["event"] == "interview_ended")
+    assert end["reason"] == "no_new_information" and end["physician_call"] == last["sequence"]
+
+
+@pytest.mark.parametrize("mode", ["question", "reaction"])
+def test_mixed_allergy_reply_keeps_uncertainty_and_other_facts(mode):
+    from twinhospital.linked.intake import patient_answer
+
+    facts = [
+        {"fact_id": "s", "topic": "symptom", "value": "I feel dizzy."},
+        {"fact_id": "a", "topic": "allergy_history", "value": "I react to latex."},
+    ]
+    obs = {
+        "scenario_design": emergency.DESIGN_V4,
+        "allergy_dialogue": mode,
+        "question": "What reactions do you get, and when did the dizziness begin?",
+        "patient_memory": {"patient_facts": facts},
+    }
+    reply = patient_answer(obs, {"expressed_fact_ids": ["s"], "unanswered": True})
+    assert reply["expressed_fact_ids"] == ["s", "a"] and reply["unanswered"]
+    assert reply["text"].endswith("I don't know.")
+
+
+def test_released_home_medication_reaches_patient_and_ledger(tmp_path, monkeypatch):
+    from tests.support import workflows
+    from tests.support.encounters import soap_case
+    from twinhospital.linked.patient_medications import HOME_MEDICATION
+
+    def medication_case(directory):
+        case = soap_case(directory)
+        case["his_initial"]["ed_workup"].append(
+            {
+                "kind": "home_medication_history",
+                "display": "Fixture daily medicine",
+                "source_kind": "ed.medrecon",
+                "source_ref": "src_" + "9" * 24,
+                "time": {"recorded_offset_hours": 0.1},
+            }
+        )
+        return case
+
+    class Recall(CitedRole):
+        def respond(self, observation):
+            if observation["action"] == "answer":
+                meds = [
+                    f["fact_id"]
+                    for f in observation["patient_memory"]["patient_facts"]
+                    if f["topic"] == HOME_MEDICATION
+                ]
+                if meds:
+                    return {"action": "answer", "expressed_fact_ids": meds, "unanswered": False}
+            return super().respond(observation)
+
+    monkeypatch.setattr(workflows, "soap_case", medication_case)
+    run, _, _ = run_cited(tmp_path, actors=RoleActors(Recall))
+    answers = [c for c in run["calls"] if c["role"] == "patient"]
+    intake = next(c for c in answers if c["phase"] == "preconsult_collection")
+    assert all(f["topic"] != HOME_MEDICATION for f in intake["observation"]["patient_memory"]["patient_facts"])
+    call = next(c for c in answers if c["phase"] == "consultation")
+    med = next(f for f in call["response"]["source_facts"] if f["topic"] == HOME_MEDICATION)
+    doc = next(c for c in run["calls"] if c["observation"]["action"] == "document")
+    assert any(doc["evidence_ledger"]["keys"].get(e["id"]) == med["fact_id"] for e in doc["observation"]["evidence"])
+
+
+def test_review_restores_an_omitted_brief_item_and_skips_noop_writes(tmp_path):
+    class BriefReview(CitedRole):
+        def respond(self, observation):
+            if observation["action"] == "finalize_note":
+                rounds = len(observation["previous_review_index"])
+                return {
+                    "decision": "revise",
+                    "reason": "Include the dictated symptom once.",
+                    "finalized": rounds >= 2,
+                    "changes": [
+                        {
+                            "action": "add",
+                            "heading": "History of Present Illness",
+                            "new": {"kind": "finding", "text": "Dizziness.", "cites": ["BR2"]},
+                        }
+                    ],
+                }
+            response = super().respond(observation)
+            if observation["action"] == "write_brief":
+                items = response["content"]["items"]
+                items.append({"text": "Dizziness.", "cites": items[0]["cites"]})
+            return response
+
+    run, _, _ = run_cited(tmp_path, "brief_to_note", actors=RoleActors(BriefReview))
+    reviews = run["artifacts"]["note_reviews"]
+    assert [(r["reviewed_version"], r["revision_saved"], r["finalized"]) for r in reviews] == [
+        (1, True, False),
+        (2, False, False),
+        (2, False, True),
+    ]
+    assert run["artifacts"]["confirmed_soa_note"]["version"] == 2

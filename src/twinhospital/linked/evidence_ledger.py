@@ -182,9 +182,20 @@ class EvidenceTable:
         ):
             block = opening.get(field) or {}
             header = {
-                k: block[k] for k in ("status", "record_label", "patient_report", "prior_documentation") if k in block
+                k: block[k]
+                for k in (
+                    "status",
+                    "record_label",
+                    "source_record_status",
+                    "reconciliation_status",
+                    "source_kind",
+                    "as_of_offset_hours",
+                    "patient_report",
+                    "prior_documentation",
+                )
+                if k in block
             }
-            if header:
+            if header and field != "prior_working_assessment":
                 self.chart_row(self.index.headers.get(section), field, header)
             for i, row in enumerate(block.get("entries") or []):
                 ref = row.get("record_ref") or (
@@ -243,7 +254,7 @@ def unknown_turn(turn, mixed):
     )
 
 
-def build_table(index, observation, statement_facts, *, dictations=(), review_cites=None, confirmed=None, mixed=()):
+def build_table(index, observation, statement_facts, *, dictations=(), confirmed=None, mixed=()):
     table = EvidenceTable(index)
     context = observation.get("clinical_context") or observation
     for i, reason in enumerate((observation.get("triage_record") or {}).get("recorded_reasons") or []):
@@ -277,8 +288,7 @@ def build_table(index, observation, statement_facts, *, dictations=(), review_ci
     for prefix, source, items, parents in dictations:
         for i, item in enumerate(items, 1):
             identifier = f"{prefix}{i}"
-            if observation.get(source) is not None or review_cites is None or identifier in review_cites:
-                table.derived(identifier, source, item["text"], item["cites"], parents)
+            table.derived(identifier, source, item["text"], item["cites"], parents)
     if confirmed is not None:
         sections, problems, parents = confirmed
         for _, heading, item in iter_items(sections, problems):

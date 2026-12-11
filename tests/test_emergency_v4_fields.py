@@ -75,6 +75,25 @@ def test_case_ids_ignore_release_and_dialogue_order():
             ledger.resolve("S1", bad)
 
 
+def test_opening_medication_status_keeps_its_source_and_cutoff():
+    chart = HistoryChart(soap_case(FormularyDirectory(catalogue()))["his_initial"])
+    opening = {
+        "medications": {
+            "status": "unknown",
+            "record_label": "No medication record",
+            "source_record_status": "not_documented_by_opening",
+            "as_of_offset_hours": 0,
+            "source_kind": "Fictional admission chart",
+        }
+    }
+    record = ledger.build_table(
+        ledger.CaseIndex([], chart), {"hospital_history": {"initial_view": {"opening_summary": opening}}}, {}
+    )
+    (row,) = record["entries"]
+    assert row["source"] == "medications" and "not_documented_by_opening" in row["text"]
+    assert "as of offset hours: 0" in row["text"] and "Fictional admission chart" in row["text"]
+
+
 @pytest.mark.parametrize(
     ("heading", "item", "text"),
     [
