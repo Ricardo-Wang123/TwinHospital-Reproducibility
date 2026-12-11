@@ -1,22 +1,23 @@
 """ED journal durability and replay, using only fictional values."""
 
-from copy import deepcopy
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, ExitStack
 import base64
 import fcntl
 import json
 import os
 import random
 import zlib
-from pathlib import Path
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
+from copy import deepcopy
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
-from twinhospital.linked.continuation import EncounterDeferred, JournaledEncounterContinuation as Journal
+from twinhospital.linked.continuation import EncounterDeferred
+from twinhospital.linked.continuation import JournaledEncounterContinuation as Journal
 from twinhospital.linked.provider import ModelCallError
 
 
@@ -405,11 +406,11 @@ def test_interruption_resolution_and_recorded_parse_error_survive_resume(tmp_pat
 
 
 def test_fictional_soap_encounter_replays_every_call_and_closure(tmp_path, monkeypatch):
+    from test_medication_names import MODELS, catalogue
+    from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, soap_case
     from twinhospital.linked.clinical import LinkedEncounterRunner
     from twinhospital.linked.formulary_search import FormularyDirectory
     from twinhospital.linked.linked_acceptance import linked_profiles
-    from test_medication_names import MODELS, catalogue
-    from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, soap_case
 
     directory = FormularyDirectory(catalogue())
     profiles, _ = linked_profiles(MODELS["tool_models"], factorial=True, scenario_design="emergency-v3")

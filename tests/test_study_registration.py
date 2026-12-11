@@ -3,20 +3,21 @@
 The files below are inert fictional metadata. No source patient, endpoint or HIS is used.
 """
 
+import json
 from copy import deepcopy
 from pathlib import Path
-import json
 from types import SimpleNamespace
 
 import pytest
 
+from test_provider_profile import profile
 from twinhospital.handoff.run import RunConfig
-from twinhospital.linked import batch_recovery, study_registration as study
+from twinhospital.linked import batch_recovery
+from twinhospital.linked import study_registration as study
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.linked_acceptance import freeze_design, summarize_gate
 from twinhospital.linked.native_partition import NativePartitionPlan
 from twinhospital.linked.provider import check_data_policy
-from test_provider_profile import profile
 from twinhospital.tools.batch_chains import frozen_bundle, new_part, part_routes
 
 
@@ -298,9 +299,11 @@ def configured_part(s, monkeypatch, before_registration=None):
     parsers. Dispatches nothing. ``before_registration`` may change the fictional release first."""
     import shutil
     import sys
-    from twinhospital.handoff import inputs, prepare_synthetic_ed as fictional
+
+    from twinhospital.handoff import inputs
+    from twinhospital.handoff import prepare_synthetic_ed as fictional
     from twinhospital.handoff.mimic_formulary import fixture as product_fixture
-    from twinhospital.linked.formulary_search import FILENAME, FormularyDirectory, NAME_SYSTEM
+    from twinhospital.linked.formulary_search import FILENAME, NAME_SYSTEM, FormularyDirectory
 
     plan = study.read(s.plan)
     part = plan["parts"][0]
@@ -416,6 +419,7 @@ def configured_part(s, monkeypatch, before_registration=None):
 def test_pack_configure_and_runner_dry_run_via_normal_cli(server, monkeypatch, capsys):
     """Execute the real CLI parsers with fictional cases and inert native assets; dispatch nothing."""
     import sys
+
     from twinhospital.linked import run_batch
 
     s = server
@@ -690,6 +694,7 @@ def test_a_registered_amendment_release_runs_only_its_declared_recovery(server, 
 def test_registered_amendment_recovery_through_the_normal_cli(server, tmp_path, monkeypatch, capsys):
     """plan-recovery --amendment and the runner's dry run from the amendment release, as the server runs them."""
     import sys
+
     from twinhospital.handoff import run as handoff
     from twinhospital.linked import run_batch
 

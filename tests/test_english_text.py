@@ -1,13 +1,12 @@
 """Fixed dialogue, report and fictional case text is English."""
 
-from twinhospital.paths import REPOSITORY_ROOT
 import importlib.util
-from pathlib import Path
 import re
 
 from twinhospital.linked import ed_allergy_review as allergies
 from twinhospital.linked.intake import UNKNOWN_REPLY, intake_summary, patient_answer
 from twinhospital.linked.patient_medications import MEDRECON, with_medication_memory
+from twinhospital.paths import REPOSITORY_ROOT
 
 CJK = re.compile(r"[　-〿㐀-鿿＀-￯]")
 ALLERGY = {

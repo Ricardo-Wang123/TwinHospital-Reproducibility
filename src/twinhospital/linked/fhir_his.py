@@ -1,19 +1,18 @@
 """FHIR R4 operations for the isolated HIS boundary of a TwinHospital encounter."""
 
+import hmac
+import json
+import secrets
 from base64 import b64decode, b64encode
 from contextlib import contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import hmac
-import json
 from pathlib import Path
-import secrets
 from threading import Thread
 
 import requests
 
 from twinhospital.linked.native_his import NativeBlocked, NativeError, NativeRejected, NativeTransportError, digest
-
 
 VERSION = "twinhospital-fhir-r4-7"
 MEDIA_TYPE = "application/fhir+json"
@@ -163,7 +162,7 @@ def operation_definitions():
                     "min": 0,
                     "max": "1",
                     "type": "Attachment",
-                    "documentation": "Names of explicitly null optional local workflow fields; omission and explicit null remain distinguishable.",
+                    "documentation": "Names of explicitly null optional local workflow fields; omission and explicit null remain distinguishable.",  # noqa: E501
                 }
             ]
             + [

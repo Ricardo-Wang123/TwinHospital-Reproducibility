@@ -8,11 +8,11 @@ Credentials go through a private stdin configuration, never process arguments.
 import ipaddress
 import json
 import os
-from pathlib import Path
 import re
 import socket
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from test_batch_recovery import CASES, PROFILES, TECHNICAL, close, closed_batch, saved_run, specification, write
 from twinhospital.handoff.medication_name_results import workflow_anomaly_summary, workflow_halt_summary
 from twinhospital.linked import batch_recovery, continuation, run_batch, technical_attempts
 from twinhospital.linked.assignment_repeat import VERSION as REPEAT_VERSION
@@ -24,7 +25,6 @@ from twinhospital.linked.workflow_events import (
     settled_status,
     terminal_anomaly,
 )
-from test_batch_recovery import CASES, PROFILES, TECHNICAL, close, closed_batch, saved_run, specification, write
 
 FIRST_ANOMALY = "first_classified_terminal_anomaly_per_session"
 OLD = {"technical_attempt_recovery": technical_attempts.POLICY, "app_iii_halt_logging": FIRST_ANOMALY}
@@ -109,7 +109,7 @@ def dispatch(tmp_path, monkeypatch, outcomes, execution_policy, *, plan=None):
         workflow_halt_summary(tmp_path, spec, assignments, {"session_started_at": "pilot"})[0],
         workflow_anomaly_summary(tmp_path, spec, assignments, {"session_started_at": "pilot"}),
     )
-    return {ref["case_id"]: index for ref, index in zip(refs, records)}, stop, calls, events, report
+    return {ref["case_id"]: index for ref, index in zip(refs, records)}, stop, calls, events, report  # noqa: B905
 
 
 def recorded(events):
@@ -275,8 +275,8 @@ def test_a_stopped_model_service_is_an_interruption_under_both_policies():
     ],
 )
 def test_the_provider_reason_code_tells_an_unusable_response_from_a_failed_service(tmp_path, reply, reason, code):
-    from twinhospital.linked.provider import BudgetedTransport, BudgetLedger, ModelCallError
     from test_provider_profile import HTTP, profile
+    from twinhospital.linked.provider import BudgetedTransport, BudgetLedger, ModelCallError
 
     class Replies(HTTP):
         def post(self, url, **kwargs):
@@ -316,12 +316,12 @@ def test_the_provider_reason_code_tells_an_unusable_response_from_a_failed_servi
 
 
 def test_a_run_records_the_reason_code_of_the_model_call_that_ended_it(tmp_path):
+    from test_medication_names import MODELS, RecordedRole, catalogue
     from twinhospital.linked.clinical import LinkedEncounterRunner
     from twinhospital.linked.formulary_search import FormularyDirectory
     from twinhospital.linked.linked_acceptance import linked_profiles
     from twinhospital.linked.provider import ModelCallError
     from twinhospital.linked.scenario_design import EMERGENCY_V3
-    from test_medication_names import MODELS, RecordedActors, RecordedHIS, RecordedRole, catalogue, name_case
 
     class Truncated(RecordedRole):
         def respond(self, observation):
@@ -519,7 +519,7 @@ def test_the_binomial_tail_stays_finite_in_sessions_of_thousands_of_attempts():
     for rate in (0.05, 0.10):
         tails = [binomial_tail(k, n, rate) for k in range(0, n + 1, 50)]
         assert all(0.0 <= tail <= 1.0 for tail in tails)
-        assert all(later <= earlier + 1e-9 for earlier, later in zip(tails, tails[1:]))
+        assert all(later <= earlier + 1e-9 for earlier, later in zip(tails, tails[1:]))  # noqa: B905
         # P(X >= k) = 1 - P(n - X >= n - k + 1), where n - X ~ Binomial(n, 1 - rate).
         for k in range(round(n * rate) - 60, round(n * rate) + 61, 10):
             assert isclose(

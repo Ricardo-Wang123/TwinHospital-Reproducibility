@@ -2,10 +2,10 @@
 
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
-from twinhospital.linked.native_observation import IsolatedObservationDB, TABLES, q
+from twinhospital.linked.native_observation import TABLES, IsolatedObservationDB, q
 
 
 def old_snapshot(db, scope):
@@ -52,7 +52,7 @@ def compare(db):
             SELECT jsonb_build_object('patient_id',patient_id::text,'encounter_id',id::text) AS scope FROM public.adm_encounter
             UNION SELECT jsonb_build_object('patient_id',id::text) FROM public.adm_patient
             UNION SELECT jsonb_build_object('patient_id',patient_id::text) FROM public.adm_encounter WHERE patient_id IS NOT NULL
-        ) s""")
+        ) s""")  # noqa: E501
     equal, differing_tables = 0, set()
     for scope in scopes:
         old, new = old_snapshot(db, scope), db.snapshot(scope)

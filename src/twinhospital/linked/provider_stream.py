@@ -4,10 +4,10 @@ The private evidence retains exact final/reasoning channels, usage, a hash of
 received data events and timing. No token stream is printed or acted upon.
 """
 
-from copy import deepcopy
 import hashlib
 import json
 import time
+from copy import deepcopy
 
 import requests
 

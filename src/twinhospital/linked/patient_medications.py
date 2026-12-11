@@ -4,7 +4,6 @@ import re
 
 from twinhospital.linked.contracts import digest
 
-
 RECALL_WINDOW_HOURS = 90 * 24
 HOME_MEDICATION = "reconciled_home_medication"
 PRIOR_MEDICATION = "prior_discharge_medication"

@@ -8,9 +8,9 @@ request, the window holds no committed row, the rows in its scope equal the snap
 and enough time has passed for a late commit. Anything else stays quarantined for a person.
 """
 
-from datetime import datetime, timezone
 import fcntl
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 from twinhospital.linked.batch_observation import capture_summary, deployment_metadata
@@ -101,7 +101,7 @@ def reconcile_batch(batch_root, specification, db, *, now=None):
     if not expected or deployment_metadata(db.deployment_dir)["source_hashes"] != expected:
         raise ValueError("The OpenHIS deployment differs from the one that ran the batch.")
     session = meta["session_id"]
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     with (root / "batch.lock").open("a") as lock:
         # Fails at once while a runner still holds the batch.
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

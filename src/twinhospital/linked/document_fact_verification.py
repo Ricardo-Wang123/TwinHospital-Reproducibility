@@ -7,7 +7,6 @@ from twinhospital.linked import chart_projection, emergency
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.intake import _fact_text, intake_summary
 
-
 # v2.1: a citation needs no space before "|", and a fact cited again with or without
 # its recording time counts as a repeat instead of a second supported line.
 POLICY = "document_fact_verification_v2.1"

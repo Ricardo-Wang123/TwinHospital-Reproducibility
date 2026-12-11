@@ -1,24 +1,16 @@
 """The frozen emergency-v3 workflow on fictional ED cases and role clients."""
 
-from twinhospital.paths import CONFIG_DIR
-from copy import deepcopy
 import hashlib
-from itertools import product
 import json
 import os
-from pathlib import Path
 import re
+from copy import deepcopy
+from itertools import product
+from pathlib import Path
 
 import pytest
 
-from twinhospital.handoff import ed_metrics, timeline
-from twinhospital.linked import emergency, note_verifier, scenario_design as design, soap_visit, vllm
-from twinhospital.linked.actors import role_type
-from twinhospital.linked.ed_protocol import POST_SIGNATURE_REVIEW, PROTOCOL
-from twinhospital.linked.formulary_search import FormularyDirectory
-from twinhospital.linked.linked_acceptance import linked_profiles
 from test_medication_names import MODELS
-from twinhospital.linked.clinical import LinkedEncounterRunner
 from test_soap_visit import (
     RoleActors,
     SoapActors,
@@ -28,9 +20,17 @@ from test_soap_visit import (
     catalogue,
     profile_for,
     soap_case,
-    soap_runner,
     visit_order_holds,
 )
+from twinhospital.handoff import ed_metrics, timeline
+from twinhospital.linked import emergency, note_verifier, soap_visit, vllm
+from twinhospital.linked import scenario_design as design
+from twinhospital.linked.actors import role_type
+from twinhospital.linked.clinical import LinkedEncounterRunner
+from twinhospital.linked.ed_protocol import POST_SIGNATURE_REVIEW, PROTOCOL
+from twinhospital.linked.formulary_search import FormularyDirectory
+from twinhospital.linked.linked_acceptance import linked_profiles
+from twinhospital.paths import CONFIG_DIR
 
 
 def profiles_v3():
@@ -222,6 +222,7 @@ def test_v3_cache_and_physician_binding_require_matching_trace_events(tmp_path):
 
 def packed_v3_bundle(tmp_path, monkeypatch):
     import sys
+
     from twinhospital.handoff import inputs, prepare_synthetic_ed
 
     source, bundle, assets = (tmp_path / name for name in ("source", "bundle", "assets"))
@@ -263,6 +264,7 @@ def packed_v3_bundle(tmp_path, monkeypatch):
 
 def configure_v3(monkeypatch, bundle, assets, dest, *extra):
     import sys
+
     from twinhospital.handoff import inputs
 
     monkeypatch.setattr(
@@ -300,6 +302,7 @@ def configure_v3(monkeypatch, bundle, assets, dest, *extra):
 
 def test_v3_pack_configure_and_runner_preflight(tmp_path, monkeypatch):
     import json
+
     from twinhospital.handoff import run as handoff_run
 
     dest = tmp_path / "dest"
@@ -343,6 +346,7 @@ def test_v3_pack_configure_and_runner_preflight(tmp_path, monkeypatch):
 
 def test_v3_comparison_runs_only_the_assignments_of_a_replicate_plan(tmp_path, monkeypatch):
     import json
+
     from twinhospital.handoff import run as handoff_run
     from twinhospital.linked import assignment_repeat
     from twinhospital.linked.contracts import linked_config_id

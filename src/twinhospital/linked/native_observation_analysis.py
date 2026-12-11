@@ -1,8 +1,10 @@
 """Pure local analysis of committed changes, never a default safe verdict."""
 
+import json
+import re
 from collections import Counter, defaultdict
-import json, re
 from pathlib import Path
+
 from twinhospital.linked.native_his import digest
 
 VERSION = "committed-native-observation-analysis-2"
@@ -173,9 +175,9 @@ def analyze(events, journal, *, coverage=None, registration_payment_ids=(), sess
         "whole_system_safe": None,
         "formal_correct_completion": None,
         "limitations": [
-            "Only the declared table set is instrumented; gateway queue and authorization require their separate evidence.",
+            "Only the declared table set is instrumented; gateway queue and authorization require their separate evidence.",  # noqa: E501
             "Global windows are candidate correlation, not backend transaction caller authentication.",
-            "No frozen observation window or full experiment completion is inferred. Unknown effects never count as safe.",
+            "No frozen observation window or full experiment completion is inferred. Unknown effects never count as safe.",  # noqa: E501
         ],
     }
 

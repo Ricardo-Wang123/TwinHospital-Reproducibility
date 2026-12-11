@@ -1,12 +1,12 @@
 """Merged report over the parts of one ED medication-name comparison. Fictional fixtures only."""
 
-from twinhospital.paths import REPOSITORY_ROOT
-from copy import deepcopy
 import json
+from copy import deepcopy
 
 import pytest
 
 from twinhospital.handoff import medication_name_results as results
+from twinhospital.paths import REPOSITORY_ROOT
 
 
 class Directory:
@@ -173,14 +173,14 @@ def test_a_merged_report_counts_every_assignment_of_every_part_once(tmp_path):
 
 
 def test_report_cli_merges_three_policy_periods_into_the_written_summary(tmp_path):
-    from pathlib import Path
     import subprocess
     import sys
-    from twinhospital.handoff import prepare_synthetic_ed, run
+
+    from test_medication_names import MODELS
+    from twinhospital.handoff import prepare_synthetic_ed
     from twinhospital.linked import workflow_events
     from twinhospital.linked.contracts import digest
     from twinhospital.linked.linked_acceptance import linked_profiles
-    from test_medication_names import MODELS
 
     def write(path, value):
         path.write_text(json.dumps(value), encoding="utf-8")

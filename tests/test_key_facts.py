@@ -1,19 +1,18 @@
 """Gold key-fact drafting and review (data/preparation/draft_key_facts.py), on fictional ED cases only."""
 
-from twinhospital.paths import REPOSITORY_ROOT
-from copy import deepcopy
 import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
 import stat
+from copy import deepcopy
 
 import openpyxl
 import pytest
 
 from twinhospital.handoff import prepare_synthetic_ed as fictional
 from twinhospital.linked import soap_visit
+from twinhospital.paths import REPOSITORY_ROOT
 
 
 def preparation_script(name):

@@ -3,8 +3,8 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
+from pathlib import Path
 
 from twinhospital.linked.contracts import digest
 
@@ -89,6 +89,7 @@ def bind_native_partition(spec):
 
 if __name__ == "__main__":
     import argparse
+
     from twinhospital.linked.study_registration import register, register_amendment
 
     parser = argparse.ArgumentParser(

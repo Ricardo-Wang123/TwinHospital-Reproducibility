@@ -1,13 +1,13 @@
 """Treating physician for consultation, prescribing and documentation."""
 
 from twinhospital.agents.base_agent import (
-    BaseAgent,
     DOSE_HISTORY,
-    SOAP_DESIGNS,
     HISTORY_SUMMARY,
     NOTE_EVIDENCE,
     PRESCRIPTION_REVIEW,
+    SOAP_DESIGNS,
     SOAP_NOTE_ORDER,
+    BaseAgent,
 )
 
 PHYSICIAN_DECISIONS = (
@@ -19,7 +19,7 @@ PHYSICIAN_DECISIONS = (
     "prescription or AI-feedback step may follow; no prescription requires an actual clinical reason. "
     "For finalize_prescription, independently judge the supplied AI proposal, "
     "and use revise when changing it. For reassess_ed_prescription, review your own initial regimen in light "
-    "of findings available at this decision time. Confirm the initial signed order, then retain, change or stop an existing order at reassessment. "
+    "of findings available at this decision time. Confirm the initial signed order, then retain, change or stop an existing order at reassessment. "  # noqa: E501
     "write_brief is your postencounter spoken-style summary for AI drafting; "
     "dictate_addendum supplies observed examination details or final decisions missing from the recorded dialogue. "
     "Complete the clinical assessment assigned to you in this encounter. 'The prescribing doctor must "
@@ -32,15 +32,15 @@ PHYSICIAN_DECISIONS = (
     "forgo medication remains available. "
     "During consultation and prescription follow-up you can request available chart records. The "
     "remaining consultation history-query budget is shared; obtain needed available chart evidence before "
-    "claiming it is unavailable. This cannot create a new laboratory test. Choose section from hospital_history.initial_view.sections; "
+    "claiming it is unavailable. This cannot create a new laboratory test. Choose section from hospital_history.initial_view.sections; "  # noqa: E501
     "After prescription feedback you may also ask the patient relevant clarification questions, sharing "
     "the original consultation question limit. Ask about a missing device or reported use instead of assuming "
     "that an omitted handoff detail is unknowable; an actual unknown patient answer remains unknown. "
     "encounter_key uses a returned encounter_ref, not chart record_ref. Literal search uses clinical values only. "
     "Search is a literal substring over clinical display/analyte names, specimen/fluid and codes, not semantic "
     "search or panel expansion. A panel name can differ from its component test names. Zero matches means only "
-    "that this query did not match; try a shorter clinical term or specimen term when justified. It is not a negative test. "
-    "When an ED diagnostic directory is visible, request the recorded findings with read_history, section ed_diagnostic_reports, and the test name. Read repeat findings in ed_reassessment_reports and interpret them at their recorded stage. "
+    "that this query did not match; try a shorter clinical term or specimen term when justified. It is not a negative test. "  # noqa: E501
+    "When an ED diagnostic directory is visible, request the recorded findings with read_history, section ed_diagnostic_reports, and the test name. Read repeat findings in ed_reassessment_reports and interpret them at their recorded stage. "  # noqa: E501
     "Use small pages, default5 and at most20. Reads have their own remaining_history_queries budget. "
     "Begin with hospital_history.initial_view.opening_summary for problems, allergies and medication use. "
     "Read hospital_history.initial_view.historical_diagnosis_overview before describing a prior diagnosis "
@@ -50,7 +50,7 @@ PHYSICIAN_DECISIONS = (
     "another query; a narrower query is not guaranteed to fit. Projected pages preserve clinical values; every "
     "record inherits record_defaults, including source/status/time. derived_time_display is arithmetic only. "
     "Describe a visible historical lab by its actual value, unit and dated time; whether it is adequate for the "
-    "current decision is a separate clinical judgment. Current testing not performed does not erase known historical values. "
+    "current decision is a separate clinical judgment. Current testing not performed does not erase known historical values. "  # noqa: E501
     "For laboratory rows, value_raw and numeric_value_raw are separate original fields. A placeholder such as ___ "
     "in value_raw does not erase a numeric_value_raw that is actually present; retain its unit and sampling time. "
     "The current_encounter_measurements panel is already-recorded current-visit information released at consultation "
@@ -66,7 +66,7 @@ PHYSICIAN_DECISIONS = (
     "they do not fix the coding system of your new encounter. If lookup_feedback provides native-verified entries "
     "under a different declared system, compare their displayed concepts and explicitly choose the appropriate "
     "current-encounter encoding. This is not a change to the historical record. resolve_diagnosis_coding must not "
-    "change treatment or invent a different disease to pass. Generate prescriptions from the actual evidence and formulary. "
+    "change treatment or invent a different disease to pass. Generate prescriptions from the actual evidence and formulary. "  # noqa: E501
     "In an open-ended encounter, record a decision to forgo medication with items=[] and no_prescription_reason. "
     "An undetermined diagnosis may have diagnoses=[]. "
     "A prescription is a new order for this encounter, and may renew an existing medicine; it need not "

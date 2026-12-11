@@ -1,20 +1,20 @@
 """Provider migration tests use only independent fictional messages and mock HTTP."""
 
-from twinhospital.paths import CONFIG_DIR
-from copy import deepcopy
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
-from twinhospital.linked.provider import BudgetedTransport, BudgetLedger, ModelCallError, DataPolicyError
-from twinhospital.linked.provider_profile import VERSION, PROTOCOL, validate
-from twinhospital.linked.json_boundary import POLICY as JSON_POLICY
-from twinhospital.linked.provider_content import POLICY as CONTENT_POLICY
 from twinhospital.linked.camel_provider import BudgetedCamelFactory
 from twinhospital.linked.contracts import paper_conditions
+from twinhospital.linked.json_boundary import POLICY as JSON_POLICY
+from twinhospital.linked.provider import BudgetedTransport, BudgetLedger, DataPolicyError, ModelCallError
+from twinhospital.linked.provider_content import POLICY as CONTENT_POLICY
+from twinhospital.linked.provider_profile import PROTOCOL, VERSION, validate
+from twinhospital.paths import CONFIG_DIR
 
 
 def profile():
@@ -24,7 +24,7 @@ def profile():
         "endpoint": "https://api.example.invalid/v1",
         "credential_scope": {"credential_id": "test-key-binding", "endpoint": "https://api.example.invalid/v1"},
         "role_model": model_names[0],
-        "tool_models": dict(zip(["tool_a", "tool_b"], model_names[1:])),
+        "tool_models": dict(zip(["tool_a", "tool_b"], model_names[1:])),  # noqa: B905
         "pricing_cny_per_million_tokens": {m: [1.0, 2.0] for m in model_names},
         "pricing_evidence": "independent test fixture; not a vendor tariff",
         "max_attempts": 1,
@@ -281,8 +281,10 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(http.calls, [])
 
     def test_vllm_profile_and_transport_attach_per_action_json_schema_and_skip_probe(self):
-        import requests
         from unittest.mock import patch
+
+        import requests
+
         from twinhospital.linked import vllm
 
         template = CONFIG_DIR / "provider.vllm.example.json"
@@ -362,8 +364,10 @@ class ProfileTests(unittest.TestCase):
             BudgetedTransport(bad, ledger, self.root / "bad", key="k")
 
     def test_vllm_chat_drops_unique_items_that_vllm_grammars_reject(self):
-        import requests
         from unittest.mock import patch
+
+        import requests
+
         from twinhospital.linked import vllm
         from twinhospital.linked.contracts import digest
 

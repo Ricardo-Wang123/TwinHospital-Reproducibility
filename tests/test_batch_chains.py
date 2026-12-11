@@ -1,14 +1,15 @@
 """Recovery chains of a native ED comparison: plans, holds, pauses and releases on fictional batch folders."""
 
 import fcntl
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
 import os
-from pathlib import Path
 import stat
 import sys
 import threading
+from datetime import UTC
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -600,7 +601,7 @@ def test_the_recovery_planner_drives_the_dry_run(tmp_path, statuses, observation
                     "case_id": "fict-a",
                     "attempts": {
                         profile["label"]: {"status": status, "config_id": profile["config_id"]}
-                        for profile, status in zip(profiles, statuses)
+                        for profile, status in zip(profiles, statuses)  # noqa: B905
                     },
                 }
             ],
@@ -621,7 +622,7 @@ def test_the_recovery_planner_drives_the_dry_run(tmp_path, statuses, observation
 
 
 def test_the_matched_messages_still_occur_in_the_planner_and_reconcile(tmp_path):
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from twinhospital.handoff.native_reconcile import no_native_effect
 
@@ -629,7 +630,7 @@ def test_the_matched_messages_still_occur_in_the_planner_and_reconcile(tmp_path)
     reconcile = (bc.PACKAGE_DIR / "handoff/native_reconcile.py").read_text(encoding="utf-8")
     assert bc.RECONCILE_FIRST in planner and bc.NOTHING_TO_RECOVER in planner
     assert bc.LATE_COMMIT in reconcile
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with pytest.raises(ValueError, match=bc.LATE_COMMIT):
         no_native_effect(None, tmp_path, "fictional-session", {"request_id": "r-1", "at": now.isoformat()}, None, now)
 

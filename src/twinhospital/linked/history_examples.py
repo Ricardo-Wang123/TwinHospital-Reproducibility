@@ -1,12 +1,11 @@
 """Read the same frozen local MIMIC case index in every assisted condition."""
 
 import json
-from pathlib import Path
 import re
 import sqlite3
+from pathlib import Path
 
 from twinhospital.linked.contracts import digest
-
 
 FILENAME = "history.private.sqlite"
 TERMS = re.compile(

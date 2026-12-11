@@ -5,13 +5,13 @@ gate, retries a clinical case, changes models during a run, or prints content.
 """
 
 import argparse
-from datetime import datetime, timezone
-from pathlib import Path
 import hashlib
 import json
 import os
-import sys
-from twinhospital.linked.provider import BudgetLedger, BudgetedTransport, private_json
+from datetime import UTC, datetime
+from pathlib import Path
+
+from twinhospital.linked.provider import BudgetedTransport, BudgetLedger, private_json
 
 
 def main():
@@ -66,7 +66,7 @@ def main():
     private_json(
         args.output / "summary.json",
         {
-            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "observed_at": datetime.now(UTC).isoformat(),
             "run_id": args.run_id,
             "nonclinical_probe": True,
             "endpoint": cfg["endpoint"],

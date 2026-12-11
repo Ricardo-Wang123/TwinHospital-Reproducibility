@@ -1,10 +1,10 @@
 """Index the streamed native capture in private scratch space for per-run audits."""
 
+import json
+import sqlite3
 from contextlib import closing, contextmanager
 from hashlib import sha256
-import json
 from pathlib import Path
-import sqlite3
 from tempfile import TemporaryDirectory
 
 from twinhospital.linked.trace_evidence import parent_versions, prepare_capture
@@ -136,7 +136,7 @@ def populate(connection, metadata, mutation_fields, events, journal):
         CREATE INDEX intents_action ON intents(run_id,action_id,first_seq);
         CREATE TABLE parents(table_name TEXT, row_id TEXT, patient_id TEXT, encounter_id TEXT);
         CREATE INDEX parents_row ON parents(table_name,row_id);
-    """)
+    """)  # noqa: E501
 
     def store_event(seq, row, body):
         connection.execute("INSERT INTO events VALUES(?,?,?)", (seq, canonical(row.get("request_window_id")), body))

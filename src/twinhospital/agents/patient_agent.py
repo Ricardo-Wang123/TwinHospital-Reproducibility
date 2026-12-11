@@ -1,7 +1,7 @@
 """Patient responses drawn from the encounter's patient-memory view."""
 
+from twinhospital.agents.base_agent import ENCOUNTER_INSTRUCTIONS, BaseAgent
 from twinhospital.linked.response_contracts import CONTRACTS
-from twinhospital.agents.base_agent import BaseAgent, ENCOUNTER_INSTRUCTIONS
 
 PATIENT_RECALL = (
     "You portray the patient. patient_memory is your own recalled information, not the full hospital record. "

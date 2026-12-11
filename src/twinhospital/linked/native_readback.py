@@ -2,7 +2,6 @@
 
 import json
 
-
 VALID_SIGNED_REQUEST_STATES = frozenset({"ACTIVE", "VERIFIED", "COMPLETED"})
 
 

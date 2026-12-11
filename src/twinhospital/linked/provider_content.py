@@ -4,8 +4,8 @@ No reasoning text leaves the private transport evidence. This is a channel
 boundary adaptation, not extraction of a convenient command from prose.
 """
 
-from copy import deepcopy
 import hashlib
+from copy import deepcopy
 
 POLICY = {
     "version": "glm_explicit_final_boundary_v1",

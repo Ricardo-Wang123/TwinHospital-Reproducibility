@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
 import csv
-from datetime import datetime
 import gzip
 import json
 import os
+from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 

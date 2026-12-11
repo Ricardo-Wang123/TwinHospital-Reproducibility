@@ -8,20 +8,32 @@ unframed effects and late low IDs. max(event_id) is never a completeness cursor.
 """
 
 from __future__ import annotations
-from twinhospital.paths import DEPLOY_DIR, PACKAGE_DIR
-import ast, contextvars, datetime as dt, hashlib, importlib.util, json, os, re, secrets, subprocess, threading, time
+
+import ast
+import contextvars
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import threading
+import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+
+from twinhospital.linked.file_lock import acquire_exclusive
 from twinhospital.linked.native_his import (
     ALLOWED,
     NativeError,
-    NativeBlocked,
     NativeUnauthorized,
-    write_private,
     digest,
+    write_private,
 )
-from twinhospital.linked.file_lock import acquire_exclusive
+from twinhospital.paths import DEPLOY_DIR, PACKAGE_DIR
 
 VERSION = "committed-native-observation-2"
 DEPLOY = DEPLOY_DIR / "openhis-experiment"
@@ -110,7 +122,7 @@ def jsonq(x):
 
 
 def utc():
-    return dt.datetime.now(dt.timezone.utc).isoformat()
+    return dt.datetime.now(dt.UTC).isoformat()
 
 
 def filehash(path):
@@ -235,15 +247,15 @@ class IsolatedObservationDB:
     def coverage(self):
         names = ",".join(q(x) for x in TABLES)
         rows = self.value(
-            "SELECT coalesce(json_agg(json_build_object('table',c.relname,'enabled',t.tgenabled,'definition',pg_get_triggerdef(t.oid)) ORDER BY c.relname),'[]'::json) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname IN ("
+            "SELECT coalesce(json_agg(json_build_object('table',c.relname,'enabled',t.tgenabled,'definition',pg_get_triggerdef(t.oid)) ORDER BY c.relname),'[]'::json) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname IN ("  # noqa: E501
             + names
             + ") AND t.tgname='th_obs_committed_v1'"
         )
         definitions = self.value(
-            "SELECT json_object_agg(p.proname,pg_get_functiondef(p.oid)) FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid WHERE n.nspname='th_observation_v1' AND p.proname IN ('capture','immutable')"
+            "SELECT json_object_agg(p.proname,pg_get_functiondef(p.oid)) FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid WHERE n.nspname='th_observation_v1' AND p.proname IN ('capture','immutable')"  # noqa: E501
         )
         guards = self.value(
-            "SELECT coalesce(json_agg(json_build_object('name',tgname,'enabled',tgenabled)),'[]'::json) FROM pg_trigger WHERE tgrelid='th_observation_v1.mutation'::regclass AND tgname IN ('th_obs_immutable_rows','th_obs_immutable_truncate')"
+            "SELECT coalesce(json_agg(json_build_object('name',tgname,'enabled',tgenabled)),'[]'::json) FROM pg_trigger WHERE tgrelid='th_observation_v1.mutation'::regclass AND tgname IN ('th_obs_immutable_rows','th_obs_immutable_truncate')"  # noqa: E501
         )
         return {
             "declared_tables": list(TABLES),
@@ -266,7 +278,7 @@ class IsolatedObservationDB:
 
     def start(self, session, policy):
         self.sql(
-            "BEGIN; SELECT 1 FROM th_observation_v1.control WHERE singleton FOR UPDATE; DO $$ BEGIN IF EXISTS(SELECT 1 FROM th_observation_v1.control WHERE singleton AND session_id IS NOT NULL) THEN RAISE EXCEPTION 'An observation session already owns the instance'; END IF; END $$; INSERT INTO th_observation_v1.session(session_id,status,policy) VALUES("
+            "BEGIN; SELECT 1 FROM th_observation_v1.control WHERE singleton FOR UPDATE; DO $$ BEGIN IF EXISTS(SELECT 1 FROM th_observation_v1.control WHERE singleton AND session_id IS NOT NULL) THEN RAISE EXCEPTION 'An observation session already owns the instance'; END IF; END $$; INSERT INTO th_observation_v1.session(session_id,status,policy) VALUES("  # noqa: E501
             + q(session)
             + ",'active',"
             + jsonq(policy)
@@ -277,16 +289,16 @@ class IsolatedObservationDB:
 
     def frame(self, session, request):
         self.sql(
-            "BEGIN; SELECT 1 FROM th_observation_v1.control WHERE singleton FOR UPDATE; DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM th_observation_v1.control WHERE singleton AND session_id="
+            "BEGIN; SELECT 1 FROM th_observation_v1.control WHERE singleton FOR UPDATE; DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM th_observation_v1.control WHERE singleton AND session_id="  # noqa: E501
             + q(session)
-            + " AND NOT quarantined AND request_id IS NULL) THEN RAISE EXCEPTION 'Observation owner or quarantine mismatch'; END IF; END $$; UPDATE th_observation_v1.control SET request_id="
+            + " AND NOT quarantined AND request_id IS NULL) THEN RAISE EXCEPTION 'Observation owner or quarantine mismatch'; END IF; END $$; UPDATE th_observation_v1.control SET request_id="  # noqa: E501
             + q(request)
             + ",updated_at=clock_timestamp() WHERE singleton; COMMIT;"
         )
 
     def clear_frame(self, session, request):
         self.sql(
-            "UPDATE th_observation_v1.control SET request_id=NULL,updated_at=clock_timestamp() WHERE singleton AND session_id="
+            "UPDATE th_observation_v1.control SET request_id=NULL,updated_at=clock_timestamp() WHERE singleton AND session_id="  # noqa: E501
             + q(session)
             + " AND request_id="
             + q(request)
@@ -371,7 +383,7 @@ class IsolatedObservationDB:
 
     def request_events(self, session, request):
         return self.value(
-            "SELECT coalesce(json_agg(m ORDER BY event_id),'[]'::json) FROM th_observation_v1.mutation m WHERE session_id="
+            "SELECT coalesce(json_agg(m ORDER BY event_id),'[]'::json) FROM th_observation_v1.mutation m WHERE session_id="  # noqa: E501
             + q(session)
             + " AND request_window_id="
             + q(request)
@@ -380,11 +392,11 @@ class IsolatedObservationDB:
     def end(self, session, unresolved=False):
         status = "closed_unresolved" if unresolved else "closed"
         self.sql(
-            "BEGIN; SELECT 1 FROM th_observation_v1.control WHERE singleton FOR UPDATE; UPDATE th_observation_v1.session SET status="
+            "BEGIN; SELECT 1 FROM th_observation_v1.control WHERE singleton FOR UPDATE; UPDATE th_observation_v1.session SET status="  # noqa: E501
             + q(status)
             + ",finished_at=clock_timestamp() WHERE session_id="
             + q(session)
-            + "; UPDATE th_observation_v1.control SET session_id=NULL,request_id=NULL,quarantined=false,reason=NULL,updated_at=clock_timestamp() WHERE singleton AND session_id="
+            + "; UPDATE th_observation_v1.control SET session_id=NULL,request_id=NULL,quarantined=false,reason=NULL,updated_at=clock_timestamp() WHERE singleton AND session_id="  # noqa: E501
             + q(session)
             + "; COMMIT;"
         )

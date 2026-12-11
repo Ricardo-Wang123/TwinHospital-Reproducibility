@@ -7,11 +7,12 @@ appropriateness is not assessed.
 
 from __future__ import annotations
 
-from copy import deepcopy
 import json
+from copy import deepcopy
 from pathlib import Path
 
-from twinhospital.linked.mimic_fhir import CASE_VERSION as FHIR_CASE_VERSION, indexed
+from twinhospital.linked.mimic_fhir import CASE_VERSION as FHIR_CASE_VERSION
+from twinhospital.linked.mimic_fhir import indexed
 
 GROUPS = ("type2_diabetes", "heart_failure", "copd", "pneumonia", "uti")
 VERSION = "twinhospital.linked.case/1"

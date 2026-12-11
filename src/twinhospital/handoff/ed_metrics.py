@@ -5,12 +5,11 @@ from itertools import combinations
 from math import isfinite
 from statistics import fmean, median, quantiles
 
-from twinhospital.results.summarize_paid_runs import heldout_effort_plan, matched_effort_interval
 from twinhospital.linked import scenario_design
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.emergency import DISPOSITIONS
 from twinhospital.linked.medication_names import decision_names
-
+from twinhospital.results.summarize_paid_runs import heldout_effort_plan, matched_effort_interval
 
 # The physician records the ED diagnosis in `assess` (emergency-v1) or in `record_diagnosis` (emergency-v2).
 DIAGNOSIS_ACTIONS = frozenset({"assess", "record_diagnosis"})

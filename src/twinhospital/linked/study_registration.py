@@ -1,19 +1,18 @@
 """Prospective local registration of the 100-case ED server comparison."""
 
-from twinhospital.paths import REPOSITORY_ROOT
-from collections import Counter
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
 
 from twinhospital.linked import batch_recovery, provider_profile
-from twinhospital.linked.contracts import digest
 from twinhospital.linked.linked_acceptance import GROUPS, READER_DESIGN_VERSION, linked_profiles
 from twinhospital.linked.provider import check_data_policy
+from twinhospital.paths import REPOSITORY_ROOT
 
 VERSION = "twinhospital.ed-server-study/1"
 DECLARATION = "study_comparison.json"
@@ -80,8 +79,8 @@ def release_evidence(folder, plan, plan_hash, root=None):
 
 
 def population(plan, work):
-    from twinhospital.tools.batch_chains import frozen_bundle, part_routes
     from twinhospital.handoff.physician_sheet import read_answers
+    from twinhospital.tools.batch_chains import frozen_bundle, part_routes
 
     original = read(plan["manifest"])["cases"]
     source = {row["case_id"]: row for row in original}
@@ -161,8 +160,8 @@ def population(plan, work):
 
 
 def register(plan_path):
-    from twinhospital.tools.batch_chains import Chains, write_json
     from twinhospital.linked.native_partition import NativePartitionPlan
+    from twinhospital.tools.batch_chains import Chains, write_json
 
     path = Path(plan_path).resolve()
     plan = read(path)
@@ -210,7 +209,7 @@ def register(plan_path):
             )
         else:
             require(not state.get("study_registration_sha256"), "The registered study declaration is missing.")
-            record["registered_at_utc"] = datetime.now(timezone.utc).isoformat()
+            record["registered_at_utc"] = datetime.now(UTC).isoformat()
             write_json(target, record)
         checksum = sha(target)
         require(state.get("study_registration_sha256", checksum) == checksum, "Registered declaration hash changed.")
@@ -279,8 +278,8 @@ def register_amendment(plan_path, amendment):
     """Declare that recovery batches of the registered study may run under a registered code amendment from the
     release that runs this code. The release may differ from the registered release only in the amendment's files,
     documentation and tests. The study registration itself never changes."""
-    from twinhospital.tools.batch_chains import Chains, write_json
     from twinhospital.linked.native_partition import NativePartitionPlan
+    from twinhospital.tools.batch_chains import Chains, write_json
 
     path = Path(plan_path).resolve()
     plan = read(path)
@@ -335,7 +334,7 @@ def register_amendment(plan_path, amendment):
             )
         else:
             require(amendment not in pinned, "The registered amendment declaration is missing.")
-            record["declared_at_utc"] = datetime.now(timezone.utc).isoformat()
+            record["declared_at_utc"] = datetime.now(UTC).isoformat()
             write_json(target, record)
         checksum = sha(target)
         require(pinned.get(amendment, checksum) == checksum, "Registered amendment declaration hash changed.")

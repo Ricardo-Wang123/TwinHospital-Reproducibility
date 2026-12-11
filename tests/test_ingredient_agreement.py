@@ -1,11 +1,13 @@
 """Active ingredient agreement of signed medication names, on fictional fixtures."""
 
-from itertools import product
 import json
+from itertools import product
 from random import Random
 
 import pytest
 
+from test_ed_soap_report import run_two_drug_batch
+from test_medication_names import MODELS
 from twinhospital.handoff import prepare_synthetic_ed as fictional
 from twinhospital.handoff.ed_metrics import medication_name_paired_contrasts
 from twinhospital.handoff.ingredient_identity import catalogue_ingredients, name_ingredients
@@ -21,9 +23,6 @@ from twinhospital.handoff.prescription_reference import closest_union
 from twinhospital.linked.formulary_search import FormularyDirectory
 from twinhospital.linked.linked_acceptance import linked_profiles
 from twinhospital.linked.scenario_design import EMERGENCY_V3
-
-from test_ed_soap_report import run_two_drug_batch
-from test_medication_names import MODELS
 
 
 def directory(*products):

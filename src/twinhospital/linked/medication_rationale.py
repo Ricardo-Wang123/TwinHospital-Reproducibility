@@ -6,7 +6,6 @@ import re
 from twinhospital.linked.chart_projection import expand_projected_record
 from twinhospital.linked.emergency import table_records
 
-
 PROTOCOL = "signed_medication_rationale_v3"
 RESPONSE_INSTRUCTION = (
     " For each selected catalogue name write a short, drug-specific reason that connects a real "

@@ -90,7 +90,7 @@ def consultation(folder, name):
         "seconds": end - start,
         "content_words": sum(row["content_words"] for row in utterances),
         "turns": len(turns),
-        "gaps": [b["start"] - a["end"] for a, b in zip(turns, turns[1:])],
+        "gaps": [b["start"] - a["end"] for a, b in zip(turns, turns[1:])],  # noqa: B905
     }
     for role in ROLES:
         mine = [row for row in utterances if row["role"] == role]
@@ -158,7 +158,7 @@ def rates(records):
             "content_wpm": describe(
                 [60 * row["clear_content_words"] / row["clear_seconds"] for row in rows if row["clear_seconds"] > 0]
             ),
-            "talk_share": describe([row["talk_seconds"] / r["seconds"] for row, r in zip(rows, records)]),
+            "talk_share": describe([row["talk_seconds"] / r["seconds"] for row, r in zip(rows, records)]),  # noqa: B905
             "content_words_per_turn": describe([n for row in rows for n in row["turn_content_words"]]),
             "turns": describe([row["turns"] for row in rows]),
         }
@@ -169,12 +169,12 @@ def _least_squares(xs, ys):
     """Coefficients of y = b . x without intercept, for one or two predictors."""
     k = len(xs[0])
     if k == 1:
-        return [sum(x[0] * y for x, y in zip(xs, ys)) / sum(x[0] ** 2 for x in xs)]
+        return [sum(x[0] * y for x, y in zip(xs, ys)) / sum(x[0] ** 2 for x in xs)]  # noqa: B905
     a11 = sum(x[0] * x[0] for x in xs)
     a12 = sum(x[0] * x[1] for x in xs)
     a22 = sum(x[1] * x[1] for x in xs)
-    b1 = sum(x[0] * y for x, y in zip(xs, ys))
-    b2 = sum(x[1] * y for x, y in zip(xs, ys))
+    b1 = sum(x[0] * y for x, y in zip(xs, ys))  # noqa: B905
+    b2 = sum(x[1] * y for x, y in zip(xs, ys))  # noqa: B905
     det = a11 * a22 - a12 * a12
     if det == 0:
         raise ValueError("Predictors are collinear")
@@ -202,7 +202,7 @@ def leave_one_out(records):
         predicted = []
         for i in range(len(records)):
             coef = _least_squares(xs[:i] + xs[i + 1 :], actual[:i] + actual[i + 1 :])
-            predicted.append(sum(c * x for c, x in zip(coef, xs[i])))
+            predicted.append(sum(c * x for c, x in zip(coef, xs[i])))  # noqa: B905
         predictions[name] = {"predicted": predicted, "full_fit": _least_squares(xs, actual)}
     predictions["default_timing_uncalibrated"] = {
         "predicted": [DEFAULT_SECONDS_PER_PATIENT_TURN * r["patient"]["turns"] for r in records],
@@ -211,14 +211,15 @@ def leave_one_out(records):
     results = {}
     for name, item in predictions.items():
         predicted = item["predicted"]
-        errors = [abs(p - a) / a for p, a in zip(predicted, actual)]
+        errors = [abs(p - a) / a for p, a in zip(predicted, actual)]  # noqa: B905
         pairs = [(i, j) for i, j in itertools.combinations(range(len(records)), 2) if actual[i] != actual[j]]
         ordered = sum((predicted[i] - predicted[j]) * (actual[i] - actual[j]) > 0 for i, j in pairs)
         results[name] = {
             "coefficients_full_fit": [round(c, 4) for c in item["full_fit"]],
             "absolute_percentage_error": describe([100 * e for e in errors], 1),
             "mean_signed_percentage_error": round(
-                100 * statistics.fmean((p - a) / a for p, a in zip(predicted, actual)), 1
+                100 * statistics.fmean((p - a) / a for p, a in zip(predicted, actual)),  # noqa: B905
+                1,
             ),
             "pairs_ordered_correctly": round(ordered / len(pairs), 3) if pairs else None,
             "pairs": len(pairs),

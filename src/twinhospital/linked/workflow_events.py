@@ -1,8 +1,8 @@
 """Runtime signals for clinical rework and execution issues."""
 
+import math
 from collections import Counter
 from copy import deepcopy
-import math
 
 from twinhospital.linked.contracts import digest
 

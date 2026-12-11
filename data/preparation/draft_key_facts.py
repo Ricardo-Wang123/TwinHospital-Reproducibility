@@ -31,15 +31,15 @@ sheet only to a reviewer that the data use agreement covers. The commands print 
 """
 
 import argparse
-from collections import Counter, defaultdict
 import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import re
 import statistics
 import sys
+from collections import Counter, defaultdict
+from pathlib import Path
 
 import openpyxl
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -47,7 +47,9 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from twinhospital.linked import clinical_text as ctext, ed_allergy_review as allergies, soap_visit
+from twinhospital.linked import clinical_text as ctext
+from twinhospital.linked import ed_allergy_review as allergies
+from twinhospital.linked import soap_visit
 from twinhospital.linked.chart import HistoryChart
 from twinhospital.linked.contracts import digest
 
@@ -228,18 +230,18 @@ GUIDE_LINES = (
         '每行是出院小结记录的一条入院时事实（MIMIC-Note-Extract）。"已放出的对应信息"一列给出医生写病历之前在哪里能看到同一事实。',
     ),
     (
-        "verdict: leave blank to keep the fact as should; write must for a fact the ED note must contain; write not_key "
+        "verdict: leave blank to keep the fact as should; write must for a fact the ED note must contain; write not_key "  # noqa: E501
         "for a correct fact that is not a key fact of this ED note, such as a normal vital sign; write wrong for an "
         "extraction error; on the Key facts sheet, write not_released if the rules matched the wrong item and the fact "
         "was not actually released before documentation.",
-        "判定：留空表示保留，记为 should；填 must 表示这份 ED 病历必须包含；填 not_key 表示抽取正确但不是这份 ED 病历的关键事实，"
-        "例如正常的生命体征；填 wrong 表示抽取有误；在“关键事实”页，如果规则误匹配、该事实写病历前其实未放出，填 not_released。",
+        "判定：留空表示保留，记为 should；填 must 表示这份 ED 病历必须包含；填 not_key 表示抽取正确但不是这份 ED 病历的关键事实，"  # noqa: E501
+        "例如正常的生命体征；填 wrong 表示抽取有误；在“关键事实”页，如果规则误匹配、该事实写病历前其实未放出，填 not_released。",  # noqa: E501
     ),
     (
         "Not released: the rules found no released counterpart, so the fact is proposed for removal. Write yes under "
         '"actually released" if the physician could see it before writing the note; the verdict then applies as above. '
         "Write wrong for an extraction error here too.",
-        '未放出：规则没找到已放出的对应信息，建议去掉。如果医生写病历之前其实能看到，在"其实已放出"填 yes，判定照上面的规则填。'
+        '未放出：规则没找到已放出的对应信息，建议去掉。如果医生写病历之前其实能看到，在"其实已放出"填 yes，判定照上面的规则填。'  # noqa: E501
         "抽取有误同样填 wrong。",
     ),
     (

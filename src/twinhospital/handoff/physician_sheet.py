@@ -1,9 +1,9 @@
 """Read finalized physician answers only on the evaluation side."""
 
 import json
+import re
 from io import BytesIO
 from pathlib import Path
-import re
 
 
 def verify_directory(directory, path):
@@ -84,6 +84,7 @@ def read_answers(path, *, content=None, expected_catalogues=()):
 
 if __name__ == "__main__":
     import argparse
+
     from twinhospital.linked.formulary_search import FormularyDirectory
 
     parser = argparse.ArgumentParser(description="Verify clinician workbook and agent catalogue spellings")

@@ -1,9 +1,9 @@
 """Interpret persisted attempt records under the registered v3 recovery rule."""
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-import re
 from typing import Any
 
 

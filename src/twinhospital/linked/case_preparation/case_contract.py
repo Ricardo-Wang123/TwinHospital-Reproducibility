@@ -13,13 +13,12 @@ encounter, and its discharge codes/orders do not become patient memories.
 
 from __future__ import annotations
 
-from copy import deepcopy
-from datetime import datetime
 import hashlib
 import hmac
 import json
 from collections import defaultdict
-
+from copy import deepcopy
+from datetime import datetime
 
 VERSION = "twinhospital.case/0.2"
 DATA_KINDS = {"mimic_derived", "engineering_fixture"}
@@ -613,7 +612,7 @@ def validate_package(package):
                     errors.append("scenario evidence does not belong to the selected historical patient")
             if fact.get("field") in {"chief_complaint", "onset", "symptom", "current_medication", "allergy"}:
                 errors.append(
-                    "this loaded source contract has no direct new-visit report evidence for that field; declare construction explicitly"
+                    "this loaded source contract has no direct new-visit report evidence for that field; declare construction explicitly"  # noqa: E501
                 )
         status = fact.get("status")
         if status not in {"reported", "unknown"}:

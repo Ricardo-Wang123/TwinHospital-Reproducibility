@@ -20,10 +20,10 @@ import io
 import re
 import zipfile
 from collections import defaultdict
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Iterator
 
 
 class MimicSourceError(ValueError):
@@ -68,7 +68,7 @@ def _timestamp(value: str, table: str, field: str, row_number: int) -> datetime:
         raise MimicSourceError(f"{table} row {row_number}: missing or invalid {field} timestamp")
     try:
         return datetime.fromisoformat(value)
-    except ValueError as exc:
+    except ValueError:
         raise MimicSourceError(f"{table} row {row_number}: invalid {field} timestamp") from None
 
 
@@ -307,11 +307,11 @@ def extract_seeds(path, selections, include_labs=False, *, skip_invalid_history=
                     "tables": table_coverage,
                     "assumptions": [
                         "New simulation occurs after anchor discharge; not an admission-arrival replay.",
-                        "Diagnosis availability uses completed-admission provenance, not an observed diagnosis timestamp.",
+                        "Diagnosis availability uses completed-admission provenance, not an observed diagnosis timestamp.",  # noqa: E501
                         "Prescription rows are orders, not administration evidence or current/home medication reports.",
-                        "Source strings and unknown units are preserved; no drug normalization or clinical validation is performed.",
+                        "Source strings and unknown units are preserved; no drug normalization or clinical validation is performed.",  # noqa: E501
                         "Loaded zero rows differs from omitted; omitted tables must not be interpreted as no history.",
-                        "Raw future-dated patient attributes and order end fields remain source metadata, not initial role-visible facts.",
+                        "Raw future-dated patient attributes and order end fields remain source metadata, not initial role-visible facts.",  # noqa: E501
                     ],
                 },
             }

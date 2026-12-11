@@ -24,13 +24,13 @@ Code letters: A consultation (``preconsult``), B prescribing (``prescription``),
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import re
 import sys
+from collections import Counter, defaultdict
+from hashlib import sha256
+from pathlib import Path
 
 ALPHA = 0.05
 PRIMARY_FAMILY = 6
@@ -225,6 +225,7 @@ def score_note(entry):
 
 def notes(selections, output, workers=16):
     from multiprocessing import Pool
+
     from twinhospital.linked import note_verifier as nv
 
     entries = {
@@ -325,6 +326,7 @@ def paired_contrast(
     levels of the other two factors; average the block differences within each case, then over cases. Every
     interval comes from the same bootstrap draws (summarize_paid_runs.matched_effort_interval)."""
     from statistics import fmean
+
     from twinhospital.results.summarize_paid_runs import heldout_effort_plan, matched_effort_interval
 
     blocks = defaultdict(dict)
@@ -366,6 +368,7 @@ def _equal_group_interval(means, groups, plan, alphas):
     """The same draws as matched_effort_interval, with each disease group weighted equally."""
     from random import Random
     from statistics import fmean
+
     from twinhospital.linked.cases import GROUPS
 
     strata = {group: [] for group in GROUPS}
@@ -406,6 +409,7 @@ def _levels():
 
 def contrasts(values, conditions, groups, metrics_by_task, *, primary_only=False, alphas=(ALPHA,), **options):
     from itertools import combinations
+
     from twinhospital.linked import scenario_design
 
     level = _levels()
@@ -436,7 +440,7 @@ def losses(rows, values, conditions):
     arms = defaultdict(lambda: {"planned": 0, "statuses": Counter(), "scoreable": Counter()})
     for row in rows:
         workflows = conditions[row["config_id"]]
-        for task, workflow in workflows.items():
+        for task, workflow in workflows.items():  # noqa: B007
             arm = arms[level[workflow]]
             arm["planned"] += 1
             arm["statuses"][row["status"]] += 1
@@ -452,7 +456,7 @@ def losses(rows, values, conditions):
         for name, arm in sorted(arms.items())
     }
     imbalance = []
-    for letter, task, metric in PRIMARY:
+    for letter, task, metric in PRIMARY:  # noqa: B007
         baseline, *assisted = (level[w] for w in scenario_design.WORKFLOWS[task])
         for condition in assisted:
             gap = table[condition]["loss_share"][metric] - table[baseline]["loss_share"][metric]
@@ -731,8 +735,10 @@ def review(selection_path, notes_path, notes_v31_path, rows_path, output_dir, si
     evidence visible when it was written, and asks for the reference group of each case most workflows miss. It
     names no arm or workflow; the key maps its items back."""
     from random import Random
+
     from openpyxl import Workbook
     from openpyxl.styles import Alignment
+
     from twinhospital.linked import note_verifier as nv
 
     selection, rows = read_json(selection_path), read_json(rows_path)
@@ -792,7 +798,7 @@ def review(selection_path, notes_path, notes_v31_path, rows_path, output_dir, si
     for number, item in enumerate(items, 1):
         sheet.append([number, *item["row"]])
     _choices(sheet, STATEMENT_JUDGEMENTS, len(items))
-    for column, width in zip("ABCDEFG", (8, 28, 50, 90, 22, 14, 30)):
+    for column, width in zip("ABCDEFG", (8, 28, 50, 90, 22, 14, 30)):  # noqa: B905
         sheet.column_dimensions[column].width = width
     for row in sheet.iter_rows(min_row=2):
         for cell in row:
@@ -912,6 +918,7 @@ def _difference(outcome, first, second):
 
 def _pair_summary(differences, groups, plan):
     from statistics import fmean
+
     from twinhospital.results.summarize_paid_runs import matched_effort_interval
 
     means = {case_id: fmean(values) for case_id, values in differences.items() if values}
@@ -930,6 +937,7 @@ def replicate_variability(factorial, repeats):
     (factorial runs sharing every factor that acts before the outcome) and each factor alone. A case's pairs are
     averaged, then the cases with equal weight, with the registered estimator's bootstrap interval."""
     from itertools import combinations
+
     from twinhospital.results.summarize_paid_runs import heldout_effort_plan
 
     runs, groups = defaultdict(list), {}

@@ -6,12 +6,12 @@ appropriateness. Old or partial captures stay unknown. Raw records never appear
 in the returned report.
 """
 
+import json
 from collections import defaultdict
 from datetime import datetime
 from hashlib import sha256
-import json
 
-from twinhospital.linked.native_his import digest, VALID_SIGNED_REQUEST_STATES
+from twinhospital.linked.native_his import VALID_SIGNED_REQUEST_STATES, digest
 from twinhospital.linked.native_observation import TABLES, WRITES
 from twinhospital.linked.native_observation_analysis import analyze
 
@@ -359,7 +359,7 @@ def verify(run, spec, capture, protocol, *, prepared=None):
             actual = ownership(table, row)
             if actual == (None, None) or (actual[1] is not None and actual[0] is None):
                 unknown("mutation_business_ownership_unresolved")
-            if any(a is not None and a != expected for a, expected in zip(actual, pair)):
+            if any(a is not None and a != expected for a, expected in zip(actual, pair)):  # noqa: B905
                 violation("patient_encounter_linkage", event)
         if table == "emr_document" and old.get("status") == "LOCKED":
             if (

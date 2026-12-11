@@ -1,20 +1,20 @@
 """Durable continuation of one encounter after a provider interruption."""
 
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
-from copy import deepcopy
-from collections import deque
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from datetime import datetime, timezone
 import base64
 import fcntl
 import json
 import os
+import time
+import zlib
+from collections import deque
+from collections.abc import Iterator
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager
+from copy import deepcopy
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 from typing import Any, Self
-import time
-import zlib
 
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.file_lock import acquire_exclusive
@@ -53,7 +53,7 @@ class _EncounterReplay:
                 "events": [],
                 "interruptions": [],
                 "segments": 0,
-                "started_at": datetime.now(timezone.utc).isoformat(),
+                "started_at": datetime.now(UTC).isoformat(),
                 "monotonic_origin": time.monotonic(),
             }
         )
@@ -67,7 +67,7 @@ class _EncounterReplay:
             raise ValueError("Unresolved external request requires reconciliation before continuation")
         self.clock_origin = self.data.get("monotonic_origin")
         if self.clock_origin is None:
-            age = datetime.now(timezone.utc) - datetime.fromisoformat(self.data["started_at"])
+            age = datetime.now(UTC) - datetime.fromisoformat(self.data["started_at"])
             self.clock_origin = time.monotonic() - age.total_seconds()
         previous_elapsed = self.data["events"][-1]["elapsed_seconds"] if self.data["events"] else 0
         if time.monotonic() - self.clock_origin < previous_elapsed:
@@ -110,7 +110,7 @@ class _EncounterReplay:
             "kind": kind,
             "request_hash": request_hash,
             "execution_segment": self.data["segments"],
-            "started_at": datetime.now(timezone.utc).isoformat(),
+            "started_at": datetime.now(UTC).isoformat(),
         }
         try:
             value = function()
@@ -130,7 +130,7 @@ class _EncounterReplay:
                 raise
             issue = {
                 "number": len(self.data["interruptions"]) + 1,
-                "occurred_at": datetime.now(timezone.utc).isoformat(),
+                "occurred_at": datetime.now(UTC).isoformat(),
                 "request_id": exc.request_id,
                 "reason_code": exc.reason_code,
                 "entry_position": self.position,
@@ -155,7 +155,7 @@ class _EncounterReplay:
                 raise
             issue = {
                 "number": len(self.data["interruptions"]) + 1,
-                "occurred_at": datetime.now(timezone.utc).isoformat(),
+                "occurred_at": datetime.now(UTC).isoformat(),
                 "request_id": request["context"]["action_request_id"],
                 "reason_code": "registration_readback_pending",
                 "entry_position": self.position,
@@ -192,7 +192,7 @@ class _EncounterReplay:
                     if issue["entry_position"] == self.position - 1 and issue["resolved_at"] is None:
                         issue.update(
                             status="response_recovered",
-                            resolved_at=datetime.now(timezone.utc).isoformat(),
+                            resolved_at=datetime.now(UTC).isoformat(),
                             recovery_request_id=entry["metadata"].get("last_request_id"),
                             recovery_segment=entry["execution_segment"],
                         )
@@ -313,7 +313,7 @@ class _EncounterReplay:
         return Backend()
 
     def timestamp(self, key):
-        return self.invoke("timestamp", key, lambda: datetime.now(timezone.utc).isoformat())
+        return self.invoke("timestamp", key, lambda: datetime.now(UTC).isoformat())
 
 
 @contextmanager

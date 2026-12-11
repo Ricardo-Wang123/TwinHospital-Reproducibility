@@ -1,9 +1,7 @@
 """Matched workload estimates for completed outpatient encounters."""
 
-from collections import defaultdict
-from hashlib import sha256
 import json
-from pathlib import Path
+from collections import defaultdict
 from random import Random
 from statistics import fmean
 

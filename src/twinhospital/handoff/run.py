@@ -6,26 +6,27 @@ An interrupted ED comparison is closed, its OpenHIS instance reconciled if the b
 result (linked/batch_recovery.py).
 """
 
-from twinhospital.paths import DEPLOY_DIR, REPOSITORY_ROOT
 import argparse
-from collections import Counter
-from datetime import datetime, timezone
 import fcntl
-from getpass import GetPassWarning, getpass
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import warnings
+from collections import Counter
+from datetime import UTC, datetime
+from getpass import GetPassWarning, getpass
+from hashlib import sha256
+from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 from twinhospital.linked.native_his import isolated_port
-from twinhospital.linked.scenario_design import DESIGNS, EMERGENCY_DESIGNS as ED_DESIGNS
+from twinhospital.linked.scenario_design import DESIGNS
+from twinhospital.linked.scenario_design import EMERGENCY_DESIGNS as ED_DESIGNS
+from twinhospital.paths import DEPLOY_DIR, REPOSITORY_ROOT
 
 
 def read(path):
@@ -454,7 +455,7 @@ def plan_recovery(
     length = datetime.fromisoformat(submission["closes_at"].replace("Z", "+00:00")) - datetime.fromisoformat(
         submission["opens_at"].replace("Z", "+00:00")
     )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     window["frozen_at"] = now.isoformat()
     submission.update(opens_at=now.isoformat(), closes_at=(now + length).isoformat())
     validate_window(window, workers=fields["workers"], now=now, scenario_design=config.scenario_design)
@@ -635,7 +636,7 @@ def _run():
         return status(cfg)
     live = args.action == "run" and args.execute
     state = cfg.path("launcher_state", cfg.path("ledger").parent / "handoff_runs")
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     session = state / f"{cfg.name}_{stamp}"
     session.mkdir(parents=True, exist_ok=False, mode=0o700)
     provider = read(cfg.path("provider_config"))
@@ -695,7 +696,7 @@ def main():
         _run()
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1)  # noqa: B904
 
 
 if __name__ == "__main__":

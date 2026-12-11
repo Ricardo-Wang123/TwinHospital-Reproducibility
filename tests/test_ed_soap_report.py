@@ -3,7 +3,7 @@
 import pytest
 
 from twinhospital.linked import scenario_design
-from twinhospital.linked.scenario_design import EMERGENCY_V3, design_for, is_emergency
+from twinhospital.linked.scenario_design import EMERGENCY_V3
 
 
 @pytest.mark.parametrize("design", [EMERGENCY_V3])
@@ -56,15 +56,15 @@ def run_two_drug_batch(tmp_path, base_catalogue, *, verify=False):
 
     Returns the batch folder, the case rows for the report and the directory.
     """
-    from copy import deepcopy
     import json
+    from copy import deepcopy
 
+    from test_medication_names import MODELS
+    from test_soap_visit import SoapActors, SoapHIS, SoapRole, soap_case
     from twinhospital.linked.contracts import digest, runtime_case
     from twinhospital.linked.document_fact_verification import POLICY as DOCUMENT_POLICY
     from twinhospital.linked.formulary_search import FormularyDirectory
     from twinhospital.linked.linked_acceptance import linked_profiles
-    from test_medication_names import MODELS
-    from test_soap_visit import SoapActors, SoapHIS, SoapRole, soap_case, soap_runner
 
     directory = FormularyDirectory(base_catalogue)
 
@@ -315,6 +315,7 @@ def run_two_drug_batch(tmp_path, base_catalogue, *, verify=False):
 
 def test_emergency_v3_report_scores_dual_references_primary_lines_and_decision_measures(tmp_path):
     import json
+
     import openpyxl
 
     from twinhospital.handoff.medication_name_results import write_medication_name_report
@@ -331,7 +332,7 @@ def test_emergency_v3_report_scores_dual_references_primary_lines_and_decision_m
     }
     batch, case_rows, directory = run_two_drug_batch(tmp_path, base_catalogue, verify=True)
 
-    # Source reference supplies diagnosis (ICD-10 COPD) and disposition (admit), plus a deliberately different MIMIC drug
+    # Source reference supplies diagnosis (ICD-10 COPD) and disposition (admit), plus a deliberately different MIMIC drug  # noqa: E501
     # that must NOT be used when --medication-reference is supplied.
     source_ref = tmp_path / "reference.private.json"
     source_ref.write_text(
@@ -396,7 +397,7 @@ def test_emergency_v3_report_scores_dual_references_primary_lines_and_decision_m
         "total_revisions": 1,
     }
 
-    # Primary-problem scoring: Run 0 & Run 2 signed DrugPrimary for p1 (exact!), Run 1 signed nothing for p1 (omission!).
+    # Primary-problem scoring: Run 0 & Run 2 signed DrugPrimary for p1 (exact!), Run 1 signed nothing for p1 (omission!).  # noqa: E501
     primary = v3["primary_problem_medication_agreement"]
     assert primary["end_to_end"]["overall"]["exact_matches"] == 2
     assert primary["end_to_end"]["overall"]["categories"]["omission_only"] == 1
@@ -425,9 +426,9 @@ def test_emergency_v3_report_scores_dual_references_primary_lines_and_decision_m
 
 
 def test_name_based_paired_contrasts_match_within_case_and_bootstrap_across_cases():
+    from test_medication_names import MODELS
     from twinhospital.handoff.ed_metrics import medication_name_paired_contrasts
     from twinhospital.linked.linked_acceptance import linked_profiles
-    from test_medication_names import MODELS
 
     profiles_map, _ = linked_profiles(MODELS["tool_models"], factorial=True, scenario_design=EMERGENCY_V3)
     profiles = {}
@@ -506,6 +507,7 @@ def test_name_based_paired_contrasts_match_within_case_and_bootstrap_across_case
 def test_registered_ed_estimator_keeps_the_frozen_plan():
     import hashlib
     import json
+
     from twinhospital.results.summarize_paid_runs import heldout_effort_plan
 
     encoded = json.dumps(heldout_effort_plan(), sort_keys=True).encode()
@@ -514,6 +516,7 @@ def test_registered_ed_estimator_keeps_the_frozen_plan():
 
 def test_explicit_no_drug_and_insufficient_evidence_survive_sheet_import(tmp_path):
     from openpyxl import Workbook
+
     from twinhospital.handoff.physician_sheet import read_answers
     from twinhospital.handoff.prescription_reference import PrescriptionReference
 

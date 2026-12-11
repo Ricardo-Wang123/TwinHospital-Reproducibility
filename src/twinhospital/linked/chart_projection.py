@@ -7,28 +7,29 @@ field can be restored exactly. Shared defaults are explicit, never implicit.
 """
 
 from __future__ import annotations
-from copy import deepcopy
+
 import hashlib
 import json
 import math
+from copy import deepcopy
 
 from twinhospital.linked.chart import (
-    json_bytes,
-    PAGE_BYTE_LIMIT,
-    _ORDER,
-    _OBS,
+    _ADMIN,
+    _DEMOGRAPHICS,
+    _DIAGNOSIS,
     _ED_OBSERVATION,
     _ED_WORKUP,
-    _DIAGNOSIS,
     _ENCOUNTER,
-    _ITEM,
-    _STATUS,
-    _DEMOGRAPHICS,
-    _TIME_BASIS,
-    _ADMIN,
-    _MICRO,
     _FHIR_EVENT,
+    _ITEM,
+    _MICRO,
+    _OBS,
+    _ORDER,
     _PROBLEM_LIST,
+    _STATUS,
+    _TIME_BASIS,
+    PAGE_BYTE_LIMIT,
+    json_bytes,
 )
 
 VERSION = "clinical_field_projection_v2_supplemental_history"
@@ -127,15 +128,15 @@ PROJECTION_POLICY = {
     },
     "preserved_clinical_fields_by_section": {section: _schema_fields(schema) for section, schema in SCHEMAS.items()},
     "omitted_local_pointer_aliases": sorted(LOCAL_POINTER_FIELDS),
-    "record_defaults": "Exact shared fields are factored once; expand_projected_record restores every clinical record before mechanical evidence extraction.",
-    "source_semantics": "Unchanged historical/current status, source_kind, event and availability time, dose/route/frequency/planned stop, specimen/value/unit/flag/ranges and all diagnoses.",
-    "derived_time_display": "Arithmetic display only; never a new clinical observation, event, current lab or eGFR estimate.",
+    "record_defaults": "Exact shared fields are factored once; expand_projected_record restores every clinical record before mechanical evidence extraction.",  # noqa: E501
+    "source_semantics": "Unchanged historical/current status, source_kind, event and availability time, dose/route/frequency/planned stop, specimen/value/unit/flag/ranges and all diagnoses.",  # noqa: E501
+    "derived_time_display": "Arithmetic display only; never a new clinical observation, event, current lab or eGFR estimate.",  # noqa: E501
     "missingness": "Absent and null remain distinct; unknown is never converted into normal or negative.",
-    "raw_evidence": "Retained locally by the caller; stable reference and source page hash resolve original complete page.",
+    "raw_evidence": "Retained locally by the caller; stable reference and source page hash resolve original complete page.",  # noqa: E501
     "source_record_selection_changed": False,
     "clinical_values_changed": False,
     "context_budget_changed": False,
-    "duplicate_records": "Only identical stable refs plus expanded clinical fields and time display can share an already-visible copy. Every query and raw page remains auditable. Conflicting same-ref content raises an explicit error.",
+    "duplicate_records": "Only identical stable refs plus expanded clinical fields and time display can share an already-visible copy. Every query and raw page remains auditable. Conflicting same-ref content raises an explicit error.",  # noqa: E501
 }
 
 
@@ -247,10 +248,10 @@ def project_history_page(raw_page):
         "section": section,
         "time_basis": deepcopy(raw_page.get("time_basis", {})),
         "record_defaults": defaults,
-        "record_defaults_apply_to": "Every record inherits these exact fields; row fields override. Missing stays missing.",
-        "clinical_interpretation": "Historical orders are not current use/administered doses. Unknown/unshown is not absent. Historical labs remain historical.",
-        "derived_time_rule": "event_hours_before_new_visit = new_visit_offset_hours - original event_offset_hours; only when both share the known discharge origin.",
-        "local_raw_verification": "Stable record_ref resolves raw evidence locally; source_page_sha256 verifies full page.",
+        "record_defaults_apply_to": "Every record inherits these exact fields; row fields override. Missing stays missing.",  # noqa: E501
+        "clinical_interpretation": "Historical orders are not current use/administered doses. Unknown/unshown is not absent. Historical labs remain historical.",  # noqa: E501
+        "derived_time_rule": "event_hours_before_new_visit = new_visit_offset_hours - original event_offset_hours; only when both share the known discharge origin.",  # noqa: E501
+        "local_raw_verification": "Stable record_ref resolves raw evidence locally; source_page_sha256 verifies full page.",  # noqa: E501
         "local_pointer_fields_omitted": sorted(LOCAL_POINTER_FIELDS),
         "records": rows,
     }
@@ -336,7 +337,7 @@ def deduplicate_projected_page(page, existing_pages):
         out["records"] = kept
         out["returned_count"] = len(kept)
         out["deduplication"] = (
-            "Identical references resolve to records retained in earlier visible pages; no source record is absent or discarded."
+            "Identical references resolve to records retained in earlier visible pages; no source record is absent or discarded."  # noqa: E501
         )
     return {
         "page": out,

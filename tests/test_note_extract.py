@@ -1,15 +1,15 @@
 """Arrival-only trimming of MIMIC-Note-Extract, on a fictional archive."""
 
-from twinhospital.paths import REPOSITORY_ROOT
 import csv
 import gzip
 import importlib.util
 import io
 import json
-from pathlib import Path
 import zipfile
 
 import pytest
+
+from twinhospital.paths import REPOSITORY_ROOT
 
 
 def preparation_script(name):

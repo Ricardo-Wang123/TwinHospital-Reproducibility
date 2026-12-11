@@ -10,15 +10,18 @@ import sqlite3
 import time
 import uuid
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
+
 from twinhospital.linked.actors import TOOL_ROLES as TOOLS
 from twinhospital.linked.json_boundary import LEGACY_POLICY as JSON_BOUNDARY_POLICY
-from twinhospital.linked.provider_content import POLICY as CONTENT_BOUNDARY_POLICY, separate_final_content
-from twinhospital.linked.provider_stream import receive as receive_stream, StreamProtocolError
+from twinhospital.linked.provider_content import POLICY as CONTENT_BOUNDARY_POLICY
+from twinhospital.linked.provider_content import separate_final_content
+from twinhospital.linked.provider_stream import StreamProtocolError
+from twinhospital.linked.provider_stream import receive as receive_stream
 
 STREAM_RETRY_POLICY = {
     "version": "incomplete_sse_same_input_v1",
@@ -49,7 +52,7 @@ def transient_proxy_auth(status, error):
     )
 
 
-from twinhospital.linked import provider_profile
+from twinhospital.linked import provider_profile  # noqa: E402
 
 PRICES = {  # CNY / million tokens; conservative day rate, no cache discounts.
     "deepseek-v4.1-flash-1017": (2.0, 8.0),
@@ -321,7 +324,7 @@ class BudgetLedger:
                     authorization["authorization_id"],
                     previous,
                     cap,
-                    datetime.now(timezone.utc).isoformat(),
+                    datetime.now(UTC).isoformat(),
                     json.dumps(authorization, ensure_ascii=False),
                 ),
             )
@@ -365,7 +368,7 @@ class BudgetLedger:
                     raise ProviderUnavailable("model outside the verified recovery configuration; no request sent")
                 db.execute(
                     "INSERT INTO calls VALUES(?,?,?,?,?,0,?,?,NULL)",
-                    (request_id, case_id, role, model, units, "reserved", datetime.now(timezone.utc).isoformat()),
+                    (request_id, case_id, role, model, units, "reserved", datetime.now(UTC).isoformat()),
                 )
         if denied:
             if provider_stopped:
@@ -388,7 +391,7 @@ class BudgetLedger:
             previous = db.execute("SELECT value FROM ledger_metadata WHERE key='halt_reason'").fetchone()[0]
             db.execute(
                 "INSERT INTO provider_interruptions VALUES(?,?,?,?)",
-                (request_id, error_code, datetime.now(timezone.utc).isoformat(), previous),
+                (request_id, error_code, datetime.now(UTC).isoformat(), previous),
             )
             # Never clear or conceal a previous accounting-reconciliation stop.
             if previous in {"", PROVIDER_FROZEN_REASON}:
@@ -422,7 +425,7 @@ class BudgetLedger:
             if db.execute("SELECT COUNT(*) FROM calls WHERE status='reserved'").fetchone()[0]:
                 raise ValueError("wait for in-flight requests before provider recovery")
             last = db.execute("SELECT MAX(recorded_at) FROM provider_interruptions").fetchone()[0]
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             for model, request_id in probes_by_model.items():
                 row = db.execute(
                     "SELECT case_id,role,model,status,created_at FROM calls WHERE request_id=?", (request_id,)
@@ -726,7 +729,7 @@ class BudgetedTransport:
                 raise ValueError("dispatch deadline requires an explicit timezone-aware ISO timestamp") from None
 
     def _check_dispatch_deadline(self):
-        if self.dispatch_deadline is not None and datetime.now(timezone.utc) >= self.dispatch_deadline:
+        if self.dispatch_deadline is not None and datetime.now(UTC) >= self.dispatch_deadline:
             raise ProviderUnavailable("declared model dispatch window has closed; no request sent")
 
     def complete(
@@ -811,7 +814,7 @@ class BudgetedTransport:
             request_id = uuid.uuid4().hex
             record = {
                 "request_id": request_id,
-                "recorded_at": datetime.now(timezone.utc).isoformat(),
+                "recorded_at": datetime.now(UTC).isoformat(),
                 "case_id": case_id,
                 "run_id": run_id,
                 "config_id": config_id,

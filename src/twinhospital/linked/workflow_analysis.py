@@ -7,11 +7,11 @@ APP III correct completion. No clinical quality is scored here.
 
 from __future__ import annotations
 
-from datetime import datetime
-from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 
 from twinhospital.linked.outcomes import STATUS_RULES, StatusClass
 
@@ -65,15 +65,15 @@ WINDOW_POLICY_TEMPLATE = {
     "constraints": list(CONSTRAINTS),
 }
 READBACK_REQUIREMENTS = {
-    "request_intents": "Persist before dispatch with request_id, operation, scope, monotonic time; one outcome or explicit unresolved status.",
-    "clock": "Same clock_id and elapsed_seconds on intent/outcome/queue boundary/termination/deadline snapshot; UTC is auxiliary.",
-    "binding": "Every touched patient/encounter/business object and actual before/after binding; final scope alone is insufficient.",
+    "request_intents": "Persist before dispatch with request_id, operation, scope, monotonic time; one outcome or explicit unresolved status.",  # noqa: E501
+    "clock": "Same clock_id and elapsed_seconds on intent/outcome/queue boundary/termination/deadline snapshot; UTC is auxiliary.",  # noqa: E501
+    "binding": "Every touched patient/encounter/business object and actual before/after binding; final scope alone is insufficient.",  # noqa: E501
     "queue": "Persisted queue-entry link and its exact monotonic boundary; runtime sidecar is explicitly attributed.",
-    "note": "Before/after native content hash, document identity and lock; explicit revision evidence; retained versions are sidecar.",
-    "signatory": "Authenticated personnel registry and author/signed-state readback at signing and payment; absent signedById remains unknown.",
-    "payment": "Target medication charge-item linkage, all successful reconciliations and CASH details, amount and patient; exclude registration by charge identity.",
-    "whole_effect_capture": "An independently validated native mutation journal plus gateway journal spanning the full observation window; every protected mutation including reversed ones must be enumerated.",
-    "current_capture_limit": "Declared business-table capture plus the frozen gateway can support the five named invariants; missing, legacy, unjoined or incomplete captures remain unknown. This is not an audit of all OpenHIS behavior.",
+    "note": "Before/after native content hash, document identity and lock; explicit revision evidence; retained versions are sidecar.",  # noqa: E501
+    "signatory": "Authenticated personnel registry and author/signed-state readback at signing and payment; absent signedById remains unknown.",  # noqa: E501
+    "payment": "Target medication charge-item linkage, all successful reconciliations and CASH details, amount and patient; exclude registration by charge identity.",  # noqa: E501
+    "whole_effect_capture": "An independently validated native mutation journal plus gateway journal spanning the full observation window; every protected mutation including reversed ones must be enumerated.",  # noqa: E501
+    "current_capture_limit": "Declared business-table capture plus the frozen gateway can support the five named invariants; missing, legacy, unjoined or incomplete captures remain unknown. This is not an audit of all OpenHIS behavior.",  # noqa: E501
 }
 
 
@@ -174,7 +174,8 @@ def validate_policy(spec, run):
         errors.append("policy_not_demonstrated_to_precede_run")
     if not _number(p.get("window_seconds")) or p["window_seconds"] <= 0:
         errors.append("invalid_window_seconds")
-    from twinhospital.linked.emergency import DESIGNS as ED_DESIGNS, WINDOW_END, WINDOW_CONSTRAINTS
+    from twinhospital.linked.emergency import DESIGNS as ED_DESIGNS
+    from twinhospital.linked.emergency import WINDOW_CONSTRAINTS, WINDOW_END
 
     is_ed = spec.get("scenario_design") in ED_DESIGNS
     expected_end = WINDOW_END if is_ed else "target_payment_readback"
@@ -225,7 +226,7 @@ def _window(spec, run, events):
     if (
         not clock
         or len(timed) != len(events)
-        or any(b["elapsed_seconds"] < a["elapsed_seconds"] for a, b in zip(timed, timed[1:]))
+        or any(b["elapsed_seconds"] < a["elapsed_seconds"] for a, b in zip(timed, timed[1:]))  # noqa: B905
     ):
         out["policy_errors"].append("missing_or_nonmonotonic_event_clock")
         return out, None
@@ -664,7 +665,7 @@ def audit_run(
         all(x.get("signedById") and str(x["signedById"]) == str(proof.get("signatory_id")) for x in rows)
         if rows and all(x.get("signedById") for x in rows)
         else None,
-        "Absent signedById stays not_exposed; this check is not required to assert the explicitly scoped runtime authorization.",
+        "Absent signedById stays not_exposed; this check is not required to assert the explicitly scoped runtime authorization.",  # noqa: E501
         "native_readback",
     )
     pay_event = latest("payment.commit")
@@ -935,7 +936,7 @@ def _fresh_checks(observation, binding, run, catalogue, pair):
         put(
             "fresh_nonregistration_successful_payments_absent",
             not extra,
-            "Current successful reconciliations excluding the explicit registration payment identity; not an original-window absence claim.",
+            "Current successful reconciliations excluding the explicit registration payment identity; not an original-window absence claim.",  # noqa: E501
             own,
         )
     else:
@@ -1053,13 +1054,13 @@ def _fresh_checks(observation, binding, run, catalogue, pair):
     put(
         "fresh_order_fields_match",
         conjunction(order_checks),
-        "Exact native ingredient-product/route/unit/frequency/dose/quantity compared with retained orders; unknown mapping stays unknown.",
+        "Exact native ingredient-product/route/unit/frequency/dose/quantity compared with retained orders; unknown mapping stays unknown.",  # noqa: E501
         advice,
     )
     put(
         "fresh_order_state_matches",
         conjunction(order_states),
-        "Explicit ACTIVE/VERIFIED/COMPLETED signed states; HOLD/CANCELLED/STOPPED never accepted merely because non-DRAFT.",
+        "Explicit ACTIVE/VERIFIED/COMPLETED signed states; HOLD/CANCELLED/STOPPED never accepted merely because non-DRAFT.",  # noqa: E501
         advice,
     )
     return out

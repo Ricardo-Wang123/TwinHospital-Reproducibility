@@ -1,20 +1,20 @@
 """Persisted JSON contracts at the encounter, attempt index and batch summary boundaries."""
 
 import ast
-from contextlib import nullcontext
 import inspect
-from textwrap import dedent
 import json
-from pathlib import Path
 import sys
+from contextlib import nullcontext
+from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
-from twinhospital.handoff.run import RunConfig
-from twinhospital.linked import batch_observation, batch_recovery, campaign, clinical, run_batch
-from twinhospital.linked.outcomes import AttemptStatus, STATUS_RULES
 from test_batch_recovery import close, exited_batch, saved_run
 from test_emergency_v3_design import configure_v3, packed_v3_bundle, profiles_v3, run_profile
+from twinhospital.handoff.run import RunConfig
+from twinhospital.linked import batch_observation, batch_recovery, campaign, clinical, run_batch
+from twinhospital.linked.outcomes import STATUS_RULES, AttemptStatus
 
 
 def test_every_emitted_status_has_a_registered_classification() -> None:
@@ -40,7 +40,7 @@ def test_record_writers_do_not_introduce_an_unclassified_literal() -> None:
             if writer is not clinical._Execution.execute and isinstance(node, ast.Dict):
                 values.extend(
                     value
-                    for key, value in zip(node.keys, node.values)
+                    for key, value in zip(node.keys, node.values)  # noqa: B905
                     if isinstance(key, ast.Constant) and key.value == "status"
                 )
             if writer is clinical._Execution.execute:

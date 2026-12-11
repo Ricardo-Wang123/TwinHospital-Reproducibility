@@ -17,28 +17,29 @@ recovery index planned, hold, counters, release mark, amendment, pause and the e
 Log: $TH_WORK/logs/TAG_chains.log.
 """
 
-from twinhospital.paths import DEPLOY_DIR, PACKAGE_DIR, REPOSITORY_ROOT
 import argparse
-from collections import Counter
-from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import datetime, timezone
-import hashlib
 import fcntl
+import hashlib
 import json
 import os
-from itertools import chain
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Callable
+from collections import Counter
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from itertools import chain
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
+
+from twinhospital.paths import DEPLOY_DIR, PACKAGE_DIR, REPOSITORY_ROOT
 
 MODULE = "twinhospital.tools.batch_chains"
 RUNNER = "twinhospital.linked.run_batch"  # handoff.run.RunConfig.command
@@ -79,7 +80,7 @@ LATE_COMMIT = "for a late commit"
 
 
 def utc_now():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def read_json(path):
@@ -219,7 +220,7 @@ def error_line(text):
 
 
 def last_count(text, key):
-    found = re.findall(r'"%s": (\d+)' % re.escape(key), text or "")
+    found = re.findall(r'"%s": (\d+)' % re.escape(key), text or "")  # noqa: UP031
     return int(found[-1]) if found else None
 
 
@@ -286,7 +287,7 @@ def module_index(argv):
 def runs_batch(argv, batch, wrappers=True):
     """True when ARGV works on BATCH: its runner or handoff.run on its configuration, or, with WRAPPERS,
     native_batch.sh or run-batch for it. A runner can outlive a wrapper or a handoff.run that was killed."""
-    pairs = list(zip(argv, argv[1:]))
+    pairs = list(zip(argv, argv[1:]))  # noqa: B905
     if RUNNER in argv and ("--batch", batch) in pairs:
         return True
     if any(item.endswith(f"/{batch}/run.local.json") for item in argv):
@@ -500,7 +501,7 @@ class Chains:
             write_json(self.dir / "state.json", state)
 
     def checkpoint(self, name, part):
-        """Publish this part's intent before creating a batch or spawning its detached wrapper. Caller holds state.lock."""
+        """Publish this part's intent before creating a batch or spawning its detached wrapper. Caller holds state.lock."""  # noqa: E501
         state = read_json(self.dir / "state.json")
         state["parts"][name] = part
         state["updated_at"] = utc_now()

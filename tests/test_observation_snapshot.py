@@ -3,7 +3,7 @@ import json
 import pytest
 
 pytest.importorskip("fcntl")
-from twinhospital.linked.native_observation import IsolatedObservationDB, TABLES
+from twinhospital.linked.native_observation import TABLES, IsolatedObservationDB
 from twinhospital.tools import snapshot_equivalence
 
 

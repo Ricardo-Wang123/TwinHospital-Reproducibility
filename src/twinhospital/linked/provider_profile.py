@@ -4,8 +4,8 @@ No credentials, network requests, model substitutions, or capability discovery.
 Legacy MaaS profiles remain unchanged; a new endpoint needs its own key binding.
 """
 
-from copy import deepcopy
 import math
+from copy import deepcopy
 from urllib.parse import urlsplit
 
 VERSION = "explicit-chat-completions-v1"

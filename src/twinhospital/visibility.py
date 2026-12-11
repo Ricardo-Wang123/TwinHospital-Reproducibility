@@ -9,7 +9,6 @@ import json
 import math
 import re
 
-
 FORBIDDEN_VISIBLE = frozenset(
     {
         "gold",

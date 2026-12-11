@@ -1,18 +1,10 @@
 """Compare the same signed lists with a MIMIC or clinician reference."""
 
+import json
 from collections import Counter, defaultdict
 from functools import lru_cache, reduce
 from hashlib import sha256
-import json
 from pathlib import Path
-
-from twinhospital.linked import assignment_repeat, batch_recovery, document_fact_verification
-from twinhospital.linked.contracts import WorkflowFailure, digest
-from twinhospital.linked.emergency import receipt, verified_closure
-from twinhospital.linked.formulary_search import directory_for_case
-from twinhospital.linked.native_partition import NativePartitionPlan
-from twinhospital.linked.scenario_design import SOAP_DESIGNS, execution_checks
-from twinhospital.linked.workflow_events import ENCOUNTER_ANOMALIES, HALT_CATEGORIES, HALT_CODES
 
 from twinhospital.handoff.ed_metrics import (
     coherence_measures,
@@ -33,10 +25,18 @@ from twinhospital.handoff.ed_metrics import (
     paper_work_summary,
 )
 from twinhospital.handoff.ed_readback import recorded_runs
+from twinhospital.handoff.ingredient_identity import RULE as INGREDIENT_RULE
+from twinhospital.handoff.ingredient_identity import catalogue_ingredients
 from twinhospital.handoff.medication_reference import PRIMARY_SCOPE, primary_regimen, product_ingredients
-from twinhospital.handoff.ingredient_identity import RULE as INGREDIENT_RULE, catalogue_ingredients
 from twinhospital.handoff.physician_sheet import read_answers
-from twinhospital.handoff.prescription_reference import PrescriptionReference, SCORING_RULE, catalogue_keys, name_key
+from twinhospital.handoff.prescription_reference import SCORING_RULE, PrescriptionReference, catalogue_keys, name_key
+from twinhospital.linked import assignment_repeat, batch_recovery, document_fact_verification
+from twinhospital.linked.contracts import WorkflowFailure, digest
+from twinhospital.linked.emergency import receipt, verified_closure
+from twinhospital.linked.formulary_search import directory_for_case
+from twinhospital.linked.native_partition import NativePartitionPlan
+from twinhospital.linked.scenario_design import SOAP_DESIGNS, execution_checks
+from twinhospital.linked.workflow_events import ENCOUNTER_ANOMALIES, HALT_CATEGORIES, HALT_CODES
 
 DISEASE_GROUPS = ("type2_diabetes", "heart_failure", "copd", "pneumonia", "uti")
 DISCREPANCY_NAMES = {"addition_only": "additional_only", "omission_and_addition": "omission_and_additional"}
@@ -769,7 +769,7 @@ def merge_parts(scored, names, partition_plan=None):
         "recovery": {"parts": recoveries} if any(recoveries) else None,
         "parts": [
             {"batch": name, "cases": len({case for case, _ in part["rows"]}), "planned": len(part["rows"])}
-            for name, part in zip(names, scored)
+            for name, part in zip(names, scored)  # noqa: B905
         ],
     }
 

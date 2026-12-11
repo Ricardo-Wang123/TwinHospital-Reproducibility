@@ -7,17 +7,22 @@ strings, and is not claimed to audit the backend's independent RBAC or CA signin
 """
 
 from __future__ import annotations
-import copy, json, os, threading
+
+import copy
+import json
+import os
+import threading
+
 from twinhospital.linked.file_lock import acquire_exclusive
 from twinhospital.linked.native_his import (
+    ROLE_SETTINGS,
+    SIGNED_REQUEST_POLICY_VERSION,
+    VALID_SIGNED_REQUEST_STATES,
     NativeBlocked,
     NativeError,
-    ROLE_SETTINGS,
     digest,
-    write_private,
     now,
-    VALID_SIGNED_REQUEST_STATES,
-    SIGNED_REQUEST_POLICY_VERSION,
+    write_private,
 )
 
 PROTOCOL_VERSION = "paper-protocol-gateway-3"
@@ -177,7 +182,7 @@ class PaperProtocolPort:
             "native_independent_signer_field_available": all(bool(r.get("signedById")) for r in selected),
             "signed_state_policy_version": SIGNED_REQUEST_POLICY_VERSION,
             "allowed_request_states": sorted(VALID_SIGNED_REQUEST_STATES),
-            "verification_scope": "authenticated request operator plus native author/signed state; absent native signedById stays unknown",
+            "verification_scope": "authenticated request operator plus native author/signed state; absent native signedById stays unknown",  # noqa: E501
         }
 
     def execute(self, operation, payload=None, context=None):

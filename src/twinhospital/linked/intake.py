@@ -4,8 +4,9 @@ import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from twinhospital.linked.file_lock import acquire_exclusive
+
 from twinhospital.linked import ed_allergy_review as allergies
+from twinhospital.linked.file_lock import acquire_exclusive
 
 SHARED_REPORT_POLICY = "frozen_patient_intake_report_v1"
 UNKNOWN_REPLY = "I don't know."

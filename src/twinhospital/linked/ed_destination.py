@@ -4,11 +4,10 @@ import json
 import re
 from copy import deepcopy
 
-from twinhospital.linked.native_readback import document_body
 from twinhospital.linked.emergency import receipt, require
-from twinhospital.linked.native_his import NativeBlocked, NativeError, ROLE_SETTINGS
+from twinhospital.linked.native_his import ROLE_SETTINGS, NativeBlocked, NativeError
+from twinhospital.linked.native_readback import document_body
 from twinhospital.linked.technical_attempts import TechnicalWorkflowFailure
-
 
 ACTION = "choose_ed_destination"
 OPERATION = "encounter.record_disposition"

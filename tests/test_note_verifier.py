@@ -1,16 +1,17 @@
 """Lightweight NME-aligned note verification (document_fact_verification_v3) on fictional fixtures only."""
 
-from copy import deepcopy
 import json
 import stat
+from copy import deepcopy
 
 import pytest
 
-from twinhospital.linked import note_verifier as nv, soap_visit
-from twinhospital.linked.formulary_search import FormularyDirectory
-from twinhospital.linked.linked_acceptance import linked_profiles
 from test_medication_names import MODELS
 from test_soap_visit import SoapActors, SoapRole, catalogue, soap_case, soap_runner
+from twinhospital.linked import note_verifier as nv
+from twinhospital.linked import soap_visit
+from twinhospital.linked.formulary_search import FormularyDirectory
+from twinhospital.linked.linked_acceptance import linked_profiles
 
 
 def _rich_fictional_case(directory):

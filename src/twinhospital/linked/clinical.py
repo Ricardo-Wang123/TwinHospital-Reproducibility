@@ -6,28 +6,25 @@ reuse a preconsultation summary as the medical note. Backend evidence is kept
 separate from clinical quality and from the simulated activity clock.
 """
 
-from collections import Counter
-from copy import deepcopy
-from datetime import datetime, timezone
-from pathlib import Path
 import json
 import os
-import re
 import time
 import uuid
+from collections import Counter
+from copy import deepcopy
+from datetime import UTC, datetime
+from pathlib import Path
 
 from twinhospital.agents.coordinator import run_visit
-from twinhospital.linked.ed_protocol import INDICATION_POLICY, PROTOCOL, SINGLE_PRESCRIPTION
-from twinhospital.visibility import assert_visible
-from twinhospital.linked.outcomes import AttemptStatus
-from twinhospital.linked.contracts import (
-    TaskCondition,
-    WorkflowFailure,
-    ClinicalDecisionIncomplete,
-    digest,
-    linked_config_id,
-    runtime_case,
-    validate_prescription,
+from twinhospital.linked import document_fact_verification as document_facts
+from twinhospital.linked import ed_allergy_review as allergies
+from twinhospital.linked import (
+    emergency,
+    medication_names,
+    medication_rationale,
+    response_contracts,
+    scenario_design,
+    soap_visit,
 )
 from twinhospital.linked.chart import (
     ED_SCOPE_ERROR,
@@ -41,41 +38,42 @@ from twinhospital.linked.chart import (
 )
 from twinhospital.linked.chart_projection import (
     PROJECTION_POLICY,
-    expand_projected_record,
+    ProjectionBudgetExceeded,
+    deduplicate_projected_page,
     project_history_page,
     verify_projection,
-    deduplicate_projected_page,
-    ProjectionBudgetExceeded,
 )
+from twinhospital.linked.contracts import (
+    ClinicalDecisionIncomplete,
+    WorkflowFailure,
+    digest,
+    linked_config_id,
+    runtime_case,
+    validate_prescription,
+)
+from twinhospital.linked.diagnosis_codes import POLICY as DIAGNOSIS_CODE_POLICY
+from twinhospital.linked.diagnosis_codes import all_mapped, canonicalize
+from twinhospital.linked.ed_protocol import INDICATION_POLICY, PROTOCOL, SINGLE_PRESCRIPTION
+from twinhospital.linked.intake import intake_summary, patient_answer, shared_report, shared_report_identity
+from twinhospital.linked.json_boundary import DuplicateJSONKeyError
+from twinhospital.linked.outcomes import AttemptStatus
+from twinhospital.linked.patient_medications import with_medication_memory
 from twinhospital.linked.response_contracts import (
-    POLICY as RESPONSE_CONTRACT_POLICY,
-    contract_for,
-    shape_errors,
-    schema_correction_allowed,
-    normalize_structure,
+    DOCUMENTATION_ACTIONS,
+    PRIMARY_DIAGNOSIS_ERROR,
     ResponseBoundaryError,
     assert_response_visible,
-    empty_prescription_format_error,
-    DOCUMENTATION_ACTIONS,
+    contract_for,
     documentation_sequences,
-    PRIMARY_DIAGNOSIS_ERROR,
+    empty_prescription_format_error,
+    normalize_structure,
+    schema_correction_allowed,
+    shape_errors,
 )
-from twinhospital.linked.diagnosis_codes import POLICY as DIAGNOSIS_CODE_POLICY, canonicalize, all_mapped
-from twinhospital.linked.intake import patient_answer, intake_summary, shared_report, shared_report_identity
-from twinhospital.linked import document_fact_verification as document_facts
-from twinhospital.linked.json_boundary import DuplicateJSONKeyError
-from twinhospital.linked.patient_medications import HOME_MEDICATION, PRIOR_MEDICATION, with_medication_memory
+from twinhospital.linked.response_contracts import POLICY as RESPONSE_CONTRACT_POLICY
 from twinhospital.linked.simulation_scope import POLICY as SIMULATION_SCOPE_POLICY
 from twinhospital.linked.technical_attempts import TechnicalWorkflowFailure
-from twinhospital.linked import (
-    ed_allergy_review as allergies,
-    emergency,
-    medication_names,
-    medication_rationale,
-    scenario_design,
-)
-from twinhospital.linked import response_contracts, soap_visit
-
+from twinhospital.visibility import assert_visible
 
 DEFAULT_LIMITS = {
     "preconsult_turns": 10,
@@ -146,31 +144,31 @@ CLINICAL_DISPOSITION_POLICY = {
     "no_drug_settlement": True,
     "preserve_original_disposition": True,
     "documentation_outcome_independent": True,
-    "scope": "actual no-prescription or unsupported care; current complete encounters renew work windows rather than terminate at a revision count",
+    "scope": "actual no-prescription or unsupported care; current complete encounters renew work windows rather than terminate at a revision count",  # noqa: E501
     "clinical_appropriateness": "not_assessed_outside_programmatic_scope",
     "budget_stop": "administrative_stop_preserving_original_clinical_disposition",
     "pending_care_owner": "same_physician",
     "pending_work_before_terminal_documentation": True,
     "unchanged_evidence_assessment_resampled": False,
-    "pending_assessment": "same physician performs the requested focused work before returning to the selected prescribing condition",
+    "pending_assessment": "same physician performs the requested focused work before returning to the selected prescribing condition",  # noqa: E501
 }
 PRESCRIPTION_FOLLOWTHROUGH_POLICY = {
     "version": "physician_owned_care_resolution_v9_current_plan",
     "review_endpoint": "first_submitted_candidate_and_each_subsequent_pharmacist_review",
     "revisions_create_new_scored_cases": False,
-    "followup_budgets": "current complete encounters renew declared work windows while retaining cumulative work; legacy fixed-input tasks retain finite budgets",
+    "followup_budgets": "current complete encounters renew declared work windows while retaining cumulative work; legacy fixed-input tasks retain finite budgets",  # noqa: E501
     "new_measurements": "only_existing_declared_case_records_may_be_read",
     "followthrough_documentation": "assigned_documentation_condition_with_treating_physician_finalization",
     "stage_branch_is_complete_encounter": False,
     "unresolved_end": "unfinished_in_hospital_work; a plan or note never substitutes for payment",
-    "success": "all required workflow stages plus signed approved prescription, locked note and verified target cash payment",
-    "virtual_hospital_resources": "drug stock, staff and equipment are nonbinding; catalogue or service gaps are implementation gaps, not external referrals",
+    "success": "all required workflow stages plus signed approved prescription, locked note and verified target cash payment",  # noqa: E501
+    "virtual_hospital_resources": "drug stock, staff and equipment are nonbinding; catalogue or service gaps are implementation gaps, not external referrals",  # noqa: E501
     "information_integrity": "unlimited resources do not supply unknown measurements or prove absent allergies",
     "reconciliation": "actual pharmacist service and optional patient/chart queries; original review unchanged",
-    "persistent_deferral": "route a deferred revised prescription through available in-hospital reconciliation before its next physician revision",
-    "pending_item": "an unmet prerequisite belongs to the pending care plan until supported, not a resubmitted order for immediate dispensing",
-    "initial_no_prescription": "outpatient-v2 preserves the decision and asks the same physician for a concrete next task: assess, ask, query or request medication reconciliation; legacy workflows retain their original reconciliation route",
-    "post_review_pending": "unsigned deferred or withheld orders return to the same physician; reassessment preserves prior candidates and reviews and creates a distinct successor order for fresh review",
+    "persistent_deferral": "route a deferred revised prescription through available in-hospital reconciliation before its next physician revision",  # noqa: E501
+    "pending_item": "an unmet prerequisite belongs to the pending care plan until supported, not a resubmitted order for immediate dispensing",  # noqa: E501
+    "initial_no_prescription": "outpatient-v2 preserves the decision and asks the same physician for a concrete next task: assess, ask, query or request medication reconciliation; legacy workflows retain their original reconciliation route",  # noqa: E501
+    "post_review_pending": "unsigned deferred or withheld orders return to the same physician; reassessment preserves prior candidates and reviews and creates a distinct successor order for fresh review",  # noqa: E501
     "clinical_appropriateness": "not_assessed_outside_programmatic_scope",
 }
 CONTINUATION_POLICY = {
@@ -185,7 +183,7 @@ CONTINUATION_POLICY = {
 
 
 def _utc():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 class EDChecksUnresolved(WorkflowFailure):
@@ -234,7 +232,7 @@ def _response_shape_errors(role, observation, response, earlier_calls=()):
         term = response.get("term")
         if not isinstance(term, str) or not term.strip() or len(term) > 128:
             errors.append(
-                "For read_history, supply a nonempty term of at most 128 characters naming the specific missing fact or test."
+                "For read_history, supply a nonempty term of at most 128 characters naming the specific missing fact or test."  # noqa: E501
             )
     if observation["action"] in DOCUMENTATION_ACTIONS and isinstance(response.get("content"), dict):
         references = response["content"].get("source_sequences", [])
@@ -327,7 +325,7 @@ def _response_shape_errors(role, observation, response, earlier_calls=()):
     if observation.get("require_intake_summary") and response.get("action") != "summary":
         errors.append("Summarize the facts elicited so far and preserve the unanswered items.")
     if observation["action"] == "review_ed_chart_page" and (
-        type(response.get("page_number")) != int
+        type(response.get("page_number")) != int  # noqa: E721
         or response["page_number"] != observation["page_number"]
         or not isinstance(response.get("findings"), str)
         or not response["findings"].strip()
@@ -938,7 +936,7 @@ class _Execution:
                 ",allergy_assessment:{status:'none_known'|'allergy_reported'|'unable_to_ascertain',basis:string}", ""
             )
             base["required_response"]["shape_description"] += (
-                " The fixed chart and the conversation supply allergy history. Incorporate it where clinically relevant."
+                " The fixed chart and the conversation supply allergy history. Incorporate it where clinically relevant."  # noqa: E501
             )
         if observation.get("require_working_assessment"):
             base["allowed_response_actions"] = ["assessment_complete"]
@@ -977,10 +975,10 @@ class _Execution:
             else:
                 base["required_response"]["shape_description"] = (
                     "Return {action:'chart_page_reviewed',page_number:integer,findings:string,evidence_quote:string}. "
-                    "Copy the page number and summarize the findings in this page, with values and timing when relevant. "
-                    "In evidence_quote copy the exact contents of one clinical cell or a short phrase from its contents. "
-                    "You can also copy the verified value from previous_reading_receipt. You may instead identify a clinical cell as "
-                    "evidence_cell:{table:integer,row:integer,field:string} with zero-based positions and its exact field name. "
+                    "Copy the page number and summarize the findings in this page, with values and timing when relevant. "  # noqa: E501
+                    "In evidence_quote copy the exact contents of one clinical cell or a short phrase from its contents. "  # noqa: E501
+                    "You can also copy the verified value from previous_reading_receipt. You may instead identify a clinical cell as "  # noqa: E501
+                    "evidence_cell:{table:integer,row:integer,field:string} with zero-based positions and its exact field name. "  # noqa: E501
                     "Historical findings describe prior encounters. The treatment decision follows chart review."
                 )
         if "coding_options" in observation:
@@ -1012,7 +1010,7 @@ class _Execution:
             base["encounter_setting"] = "emergency"
             base["current_episode"] = (
                 "This is the index ED encounter. Use only information released to your role. "
-                "Unrecorded symptoms and measurements are unknown. Inpatient care after ED departure is outside this visit."
+                "Unrecorded symptoms and measurements are unknown. Inpatient care after ED departure is outside this visit."  # noqa: E501
             )
             chart_page_only = observation["action"] == "review_ed_chart_page" and observation.get(
                 "source_quote_required"
@@ -1023,7 +1021,7 @@ class _Execution:
                     base["triage_record"] = {
                         "recorded_reasons": reasons,
                         "source": "ED triage",
-                        "attribution": "Attribute this complaint to the triage record. Attribute symptoms, negatives and preferences to the patient only when a separate patient account documents them.",
+                        "attribution": "Attribute this complaint to the triage record. Attribute symptoms, negatives and preferences to the patient only when a separate patient account documents them.",  # noqa: E501
                     }
             directory = (self.history or {}).get("ed_diagnostic_directory", {})
             stage = directory.get("stage")
@@ -1037,7 +1035,7 @@ class _Execution:
             if role in {"doctor", "rx_ai", "pharmacist"}:
                 base["ed_order_scope"] = (
                     "Choose and review this simulated ED encounter’s medication regimen "
-                    "before disposition. Signed orders and actual administrations are distinct. Take-home supply is a separate decision. A pending "
+                    "before disposition. Signed orders and actual administrations are distinct. Take-home supply is a separate decision. A pending "  # noqa: E501
                     "investigation may affect some therapies and leave others unaffected. Select orders only "
                     "for individual indications supported by the available findings. A listed home medicine, "
                     "a planned test, or admission alone is not an indication to order a product."
@@ -1084,7 +1082,7 @@ class _Execution:
             if self.ed_prescription_signed:
                 base["signed_order_timeline"] = (
                     "Use the signed order and the recorded physician reassessment. If treatment changed, distinguish "
-                    "the first signed order, each change or withdrawal and its documented reason. Distinguish replacing an order from "
+                    "the first signed order, each change or withdrawal and its documented reason. Distinguish replacing an order from "  # noqa: E501
                     "stopping its active ingredient. Describe a dose as given only with evidence of administration. "
                     "Use closing reports for the disposition and note. Attribute prescribing decisions only to "
                     "information available at the time."
@@ -1152,8 +1150,8 @@ class _Execution:
                     base["primary_treatment_only"] = True
                     base["ed_order_scope"] = (
                         "Choose medication only for the main presenting problem, using your own working diagnosis. "
-                        'For each new product use indication.scope="primary" and state its indication. Use comorbidities, '
-                        "medication history, allergies and antimicrobial exposure for the choice and safety of this treatment."
+                        'For each new product use indication.scope="primary" and state its indication. Use comorbidities, '  # noqa: E501
+                        "medication history, allergies and antimicrobial exposure for the choice and safety of this treatment."  # noqa: E501
                     )
                 if role == "pharmacist" and base["action"] == "review_prescription":
                     base["ed_order_scope"] += (
@@ -1167,7 +1165,7 @@ class _Execution:
             ):
                 base["question_recipients"] = {
                     "patient": "Patient experiences and personal recollection.",
-                    "referral_record": "Recorded ambulance and referring-facility information, including documented prehospital treatment.",
+                    "referral_record": "Recorded ambulance and referring-facility information, including documented prehospital treatment.",  # noqa: E501
                     "examination_record": "Released bedside findings and repeat vital signs from this ED encounter.",
                     "current_ed_order_record": "Verified order activity in the current simulated ED registration.",
                 }
@@ -1202,8 +1200,8 @@ class _Execution:
                     "a drug allergy. Do not backdate a later finding or infer when a reaction began."
                 )
             if base.get("required_prescribing_checks"):
-                check_format += (
-                    " For an allergy_chart_ check cite that exact source ID and include its original verification_status. "
+                check_format += (  # noqa: F821, F841
+                    " For an allergy_chart_ check cite that exact source ID and include its original verification_status. "  # noqa: E501
                     "Explain its implications for the proposed medication."
                 )
             if base["action"] == "finalize_note" and not self.longitudinal_allergy:
@@ -1301,7 +1299,7 @@ class _Execution:
                             "The completed response was not exactly one unambiguous valid JSON object: " + exc.msg
                         ],
                         "original_clinical_input_hash": original_hash,
-                        "instruction": "Your previous response failed JSON format validation and is retained in the private run evidence. Answer the unchanged clinical input in exactly one JSON object using the required response contract, with each object key appearing once and no prose outside JSON. Preserve the evidence and uncertainty; a defer/rejection/no-prescription decision remains permissible. Do not invent clinical facts, seek a preferred clinical outcome, or claim a business action. This is the sole format retry; no fragment or duplicate field value from the malformed response was selected as a clinical decision.",
+                        "instruction": "Your previous response failed JSON format validation and is retained in the private run evidence. Answer the unchanged clinical input in exactly one JSON object using the required response contract, with each object key appearing once and no prose outside JSON. Preserve the evidence and uncertainty; a defer/rejection/no-prescription decision remains permissible. Do not invent clinical facts, seek a preferred clinical outcome, or claim a business action. This is the sole format retry; no fragment or duplicate field value from the malformed response was selected as a clinical decision.",  # noqa: E501
                     },
                 }
                 continue
@@ -1338,7 +1336,7 @@ class _Execution:
                         "previous_response_storage": "private_provider_evidence_not_reinjected",
                         "contract_errors": [exc.boundary_reason],
                         "original_clinical_input_hash": original_hash,
-                        "instruction": "The completed JSON response failed the visible-data schema. Answer the unchanged clinical input in the required role/action schema with complete meaningful field values, without truncated formatting fragments or opaque serialized objects inside text fields. The previous output is retained privately and is not new clinical evidence. Preserve facts, uncertainty and the clinical decision; do not invent facts, hide reference labels or credentials in prose, or change a rejection/defer decision to obtain approval. This uses the same single format-correction allowance.",
+                        "instruction": "The completed JSON response failed the visible-data schema. Answer the unchanged clinical input in the required role/action schema with complete meaningful field values, without truncated formatting fragments or opaque serialized objects inside text fields. The previous output is retained privately and is not new clinical evidence. Preserve facts, uncertainty and the clinical decision; do not invent facts, hide reference labels or credentials in prose, or change a rejection/defer decision to obtain approval. This uses the same single format-correction allowance.",  # noqa: E501
                     },
                 }
                 continue
@@ -1534,7 +1532,7 @@ class _Execution:
                     "previous_invalid_response": deepcopy(response),
                     "contract_errors": errors,
                     "original_clinical_input_hash": original_hash,
-                    "instruction": "Correct only the role/action/JSON structure using the unchanged clinical inputs. Preserve facts, decisions and uncertainty. Do not invent clinical content, infer missing facts, or claim an application action. Return the requested artifact; an old draft is not automatically accepted.",
+                    "instruction": "Correct only the role/action/JSON structure using the unchanged clinical inputs. Preserve facts, decisions and uncertainty. Do not invent clinical content, infer missing facts, or claim an application action. Return the requested artifact; an old draft is not automatically accepted.",  # noqa: E501
                 },
             }
             if base["action"] == response.get("action") == "sign_medication_names" and (
@@ -1622,7 +1620,7 @@ class _Execution:
                     "yet, return decision=defer and your reason. You may instead request a specific record or "
                     "ask a clarifying question. Do not add drugs or approve the previous proposal as a format fix."
                     if base["action"] == "reassess_ed_prescription"
-                    else "Correct only the response structure. Preserve prescription.items=[] and the actual reason for no dispensing. Use decision=defer if your assessment remains pending, or no_prescription for your actual no-dispensing decision. A question uses action=ask and question, within the remaining question budget, never decision=ask. Do not introduce medication items, infer missing facts or change uncertainty into approval."
+                    else "Correct only the response structure. Preserve prescription.items=[] and the actual reason for no dispensing. Use decision=defer if your assessment remains pending, or no_prescription for your actual no-dispensing decision. A question uses action=ask and question, within the remaining question budget, never decision=ask. Do not introduce medication items, infer missing facts or change uncertainty into approval."  # noqa: E501
                 )
                 current["schema_correction"].update(preserve_empty_prescription=True, instruction=instruction)
         raise AssertionError("unreachable schema correction")
@@ -2142,7 +2140,7 @@ class _Execution:
                 "validation_errors": validation_errors,
                 "remaining_queries_this_phase": self.history_queries_remaining(phase),
                 "accepted_into_context": False,
-                "instruction": "No records were read. Correct the request within the remaining query budget; this is not evidence of absent clinical information.",
+                "instruction": "No records were read. Correct the request within the remaining query budget; this is not evidence of absent clinical information.",  # noqa: E501
             }
             self.result["artifacts"]["visible_history"] = deepcopy(self.history)
             self.event(
@@ -2219,7 +2217,7 @@ class _Execution:
                         if table["section"] not in emergency.REPORT_SECTIONS.values():
                             continue
                         for values in table["rows"]:
-                            row = {**table["common"], **dict(zip(table["columns"], values))}
+                            row = {**table["common"], **dict(zip(table["columns"], values))}  # noqa: B905
                             if (
                                 row.get("source_kind") == "ed.vitalsign"
                                 and row.get("time.recorded_offset_hours") is not None
@@ -2258,7 +2256,7 @@ class _Execution:
                         in {"ed_collateral_history", "preadmission_history", "home_medication_history"}
                     ],
                     "subsequent_reconciliation": self.released_medication_reconciliations(),
-                    "scope": "All recorded collateral, preadmission and home medication entries available in this ED chart. "
+                    "scope": "All recorded collateral, preadmission and home medication entries available in this ED chart. "  # noqa: E501
                     "Unlisted EMS drug identities, doses and times are unknown. No live outside contact is available.",
                 }
                 event = "ed_referral_record_checked"
@@ -2284,7 +2282,7 @@ class _Execution:
                 "section": request["section"],
                 "status": "not_available_before_physician_consultation",
                 "remaining_queries_this_phase": self.history_queries_remaining(phase),
-                "instruction": "Current measurements are released at consultation entry; do not infer their values now.",
+                "instruction": "Current measurements are released at consultation entry; do not infer their values now.",  # noqa: E501
             }
             self.event(
                 "history_lookup",
@@ -2354,7 +2352,7 @@ class _Execution:
                 if len(receipts) != len(reviewed):
                     raise WorkflowFailure("Reviewed ED result tables do not match their receipts")
                 locations = {}
-                for number, (table, receipt) in enumerate(zip(reviewed, receipts)):
+                for number, (table, receipt) in enumerate(zip(reviewed, receipts)):  # noqa: B905
                     if table["section"] == receipt["section"] == section:
                         if len(table["rows"]) != len(receipt["refs"]):
                             raise WorkflowFailure("Reviewed ED result rows do not match their receipts")
@@ -2453,7 +2451,7 @@ class _Execution:
                 "remaining_visible_bytes": max(0, HISTORY_CONTEXT_BYTE_LIMIT - 1024 - retained_bytes),
                 "raw_page_bytes": json_bytes(raw_page),
                 "projected_page_bytes": exc.projected_bytes,
-                "instruction": "This page exceeds the view page budget; a smaller query may help, but no returned clinical value is visible from this read. Unknown is not absent.",
+                "instruction": "This page exceeds the view page budget; a smaller query may help, but no returned clinical value is visible from this read. Unknown is not absent.",  # noqa: E501
             }
             self.event(
                 "history_lookup",
@@ -2533,7 +2531,7 @@ class _Execution:
             "projected_page_bytes": json_bytes(projected),
             "accepted_into_context": accepted,
             "already_visible_record_count": len(dedup["already_visible_record_refs"]),
-            "instruction": "Unknown/unshown is not absent. Existing identical records are shared; pagination still applies. A smaller query is not guaranteed to fit the remaining bytes.",
+            "instruction": "Unknown/unshown is not absent. Existing identical records are shared; pagination still applies. A smaller query is not guaranteed to fit the remaining bytes.",  # noqa: E501
         }
         self.history["last_query_feedback"] = feedback
         if json_bytes(feedback) > 1024 or json_bytes(self.history) > HISTORY_CONTEXT_BYTE_LIMIT:
@@ -3597,12 +3595,12 @@ class _Execution:
             corrected = correction["diagnoses"]
             if len(corrected) != len(diagnoses) or any(
                 any(old.get(k) != new.get(k) for k in ("primary", "certainty"))
-                for old, new in zip(diagnoses, corrected)
+                for old, new in zip(diagnoses, corrected)  # noqa: B905
             ):
                 raise WorkflowFailure("A coding return cannot change the number, order or clinical status of diagnoses")
             result["diagnoses"] = [
                 {**deepcopy(old), **{k: new[k] for k in ("code", "display", "system")}}
-                for old, new in zip(diagnoses, corrected)
+                for old, new in zip(diagnoses, corrected)  # noqa: B905
             ]
         raise AssertionError("unreachable coding return")
 

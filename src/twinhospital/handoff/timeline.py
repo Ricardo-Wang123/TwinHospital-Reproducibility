@@ -25,17 +25,17 @@ MIMIC-derived: keep it in the authorized environment.
 
 from __future__ import annotations
 
-from twinhospital.paths import CONFIG_DIR
 import argparse
-from collections import Counter, defaultdict
 import json
-from pathlib import Path
 import random
 import re
 import statistics
+from collections import Counter, defaultdict
+from pathlib import Path
 
 from twinhospital.linked.emergency import NOTE_HEADINGS, table_records
 from twinhospital.linked.scenario_design import BASELINES, WORKFLOWS
+from twinhospital.paths import CONFIG_DIR
 
 # v1.3 classifies the emergency-v3 inputs: output limits and the design name are protocol, the formulary page
 # feedback is a look-up, and the primary binding the physician confirms is chart reading. The echoed chart search
@@ -259,7 +259,6 @@ METADATA_FIELDS = frozenset(
         "version",
         "view",
         "view_type",
-        "available_at",
         "event_offset_hours",
         "event_time_known",
         "history_offset_origin",
@@ -358,13 +357,13 @@ def _tokens(text):
 def bigrams(text):
     """Each word of a text paired with the word before it, the first word with the start marker."""
     words = _tokens(text)
-    return set(zip([START, *words], words))
+    return set(zip([START, *words], words))  # noqa: B905
 
 
 def new_words(text, *sources):
     """Words of a text whose pair with the word before it occurs in none of the sources, and all its words."""
     words = _tokens(text)
-    return sum(not any(pair in source for source in sources) for pair in zip([START, *words], words)), len(words)
+    return sum(not any(pair in source for source in sources) for pair in zip([START, *words], words)), len(words)  # noqa: B905
 
 
 def copy_rule(kind, items, *sources, template=()):
@@ -1022,7 +1021,7 @@ def contrasts(loads, parameters, *, draws=1000, seed=0):
                 cases = sorted(per_case, key=str)
 
                 def case_diff(key, values):
-                    return statistics.fmean(values[key][o] - values[key][w] for w, o in per_case[key])
+                    return statistics.fmean(values[key][o] - values[key][w] for w, o in per_case[key])  # noqa: B023
 
                 # Seconds are linear in quantities for a fixed draw. Pair the quantities once, then
                 # average within cases before pricing. This avoids replaying 2,700 traces for every draw.
@@ -1035,7 +1034,7 @@ def contrasts(loads, parameters, *, draws=1000, seed=0):
                 }
 
                 def mean_quantities(sample):
-                    return {kind: statistics.fmean(deltas[k][kind] for k in sample) for kind in rates[0]}
+                    return {kind: statistics.fmean(deltas[k][kind] for k in sample) for kind in rates[0]}  # noqa: B023
 
                 default_diff = statistics.fmean(case_diff(k, default) for k in cases)
                 central_quantities = mean_quantities(cases)
@@ -1066,7 +1065,7 @@ def contrasts(loads, parameters, *, draws=1000, seed=0):
                         **spreads[0],
                         "sign_agrees_with_default_timing": sign == default_sign,
                         "uncertainty": "parameters_and_cases_within_groups" if resample else "parameters_only",
-                        "documentation_measures": dict(zip(DOCUMENTATION_MEASURES, spreads[1:])),
+                        "documentation_measures": dict(zip(DOCUMENTATION_MEASURES, spreads[1:])),  # noqa: B905
                     }
                 )
     return {"draws": draws, "seed": seed, "contrasts": results}

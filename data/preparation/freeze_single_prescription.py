@@ -1,14 +1,15 @@
 """Freeze the same ED cohort with one prescription after the eligible evidence is read."""
 
+import argparse
+import os
+import shutil
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import argparse
-import os
-import shutil
 
 from freeze_ed_protocol import digest, file_sha256, read, runtime_case, save
+
 from twinhospital.handoff.mimic_ed_note import attach_index_note
 from twinhospital.linked.chart import reported_before
 from twinhospital.linked.ed_protocol import SINGLE_PRESCRIPTION

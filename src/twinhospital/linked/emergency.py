@@ -18,7 +18,7 @@ WINDOW_CONSTRAINTS = (
 
 WORK_POLICY = {
     "completion": ENDPOINT,
-    "clinical_work": "in closed-loop runs, the same physician resumes in renewable work windows without a clinical round limit",
+    "clinical_work": "in closed-loop runs, the same physician resumes in renewable work windows without a clinical round limit",  # noqa: E501
     "unresolved_clinical_work": "retained in the assigned denominator",
     "no_reference_in_clinical_loop": True,
 }
@@ -549,7 +549,7 @@ def documented_allergy(row, stage):
         status = detail["verification_status"]
     else:
         # A laboratory value alone carries no drug allergy interpretation.
-        pattern = r"anaphylaxis (?:to|after)|allergic reaction (?:to|after)|allergic to|drug allergy to|药物过敏反应|诊断.{0,12}药物过敏|对.{1,24}过敏"
+        pattern = r"anaphylaxis (?:to|after)|allergic reaction (?:to|after)|allergic to|drug allergy to|药物过敏反应|诊断.{0,12}药物过敏|对.{1,24}过敏"  # noqa: E501
         if not re.search(r"drug allergy (?:assessment|evaluation)|药物过敏评估", title, re.I):
             excerpts = [s.strip() for s in re.split(r"(?<=[.!?。！？])\s+", passage) if re.search(pattern, s, re.I)]
             if not excerpts:
@@ -570,7 +570,7 @@ def documented_allergy(row, stage):
 
 
 def table_records(table):
-    return [{**table["common"], **dict(zip(table["columns"], values))} for values in table["rows"]]
+    return [{**table["common"], **dict(zip(table["columns"], values))} for values in table["rows"]]  # noqa: B905
 
 
 def reviewed_prior_medications(sections):

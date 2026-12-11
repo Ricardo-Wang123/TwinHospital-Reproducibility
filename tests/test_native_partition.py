@@ -1,8 +1,8 @@
 """Only a prospectively registered native route can participate in a cross-endpoint report."""
 
-from copy import deepcopy
 import hashlib
 import json
+from copy import deepcopy
 
 import pytest
 

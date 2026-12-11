@@ -4,8 +4,8 @@ Declared ingredients and recognized whole-product names take precedence. For oth
 presentation details, then resolve the ingredients of a combination. Keep mineral salts and identifying digits.
 """
 
-from functools import lru_cache
 import re
+from functools import lru_cache
 
 from twinhospital.handoff.medication_reference import native_ingredients, product_ingredients
 

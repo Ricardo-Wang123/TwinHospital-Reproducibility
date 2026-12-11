@@ -1,7 +1,7 @@
 """Admission windows for a frozen ED comparison."""
 
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.outcomes import AttemptStatus
@@ -9,7 +9,7 @@ from twinhospital.linked.workflow_analysis import validate_policy
 
 
 def validate_window(policy, *, workers=None, now=None, scenario_design=None):
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     run = {"started_at": now.isoformat(), "workflow_policy_hash": digest(policy)}
     valid, errors = validate_policy(
         {"workflow_observation_policy": policy, "scenario_design": scenario_design or policy.get("scenario_design")},
@@ -33,7 +33,7 @@ def validate_window(policy, *, workers=None, now=None, scenario_design=None):
 def admission_status(policy, *, now=None):
     if policy is None:
         return "open"
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     window = policy["submission_window"]
     if now < datetime.fromisoformat(window["opens_at"].replace("Z", "+00:00")):
         return "not_open"

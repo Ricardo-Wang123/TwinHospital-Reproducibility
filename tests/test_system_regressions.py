@@ -1,14 +1,13 @@
-from twinhospital.paths import REPOSITORY_ROOT, PACKAGE_DIR
 import json
-from hashlib import sha256
-from pathlib import Path
 import sys
+from hashlib import sha256
 
 import pytest
 
 from twinhospital.linked import assignment_repeat, scenario_design
-from twinhospital.linked.contracts import digest, linked_config_id
+from twinhospital.linked.contracts import linked_config_id
 from twinhospital.linked.linked_acceptance import BASELINE_LABEL, freeze_design, linked_profiles
+from twinhospital.paths import PACKAGE_DIR, REPOSITORY_ROOT
 
 
 @pytest.fixture
@@ -98,9 +97,10 @@ def test_capture_retries_lock_before_writing_one_intent(native_capture, monkeypa
 
 
 def test_gateway_can_log_during_another_workers_native_write(native_capture, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
     import os
+    from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
+
     from twinhospital.handoff.native_reconcile import unresolved_requests
     from twinhospital.linked.trace_evidence import prepare_capture
 
@@ -154,6 +154,7 @@ def test_gateway_can_log_during_another_workers_native_write(native_capture, mon
 @pytest.mark.parametrize("failure", ["expired_session", "rejected_without_write", "rejected_with_mutation", "timeout"])
 def test_observed_client_renews_only_when_rejection_is_proven(native_capture, failure):
     from types import SimpleNamespace
+
     from twinhospital.linked.native_his import NativeTransportError, NativeUnauthorized
 
     module, db, capture = native_capture
@@ -218,8 +219,9 @@ def test_observed_client_renews_only_when_rejection_is_proven(native_capture, fa
 
 
 def test_ed_scheduler_preserves_technical_attempt_and_retries_the_same_assignment(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     from threading import Event
+    from types import SimpleNamespace
+
     from twinhospital.linked import continuation, run_batch, technical_attempts
     from twinhospital.linked.linked_acceptance import attempt_label
 
@@ -317,6 +319,7 @@ def test_ed_scheduler_preserves_technical_attempt_and_retries_the_same_assignmen
 def test_paper_halt_counts_only_the_dispatch_trigger(tmp_path, monkeypatch, code, category):
     from threading import Event
     from types import SimpleNamespace
+
     from twinhospital.handoff.medication_name_results import workflow_halt_summary
     from twinhospital.linked import run_batch, technical_attempts
     from twinhospital.linked.linked_acceptance import attempt_label
@@ -411,7 +414,7 @@ def test_private_location_guard_covers_the_whole_checkout(tmp_path):
 def test_code_fingerprint_hashes_every_engine_module_it_imports():
     import ast
     import hashlib
-    import sys
+
     from twinhospital.linked import run_batch, study_registration
 
     root = REPOSITORY_ROOT

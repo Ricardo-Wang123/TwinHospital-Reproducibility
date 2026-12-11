@@ -1,12 +1,11 @@
 """Dated, pre-prescribing chart events for a source-linked emergency visit."""
 
+import re
 from collections import defaultdict
 from datetime import datetime
 from hashlib import sha256
-import re
 
 from twinhospital.linked.emergency import SOURCE_ED_ADMINISTRATION, hide_index_ed_choices
-
 
 VITALS = {
     "temperature": ("Temperature", "°F"),
@@ -89,7 +88,7 @@ def ed_decision_offsets(orders, *, subject, admission, arrival, departure, prima
         departure=departure,
         primary_order_ids=primary_order_ids,
     )
-    hours = lambda seconds: round(seconds / 3600, 5)
+    hours = lambda seconds: round(seconds / 3600, 5)  # noqa: E731
     return {
         "presentation": hours(points[0]["decision_seconds"]),
         "reassessment": hours(points[-1]["decision_seconds"]),
@@ -113,8 +112,8 @@ def prepare_ed_replay(
     prior_encounters=None,
     primary_order_ids=None,
 ):
-    from twinhospital.linked.emergency import is_triage_reason, patient_account
     from twinhospital.linked.ed_protocol import PROTOCOL
+    from twinhospital.linked.emergency import is_triage_reason, patient_account
 
     memory, chart = case["patient_initial"], case["his_initial"]
     workup = chart.setdefault("ed_workup", [])
@@ -858,7 +857,7 @@ def encounter_reports(rows, dictionary, imaging, *, case_id, subject, stay, admi
             continue
 
         def recorded(key):
-            value = str(row[key]).strip() if row.get(key) is not None else ""
+            value = str(row[key]).strip() if row.get(key) is not None else ""  # noqa: B023
             return value if value.strip(" _") else ""
 
         values = [recorded("org_name"), recorded("quantity"), recorded("comments")]

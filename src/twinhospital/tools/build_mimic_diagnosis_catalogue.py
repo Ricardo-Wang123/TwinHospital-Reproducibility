@@ -6,9 +6,8 @@ import gzip
 import hashlib
 import io
 import json
-from pathlib import Path
 import zipfile
-
+from pathlib import Path
 
 VERSION = "TH-DIAGNOSIS-4-MIMICIV22-FULL"
 SYSTEM = "ICD-10-CM"
@@ -33,7 +32,7 @@ def build(archive, existing, output):
         rows[code] = row["long_title"]
     if not rows:
         raise ValueError("Empty source ICD-10 dictionary")
-    display_code = lambda c: c[:3] + "." + c[3:] if len(c) > 3 else c
+    display_code = lambda c: c[:3] + "." + c[3:] if len(c) > 3 else c  # noqa: E731
     source_codes = {display_code(c) for c in rows}
     if any(k not in source_codes or v["system"] != SYSTEM or k != v["code"] for k, v in existing.items()):
         raise ValueError("Existing entries must belong to the exact source vocabulary")
@@ -60,7 +59,7 @@ def build(archive, existing, output):
     if len({v["conditionDefinitionId"] for v in mapping.values()}) != len(mapping):
         raise ValueError("Native definition identity collision")
     (output / "diagnosis_mapping_v4.json").write_text(json.dumps(mapping, ensure_ascii=False) + "\n")
-    quote = lambda s: "'" + str(s).replace("'", "''") + "'"
+    quote = lambda s: "'" + str(s).replace("'", "''") + "'"  # noqa: E731
     values = ",\n".join("(" + ",".join([i, quote(c), quote(t)]) + ")" for i, c, t in additions)
     sql = """BEGIN;
 CREATE TEMP TABLE th_dx_full(id bigint,code text,name text) ON COMMIT DROP;

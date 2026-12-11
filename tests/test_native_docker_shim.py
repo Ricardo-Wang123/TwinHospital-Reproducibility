@@ -1,6 +1,5 @@
 """Native OpenHIS stand-in for hosts without Docker: commands, ports and the compose-derived backend."""
 
-from twinhospital.paths import DEPLOY_DIR
 import importlib.util
 import json
 import os
@@ -10,6 +9,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from twinhospital.paths import DEPLOY_DIR
 
 DEPLOY = DEPLOY_DIR
 COMPOSE = DEPLOY / "openhis-experiment" / "compose.yaml"

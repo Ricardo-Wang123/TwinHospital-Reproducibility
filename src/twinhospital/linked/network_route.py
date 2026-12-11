@@ -7,12 +7,12 @@ are retained. The public DNS address and interface are explicit run inputs.
 
 import hashlib
 import ipaddress
-from pathlib import Path
 import re
 import socket
 import ssl
 import subprocess
 import sys
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import certifi

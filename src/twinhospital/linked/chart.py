@@ -7,12 +7,11 @@ rules; an omitted or unloaded record must never be interpreted as absent.
 
 from __future__ import annotations
 
-from copy import deepcopy
 import hashlib
 import json
 import math
 import re
-
+from copy import deepcopy
 
 INITIAL_BYTE_LIMIT = 40_000
 PAGE_BYTE_LIMIT = 30_000
@@ -842,7 +841,7 @@ class HistoryChart:
                             "source_encounter_ref", item["record"].get("encounter_ref")
                         ),
                         "suggested_sections": self._refinements(section),
-                        "action": "query finer section; if none is listed, add a reviewed finer schema before reading this record",
+                        "action": "query finer section; if none is listed, add a reviewed finer schema before reading this record",  # noqa: E501
                     }
                 )
                 consumed += 1
@@ -863,18 +862,18 @@ class HistoryChart:
         result = {
             **self._base(),
             "view_type": "bounded_history_directory",
-            "selection_rule": "Complete section counts; current-use and last reported dose timing; newest three encounter headers and their source-recorded diagnoses; bounded historical laboratory overview. Query other full records explicitly.",
+            "selection_rule": "Complete section counts; current-use and last reported dose timing; newest three encounter headers and their source-recorded diagnoses; bounded historical laboratory overview. Query other full records explicitly.",  # noqa: E501
             "sections": {
                 name: {"total_count": len(rows), "expanded_record_count": 0, "query_section": name}
                 for name, rows in self._sections.items()
                 if name not in INDEX_ED_SECTIONS
             },
             "reading_guide": {
-                "current_observations": "Current-visit observations, if counted above, must be queried to read their values and source_kind; absence from this directory is not absence of measurements.",
-                "diagnoses": "historical_diagnosis_overview shows source-recorded diagnoses from the displayed historical encounters. These differ from a constructed prior working diagnosis and do not establish current disease activity. Other diagnoses remain queryable.",
-                "historical_observations": "The historical_laboratory_overview expands recent available source records for a fixed set of analytes. It is dated historical evidence, never a new test. Query further records by clinical label, e.g. Creatinine or Potassium; unshown records are not absent.",
-                "current_use_items": "Current reported medication items and any brought prior plan: query current_use_items (or current_use_record for scope/status). Plan start/review, actual-use window and uncertainty are separate. Historical orders do not establish current use.",
-                "term_search": "Literal clinical values only; no semantic search. 'discharge' is not a filter for discharge prescriptions. Use encounter_key for a stay and inspect the returned original records.",
+                "current_observations": "Current-visit observations, if counted above, must be queried to read their values and source_kind; absence from this directory is not absence of measurements.",  # noqa: E501
+                "diagnoses": "historical_diagnosis_overview shows source-recorded diagnoses from the displayed historical encounters. These differ from a constructed prior working diagnosis and do not establish current disease activity. Other diagnoses remain queryable.",  # noqa: E501
+                "historical_observations": "The historical_laboratory_overview expands recent available source records for a fixed set of analytes. It is dated historical evidence, never a new test. Query further records by clinical label, e.g. Creatinine or Potassium; unshown records are not absent.",  # noqa: E501
+                "current_use_items": "Current reported medication items and any brought prior plan: query current_use_items (or current_use_record for scope/status). Plan start/review, actual-use window and uncertainty are separate. Historical orders do not establish current use.",  # noqa: E501
+                "term_search": "Literal clinical values only; no semantic search. 'discharge' is not a filter for discharge prescriptions. Use encounter_key for a stay and inspect the returned original records.",  # noqa: E501
             },
             "unavailable_document_views": {
                 "free_text_notes": {
@@ -941,7 +940,7 @@ class HistoryChart:
         diagnoses = {
             "version": "recent_encounter_source_diagnoses_v1",
             "records": [],
-            "selection": "Original source order among displayed encounters discharged by the visit; no disease-label or outcome filter.",
+            "selection": "Original source order among displayed encounters discharged by the visit; no disease-label or outcome filter.",  # noqa: E501
             "interpretation": "Dated historical source diagnoses, not newly confirmed current diagnoses.",
             "eligible_record_count": 0,
             "returned_count": 0,
@@ -966,8 +965,8 @@ class HistoryChart:
         overview = {
             "version": "fixed_analyte_latest_two_v1",
             "records": [],
-            "selection": "At most two latest known-time, source-cutoff-available records per exact analyte/specimen/unit; stable source order breaks ties. Selection does not inspect measured values or disease labels.",
-            "time_interpretation": "Original source-relative sampling and recording times are unchanged. These are historical records, not current-visit test results or evidence of present normality.",
+            "selection": "At most two latest known-time, source-cutoff-available records per exact analyte/specimen/unit; stable source order breaks ties. Selection does not inspect measured values or disease labels.",  # noqa: E501
+            "time_interpretation": "Original source-relative sampling and recording times are unchanged. These are historical records, not current-visit test results or evidence of present normality.",  # noqa: E501
             "all_other_records_queryable": True,
             "missing_is_not_negative": True,
             "eligible_record_count": 0,
@@ -1038,7 +1037,7 @@ class HistoryChart:
             "version": "last_reported_dose_at_visit_v1",
             "records": [],
             "scope": "Last dose in an explicitly timed current-use report; not a verified administration.",
-            "interpretation": "Hours are relative to this visit. Calendar-day use and intervening doses are not inferred.",
+            "interpretation": "Hours are relative to this visit. Calendar-day use and intervening doses are not inferred.",  # noqa: E501
             "items_in_report": len(items),
             "eligible_timing_count": 0,
             "omitted_for_byte_limit": 0,

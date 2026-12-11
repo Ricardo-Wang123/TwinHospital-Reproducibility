@@ -1,8 +1,9 @@
 """Role/action JSON contracts and a bounded, format-only correction policy."""
 
 from copy import deepcopy
-from twinhospital.visibility import assert_visible
+
 from twinhospital.linked.scenario_design import EMERGENCY_V3
+from twinhospital.visibility import assert_visible
 
 PRIMARY_DIAGNOSIS_ERROR = "Return exactly one primary diagnosis and mark each diagnosis as working or confirmed."
 
@@ -13,7 +14,7 @@ POLICY = {
     "note_finalization": "same_physician_reviews_current_note_and_authorizes_signed_text",
     "lossless_structure_normalization": "reversible_role_fields_v3",
     "prescription_bearing_consultation_requires_declared_structured_diagnosis_when_catalogue_present": True,
-    "eligible": "parsed_shape_or_visible_output_boundary_error_or_completed_response_JSON_syntax_or_duplicate_key_error",
+    "eligible": "parsed_shape_or_visible_output_boundary_error_or_completed_response_JSON_syntax_or_duplicate_key_error",  # noqa: E501
     "max_invalid_response_bytes": 40000,
     "syntax_correction_requires_finish_reason": "stop",
     "syntax_and_shape_corrections_share_one_attempt": False,
@@ -97,7 +98,7 @@ CONTRACTS = {
     },
     "request_ed_source_inventory": {
         "response_actions": ["request_available_sources"],
-        "required_response": "Ask which clinical records are available at this point. Return {action:'request_available_sources'}. "
+        "required_response": "Ask which clinical records are available at this point. Return {action:'request_available_sources'}. "  # noqa: E501
         "The chart will deliver the available records without requiring guesses about test names.",
     },
     "locate_ed_prescribing_source": {
@@ -110,7 +111,7 @@ CONTRACTS = {
     },
     "review_ed_chart_page": {
         "response_actions": ["chart_page_reviewed"],
-        "required_response": "Read the supplied chart tables. Each row inherits the common fields and its individual columns. "
+        "required_response": "Read the supplied chart tables. Each row inherits the common fields and its individual columns. "  # noqa: E501
         "Return {action:'chart_page_reviewed',page_number:integer,findings:string}. Copy the page number and "
         "write a brief clinical handover of the relevant findings with actual values and timing. Reconcile "
         "medication history, prior reactions, objective changes and pertinent negatives when documented. "
@@ -119,24 +120,24 @@ CONTRACTS = {
     "review_source_gap": {
         "response_actions": ["read_history", "ask", "resume_assessment", "await_source_evidence"],
         "required_response": "The chart service has returned your investigation request. Decide the next action "
-        "for this ED visit from the available record. To check another source return {action:'read_history',section:string,"
+        "for this ED visit from the available record. To check another source return {action:'read_history',section:string,"  # noqa: E501
         "offset:integer,limit:integer,term?:string,encounter_key?:string} or {action:'ask',question:string}. "
-        "To make a further assessment of a supported clinical issue return {action:'resume_assessment',work:string,reason:string}. "
+        "To make a further assessment of a supported clinical issue return {action:'resume_assessment',work:string,reason:string}. "  # noqa: E501
         "If no available action can resolve the decision, identify the missing findings and the decision that depends "
         "on them using {action:'await_source_evidence',issues:[string],reason:string}.",
     },
     "locate_prior_evidence": {
         "response_actions": ["history_queries"],
-        "required_response": "Return {action:'history_queries',question:string,queries:[{section:string,term?:string,encounter_key?:string}]}. "
+        "required_response": "Return {action:'history_queries',question:string,queries:[{section:string,term?:string,encounter_key?:string}]}. "  # noqa: E501
         "State the unresolved clinical question. Select up to maximum_queries targeted chart lookups that "
         "could change your assessment, including relevant established conditions and prior treatment when "
         "appropriate. Use a short English clinical term or a specific past encounter_ref already in the chart. "
-        "Searches are literal. If an earlier search returned no records, try another term or a relevant dated encounter. "
+        "Searches are literal. If an earlier search returned no records, try another term or a relevant dated encounter. "  # noqa: E501
         "A past record can clarify history; it does not substitute for today's examination.",
     },
     "assess_pending_care": {
         "response_actions": ["ask", "read_history", "assessment_completed"],
-        "required_response": "Complete the named work as the SAME treating physician: {action:'ask',question:string} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string,encounter_key?:string} OR {action:'assessment_completed',assessment:string,plan:string,resolved_issues:[string],unresolved_issues:[string],evidence_basis:string}. Perform the clinical assessment now; do not merely recommend that another doctor assess it. Use the actual current observations, available history, patient answers and prior completed assessments. Distinguish a clinical judgment from a newly measured fact. An unknown remains unknown; state whether it actually prevents each treatment option rather than repeatedly requesting an unavailable fact. Do not prescribe, approve an order or invent test results here. The selected prescribing workflow runs after your assessment.",
+        "required_response": "Complete the named work as the SAME treating physician: {action:'ask',question:string} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string,encounter_key?:string} OR {action:'assessment_completed',assessment:string,plan:string,resolved_issues:[string],unresolved_issues:[string],evidence_basis:string}. Perform the clinical assessment now; do not merely recommend that another doctor assess it. Use the actual current observations, available history, patient answers and prior completed assessments. Distinguish a clinical judgment from a newly measured fact. An unknown remains unknown; state whether it actually prevents each treatment option rather than repeatedly requesting an unavailable fact. Do not prescribe, approve an order or invent test results here. The selected prescribing workflow runs after your assessment.",  # noqa: E501
     },
     "resolve_pending_care": {
         "response_actions": [
@@ -147,19 +148,19 @@ CONTRACTS = {
             "confirm_no_prescription",
             "request_investigation",
         ],
-        "required_response": "Choose the next concrete action as the same treating physician: {action:'ask',question:string} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string,encounter_key?:string} OR {action:'request_medication_reconciliation',issues:[string],reason:string} OR {action:'resume_assessment',work:string,reason:string} OR {action:'confirm_no_prescription',reason:string} OR {action:'request_investigation',issues:[string],reason:string}. resume_assessment assigns a specific unfinished clinical assessment to YOU now, using available evidence or the existing question/chart-query budgets; it is not a request for another doctor or a new assessment agent. Ask the patient or request actual records when needed. Request pharmacist reconciliation only for specific missing/conflicting medication facts, not for a clinical treatment decision you have not made. Confirm no prescription only when that is your reasoned decision. Request genuinely unavailable investigations explicitly; never invent their results, a medicine or approval to complete payment. Do not include a prescription here: resumed prescribing must follow the selected experiment condition.",
+        "required_response": "Choose the next concrete action as the same treating physician: {action:'ask',question:string} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string,encounter_key?:string} OR {action:'request_medication_reconciliation',issues:[string],reason:string} OR {action:'resume_assessment',work:string,reason:string} OR {action:'confirm_no_prescription',reason:string} OR {action:'request_investigation',issues:[string],reason:string}. resume_assessment assigns a specific unfinished clinical assessment to YOU now, using available evidence or the existing question/chart-query budgets; it is not a request for another doctor or a new assessment agent. Ask the patient or request actual records when needed. Request pharmacist reconciliation only for specific missing/conflicting medication facts, not for a clinical treatment decision you have not made. Confirm no prescription only when that is your reasoned decision. Request genuinely unavailable investigations explicitly; never invent their results, a medicine or approval to complete payment. Do not include a prescription here: resumed prescribing must follow the selected experiment condition.",  # noqa: E501
     },
     "resolve_diagnosis_coding": {
         "response_actions": ["coded_diagnoses"],
-        "required_response": "{action:'coded_diagnoses',diagnoses:[{code:string,display:string,system:string,primary:boolean,certainty:'working'|'confirmed'}],reason:string}. Resolve the coding of your existing clinical assessment using the verified source entries in lookup_feedback.coding_candidates. These are candidates, not an automatic crosswalk. Compare the displayed concepts and explicitly select the hospital's code/system when they describe your existing current diagnosis. Correcting your current encounter's code-system label is allowed; it does not rewrite the original historical record's label. Preserve the number/order, primary flags, certainty, assessment, treatment, prescription and patient facts. If no returned entry preserves the existing clinical meaning, retain the unresolved diagnosis and explain why.",
+        "required_response": "{action:'coded_diagnoses',diagnoses:[{code:string,display:string,system:string,primary:boolean,certainty:'working'|'confirmed'}],reason:string}. Resolve the coding of your existing clinical assessment using the verified source entries in lookup_feedback.coding_candidates. These are candidates, not an automatic crosswalk. Compare the displayed concepts and explicitly select the hospital's code/system when they describe your existing current diagnosis. Correcting your current encounter's code-system label is allowed; it does not rewrite the original historical record's label. Preserve the number/order, primary flags, certainty, assessment, treatment, prescription and patient facts. If no returned entry preserves the existing clinical meaning, retain the unresolved diagnosis and explain why.",  # noqa: E501
     },
     "answer": {
         "response_actions": ["answer"],
-        "required_response": "{action:'answer',expressed_fact_ids:[string],unanswered:boolean}. Select IDs from patient_memory. Use unanswered=true if any requested detail is unknown.",
+        "required_response": "{action:'answer',expressed_fact_ids:[string],unanswered:boolean}. Select IDs from patient_memory. Use unanswered=true if any requested detail is unknown.",  # noqa: E501
     },
     "collect": {
         "response_actions": ["ask", "summary"],
-        "required_response": "{action:'ask',question:string} OR {action:'summary',fact_ids:[string],risk_fact_ids:[string]}. Select report facts from elicited_facts and risk flags from the selected report facts.",
+        "required_response": "{action:'ask',question:string} OR {action:'summary',fact_ids:[string],risk_fact_ids:[string]}. Select report facts from elicited_facts and risk flags from the selected report facts.",  # noqa: E501
     },
     "prepare_consultation": {
         "response_actions": ["report_read"],
@@ -167,27 +168,27 @@ CONTRACTS = {
     },
     "first_intake_followup": {
         "response_actions": ["ask"],
-        "required_response": "After the opening exchange, ask the patient one focused question about a clinically relevant detail. "
+        "required_response": "After the opening exchange, ask the patient one focused question about a clinically relevant detail. "  # noqa: E501
         "Use the available conversation and chart, including the intake handoff when present. "
         "Ask in the patient's language. Return {action:'ask',question:string}.",
     },
     "assess": {
         "response_actions": ["ask", "assessment_complete", "read_history"],
-        "required_response": "{action:'ask',question:string,question_purpose:'diagnostic'} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string,encounter_key?:string} OR {action:'assessment_complete',assessment:string,plan:string,diagnoses:[{code,display,system,primary:boolean,certainty:'working'|'confirmed'}],medication_reconciliation:{status:'complete_declared_episode'|'partial'|'not_assessed',basis:string,unresolved:[string]},allergy_assessment:{status:'none_known'|'allergy_reported'|'unable_to_ascertain',basis:string}}; complete the clinical assessment before the AI medication proposal. plan records care goals and unresolved checks, not a new drug selection or regimen hidden in prose. Preserve existing medication history and reconciliation; do not draft the new prescription at this step",
+        "required_response": "{action:'ask',question:string,question_purpose:'diagnostic'} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string,encounter_key?:string} OR {action:'assessment_complete',assessment:string,plan:string,diagnoses:[{code,display,system,primary:boolean,certainty:'working'|'confirmed'}],medication_reconciliation:{status:'complete_declared_episode'|'partial'|'not_assessed',basis:string,unresolved:[string]},allergy_assessment:{status:'none_known'|'allergy_reported'|'unable_to_ascertain',basis:string}}; complete the clinical assessment before the AI medication proposal. plan records care goals and unresolved checks, not a new drug selection or regimen hidden in prose. Preserve existing medication history and reconciliation; do not draft the new prescription at this step",  # noqa: E501
     },
     "draft_prescription": {
         "response_actions": ["prescription_draft"],
-        "required_response": "{action:'prescription_draft',prescription:{items:[{drug_code,dose,dose_unit,route,frequency,quantity,quantity_unit,device?:string,administration_instructions?:string,intended_course?:{start_offset_hours:number,duration_days:number,basis:string}}]},reason:string}; propose treatment from the visible assessment and formulary; an empty items list with an explicit reason may represent no appropriate dispensing; you cannot sign or approve a prescription",
+        "required_response": "{action:'prescription_draft',prescription:{items:[{drug_code,dose,dose_unit,route,frequency,quantity,quantity_unit,device?:string,administration_instructions?:string,intended_course?:{start_offset_hours:number,duration_days:number,basis:string}}]},reason:string}; propose treatment from the visible assessment and formulary; an empty items list with an explicit reason may represent no appropriate dispensing; you cannot sign or approve a prescription",  # noqa: E501
     },
     "advise_prescription": {
         "response_actions": ["prescription_advice"],
-        "required_response": "{action:'prescription_advice',suggested_prescription:{items:[{drug_code,dose,dose_unit,route,frequency,quantity,quantity_unit,device?:string,administration_instructions?:string,intended_course?:{start_offset_hours:number,duration_days:number,basis:string}}]},issues:[string],reason:string}; assess the physician's unchanged initial prescription and suggest a supported revision or retain it; you cannot sign or approve it",
+        "required_response": "{action:'prescription_advice',suggested_prescription:{items:[{drug_code,dose,dose_unit,route,frequency,quantity,quantity_unit,device?:string,administration_instructions?:string,intended_course?:{start_offset_hours:number,duration_days:number,basis:string}}]},issues:[string],reason:string}; assess the physician's unchanged initial prescription and suggest a supported revision or retain it; you cannot sign or approve it",  # noqa: E501
     },
     "finalize_prescription": {
         "response_actions": ["prescription_finalized", "ask", "read_history", "defer"],
         "allowed_decisions": ["accept", "revise", "no_prescription", "defer"],
         "information_actions": ["ask", "read_history"],
-        "required_response": "{action:'prescription_finalized',decision:'accept'|'revise'|'no_prescription'|'defer',prescription:{items:[...]},reason:string} OR {action:'ask',question:string,question_purpose:'prescription_clarification'} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string}; accept returns the supplied candidate unchanged, revise returns your revised order, no_prescription returns items=[] for your actual no-dispensing decision, and defer returns items=[] when clinical work remains pending. An explicit action='defer' with decision='defer', prescription.items=[], and reason is also accepted as the same pending disposition. defer authorizes neither signing nor dispensing and returns the unfinished work to you. Questions use action=ask with question, never decision=ask. Judge the AI suggestion independently using only visible clinical evidence",
+        "required_response": "{action:'prescription_finalized',decision:'accept'|'revise'|'no_prescription'|'defer',prescription:{items:[...]},reason:string} OR {action:'ask',question:string,question_purpose:'prescription_clarification'} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string}; accept returns the supplied candidate unchanged, revise returns your revised order, no_prescription returns items=[] for your actual no-dispensing decision, and defer returns items=[] when clinical work remains pending. An explicit action='defer' with decision='defer', prescription.items=[], and reason is also accepted as the same pending disposition. defer authorizes neither signing nor dispensing and returns the unfinished work to you. Questions use action=ask with question, never decision=ask. Judge the AI suggestion independently using only visible clinical evidence",  # noqa: E501
     },
     "reassess_ed_prescription": {
         "response_actions": ["prescription_reassessed", "ask", "read_history", "defer"],
@@ -195,30 +196,30 @@ CONTRACTS = {
         "information_actions": ["ask", "read_history"],
         "required_response": "Review your initial ED regimen against the findings available at reassessment. "
         "Decide whether the whole visit requires additional treatment, a change, or continuation of the same "
-        "orders. Distinguish a simulated order from a documented administration. Return {decision:'keep',reason:string} "
+        "orders. Distinguish a simulated order from a documented administration. Return {decision:'keep',reason:string} "  # noqa: E501
         "to retain your exact proposal, {decision:'revise',prescription:{items:[{drug_code,dose,dose_unit,route,"
-        "frequency,quantity,quantity_unit}]},reason:string} for the entire replacement, or {decision:'defer',reason:string} "
+        "frequency,quantity,quantity_unit}]},reason:string} for the entire replacement, or {decision:'defer',reason:string} "  # noqa: E501
         "if no medication can yet be ordered. Explain what changed or why the plan still fits. For clarification "
         "use {action:'ask',question:string,question_purpose:'prescription_clarification'} or "
         "{action:'read_history',section:string,offset:integer,limit:integer,term?:string}.",
     },
     "decide_ed_disposition": {
         "response_actions": ["ed_disposition"],
-        "required_response": "{action:'ed_disposition',code:'admit'|'discharge'|'transfer'|'observation'|'other',reason:string}. "
+        "required_response": "{action:'ed_disposition',code:'admit'|'discharge'|'transfer'|'observation'|'other',reason:string}. "  # noqa: E501
         "As the treating physician choose the disposition at the end of this ED visit and explain your decision. "
         "admit means admission in this hospital; transfer means transfer to another facility.",
     },
     "write_brief": {
         "response_actions": ["clinical_brief"],
-        "required_response": "{action:'clinical_brief',content:{text:string,source_sequences:[integer]}}. As the treating physician, dictate a concise postencounter summary for AI note drafting. text represents an accurately transcribed spoken summary, not a polished medical note. Select and summarize the history, observed findings, assessment and final care plan from the supplied sources. Preserve uncertainty. Do not copy the full dialogue or add unobserved findings.",
+        "required_response": "{action:'clinical_brief',content:{text:string,source_sequences:[integer]}}. As the treating physician, dictate a concise postencounter summary for AI note drafting. text represents an accurately transcribed spoken summary, not a polished medical note. Select and summarize the history, observed findings, assessment and final care plan from the supplied sources. Preserve uncertainty. Do not copy the full dialogue or add unobserved findings.",  # noqa: E501
     },
     "dictate_addendum": {
         "response_actions": ["clinical_addendum"],
-        "required_response": "{action:'clinical_addendum',content:{text:string,source_sequences:[integer]}}. As the SAME treating physician, supplement the recorded encounter with relevant examination findings or final clinical decisions not already spoken in the dialogue. text represents accurate transcription of this postencounter dictation. Use only the supplied observations and completed care records; distinguish assessment from measured findings. Do not repeat the whole history or invent an examination. If no supplement is needed, return text:'' and source_sequences:[], while retaining the content object.",
+        "required_response": "{action:'clinical_addendum',content:{text:string,source_sequences:[integer]}}. As the SAME treating physician, supplement the recorded encounter with relevant examination findings or final clinical decisions not already spoken in the dialogue. text represents accurate transcription of this postencounter dictation. Use only the supplied observations and completed care records; distinguish assessment from measured findings. Do not repeat the whole history or invent an examination. If no supplement is needed, return text:'' and source_sequences:[], while retaining the content object.",  # noqa: E501
     },
     "consult": {
         "response_actions": ["ask", "consultation_complete", "read_history"],
-        "required_response": "{action:'ask',question:string,question_purpose:'diagnostic'} OR {action:'consultation_complete',assessment:string,plan:string,diagnoses:[{code,display,system:exact catalogue system,primary:boolean,certainty:'working'|'confirmed'}],prescription:{items:[{drug_code,dose,dose_unit,route,frequency,quantity,quantity_unit,device?:string,administration_instructions?:string,intended_course?:{start_offset_hours:number,duration_days:number,basis:string}}]},medication_reconciliation:{status:'complete_declared_episode'|'partial'|'not_assessed',basis:string,unresolved:[string]},allergy_assessment:{status:'none_known'|'allergy_reported'|'unable_to_ascertain',basis:string},no_prescription_reason?:string} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string,encounter_key?:string}; intended_course records an explicitly chosen new course on the chart's relative-hour clock, not actual ingestion or a duration guessed from quantity; omit it when undecided. An explicit no-Rx decision may have items=[] and undetermined diagnoses=[]; these assessments document this physician's actual judgment, not an independent reference label",
+        "required_response": "{action:'ask',question:string,question_purpose:'diagnostic'} OR {action:'consultation_complete',assessment:string,plan:string,diagnoses:[{code,display,system:exact catalogue system,primary:boolean,certainty:'working'|'confirmed'}],prescription:{items:[{drug_code,dose,dose_unit,route,frequency,quantity,quantity_unit,device?:string,administration_instructions?:string,intended_course?:{start_offset_hours:number,duration_days:number,basis:string}}]},medication_reconciliation:{status:'complete_declared_episode'|'partial'|'not_assessed',basis:string,unresolved:[string]},allergy_assessment:{status:'none_known'|'allergy_reported'|'unable_to_ascertain',basis:string},no_prescription_reason?:string} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string,encounter_key?:string}; intended_course records an explicitly chosen new course on the chart's relative-hour clock, not actual ingestion or a duration guessed from quantity; omit it when undecided. An explicit no-Rx decision may have items=[] and undetermined diagnoses=[]; these assessments document this physician's actual judgment, not an independent reference label",  # noqa: E501
     },
     "revise_prescription": {
         "allowed_decisions": ["revise", "retain_rejected", "defer"],
@@ -240,19 +241,19 @@ CONTRACTS = {
     },
     "reconcile_medications": {
         "response_actions": ["ask", "read_history", "reconciliation_complete"],
-        "required_response": "{action:'ask',question:string} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string} OR {action:'reconciliation_complete',content:{text:string},reconciled_medications:[{name:string,status:'reported_current'|'historical_only'|'uncertain',evidence_basis:string}],allergy_assessment:{status:'none_known'|'allergy_reported'|'unable_to_ascertain',basis:string},resolved_issues:[string],unresolved_issues:[string]}; unresolved_issues contains only missing/conflicting patient medication or allergy information, not a pending physician decision, unsigned prescription, unpaid bill or unrelated investigation. This is a pharmacist assessment from visible evidence, not an approval, new source fact or completed test; use the declared remaining service question/query budgets",
+        "required_response": "{action:'ask',question:string} OR {action:'read_history',section:string,offset:integer,limit:integer,term?:string} OR {action:'reconciliation_complete',content:{text:string},reconciled_medications:[{name:string,status:'reported_current'|'historical_only'|'uncertain',evidence_basis:string}],allergy_assessment:{status:'none_known'|'allergy_reported'|'unable_to_ascertain',basis:string},resolved_issues:[string],unresolved_issues:[string]}; unresolved_issues contains only missing/conflicting patient medication or allergy information, not a pending physician decision, unsigned prescription, unpaid bill or unrelated investigation. This is a pharmacist assessment from visible evidence, not an approval, new source fact or completed test; use the declared remaining service question/query budgets",  # noqa: E501
     },
     "finalize_care_plan": {
         "response_actions": ["care_plan"],
-        "required_response": "{action:'care_plan',disposition:'no_medication'|'further_assessment'|'in_hospital_review',reason:string,withheld_treatment:string,next_steps:[{action:string,responsible_role:string,timing:string}],patient_instructions:string,unresolved_information:[string]}; this records unfinished work inside this virtual hospital; do not transfer outside or claim workflow success without signed prescription, locked note and verified medication payment. Planned tests are not results.",
+        "required_response": "{action:'care_plan',disposition:'no_medication'|'further_assessment'|'in_hospital_review',reason:string,withheld_treatment:string,next_steps:[{action:string,responsible_role:string,timing:string}],patient_instructions:string,unresolved_information:[string]}; this records unfinished work inside this virtual hospital; do not transfer outside or claim workflow success without signed prescription, locked note and verified medication payment. Planned tests are not results.",  # noqa: E501
     },
     "document": {
         "response_actions": ["draft"],
-        "required_response": "{action:'draft',content:{text:string,source_sequences:[integer]}}; return the actual note text. Use four headings in the encounter language: Subjective (reason for visit and reported history), Objective (observations and available results), Assessment, and Plan (including medication decisions and follow-up). Mark missing evidence as undocumented and keep planned actions distinct from completed ones.",
+        "required_response": "{action:'draft',content:{text:string,source_sequences:[integer]}}; return the actual note text. Use four headings in the encounter language: Subjective (reason for visit and reported history), Objective (observations and available results), Assessment, and Plan (including medication decisions and follow-up). Mark missing evidence as undocumented and keep planned actions distinct from completed ones.",  # noqa: E501
     },
     "finalize_note": {
         "allowed_decisions": ["accept", "revise", "reject"],
-        "required_response": "{decision:'accept'|'reject',reason:string} OR {decision:'revise',reason:string,content:{text:string,source_sequences:[integer]},finalized:boolean}. Review the CURRENT note against the actual encounter sources. Retain the Subjective, Objective, Assessment and Plan headings when revising the note. Accept authorizes signing the current text. Revise returns the full corrected text; finalized=true explicitly authorizes signing that corrected version after its saved content is read back. Use finalized=false when further clinical work is needed. Explain your judgment; manual JSON quotations of source records are not required. Preserve unknowns and do not invent findings or completed actions.",
+        "required_response": "{decision:'accept'|'reject',reason:string} OR {decision:'revise',reason:string,content:{text:string,source_sequences:[integer]},finalized:boolean}. Review the CURRENT note against the actual encounter sources. Retain the Subjective, Objective, Assessment and Plan headings when revising the note. Accept authorizes signing the current text. Revise returns the full corrected text; finalized=true explicitly authorizes signing that corrected version after its saved content is read back. Use finalized=false when further clinical work is needed. Explain your judgment; manual JSON quotations of source records are not required. Preserve unknowns and do not invent findings or completed actions.",  # noqa: E501
     },
 }
 
@@ -300,7 +301,7 @@ CONTRACTS.update(
             "response_actions": ["review_medication_names"],
             "allowed_decisions": ["approve", "return"],
             "required_response": 'Return {action:"review_medication_names",decision:"approve"|"return",reason:string}. '
-            "Read signed_physician_reason, signed_medication_rationales and prescribing_clarifications for this version. Review the signed "
+            "Read signed_physician_reason, signed_medication_rationales and prescribing_clarifications for this version. Review the signed "  # noqa: E501
             "names for the assigned primary ED problem against the available chart and any initial working "
             "assessment. This task reviews drug names. Distinguish a concrete problem with prescribing a name "
             "from a dose adjustment, future monitoring or a question already answered as unknown. Return if "
@@ -373,7 +374,7 @@ def v3_output_errors(observation, response):
                         if pid in observation.get("allowed_problem_ids", ())
                     ):
                         return [
-                            "Preserve each submitted indication during format repair. The physician will choose the primary binding separately."
+                            "Preserve each submitted indication during format repair. The physician will choose the primary binding separately."  # noqa: E501
                         ]
     bounds = v3_output_limits(observation)
     if not bounds:
@@ -410,7 +411,7 @@ def v3_output_errors(observation, response):
             )
             if len(items) > cap or any(isinstance(v, str) and len(v) > bounds["characters_per_item"] for v in items):
                 return [
-                    "Fit each heading and statement within its stated limit. Preserve the clinical facts and source IDs."
+                    "Fit each heading and statement within its stated limit. Preserve the clinical facts and source IDs."  # noqa: E501
                 ]
             total += sum(len(v) for v in items if isinstance(v, str))
     if total > bounds["note_characters"]:

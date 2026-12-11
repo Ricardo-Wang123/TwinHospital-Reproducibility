@@ -1,28 +1,26 @@
 """Link the frozen ED cohort to dated source evidence and a local reference index."""
 
 import argparse
-from collections import Counter
 import csv
-from datetime import datetime
 import gzip
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import sqlite3
-import sys
+from collections import Counter
+from datetime import datetime
+from hashlib import sha256
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from twinhospital.handoff.ed_workup import clinical_note_sections, ed_order_checkpoints, source_ref
 from twinhospital.linked.chart import HistoryChart
 from twinhospital.linked.contracts import digest, runtime_case
-from twinhospital.linked.emergency import is_triage_reason, patient_account
 from twinhospital.linked.ed_protocol import POST_SIGNATURE_REVIEW
+from twinhospital.linked.emergency import is_triage_reason, patient_account
 from twinhospital.linked.patient_medications import with_medication_memory
 from twinhospital.linked.run_batch import file_sha256
-
 
 VERSION = "ed_source_replay_v2"
 PATIENT_REPORT = re.compile(

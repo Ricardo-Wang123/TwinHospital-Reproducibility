@@ -6,7 +6,6 @@ lightweight note verification (note_verifier.py) so both stages apply the exact 
 
 import re
 
-
 WORD = re.compile(r"[a-z0-9]+")
 STOPWORDS = frozenset(
     """a an and are as at be been by class disease disorder for from grade h had has have he her
@@ -28,7 +27,7 @@ CANONICAL = tuple(
         (r"chronic kidney disease|\bckd\b", "ckd"),
         (r"end[- ]stage renal disease|\besrd\b", "esrd"),
         (
-            r"(?:type (?:1|2|i|ii|one|two) )?diabetes(?: mellitus)?(?: type (?:1|2|i|ii))?|\bt[12]dm\b|\bdm ?(?:1|2|i|ii)?\b"
+            r"(?:type (?:1|2|i|ii|one|two) )?diabetes(?: mellitus)?(?: type (?:1|2|i|ii))?|\bt[12]dm\b|\bdm ?(?:1|2|i|ii)?\b"  # noqa: E501
             r"|\biddm\b|\bniddm\b",
             "diabetes",
         ),

@@ -1,14 +1,14 @@
 """First-use secrets for concurrent native and Compose projects. All inputs are fictional."""
 
-from twinhospital.paths import DEPLOY_DIR
+import importlib.util
+import stat
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
-import importlib.util
-from pathlib import Path
-import stat
 from threading import Event
 
 import pytest
+
+from twinhospital.paths import DEPLOY_DIR
 
 
 @pytest.fixture

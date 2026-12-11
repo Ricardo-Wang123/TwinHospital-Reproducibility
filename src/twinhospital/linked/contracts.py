@@ -1,10 +1,9 @@
 """Small public contracts for linked encounters; no models or HIS calls on import."""
 
-from copy import deepcopy
-from dataclasses import asdict, dataclass
 import hashlib
 import json
-
+from copy import deepcopy
+from dataclasses import asdict, dataclass
 
 MODEL_FAMILIES = ("deepseek", "glm")
 RUNTIME_CASE_FIELDS = (
@@ -41,7 +40,7 @@ SUPPORTED_MODEL_CONDITIONS = MODEL_FAMILIES + (
     "tool_a",
     "tool_b",
 )
-from twinhospital.linked.scenario_design import BASELINES, WORKFLOWS
+from twinhospital.linked.scenario_design import BASELINES, WORKFLOWS  # noqa: E402
 
 
 def digest(value):

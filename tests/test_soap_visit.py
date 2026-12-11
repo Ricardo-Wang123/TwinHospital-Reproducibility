@@ -1,23 +1,22 @@
 """emergency-v3 runs: the record and the S, O and A note before the medicines. Fictional fixtures only."""
 
-from copy import deepcopy
 import json
+from copy import deepcopy
 
 import pytest
 
+from test_medication_names import DIAGNOSIS, MODELS, RecordedHIS, RecordedRole, catalogue, name_case
 from twinhospital.linked import soap_visit
 from twinhospital.linked.chart import HistoryChart
 from twinhospital.linked.clinical import LinkedEncounterRunner
 from twinhospital.linked.contracts import WorkflowFailure, digest
-from twinhospital.linked.document_fact_verification import POLICY as DOCUMENT_POLICY, verified_audits
+from twinhospital.linked.document_fact_verification import POLICY as DOCUMENT_POLICY
+from twinhospital.linked.document_fact_verification import verified_audits
 from twinhospital.linked.emergency import soap_sections, verified_closure
 from twinhospital.linked.formulary_search import FormularyDirectory
 from twinhospital.linked.linked_acceptance import linked_profiles
 from twinhospital.linked.medication_names import response_errors
 from twinhospital.linked.scenario_design import EMERGENCY_V3, execution_checks
-
-from test_medication_names import DIAGNOSIS, MODELS, RecordedHIS, RecordedRole, catalogue, name_case
-
 
 SECOND = {"code": "R68.89", "system": DIAGNOSIS["system"], "display": "Fixture second condition"}
 STORY_REF, PRIOR_REF, FINDING_REF, CLOSING_REF, CLOSING_WORKUP_REF = ("src_" + c * 24 for c in "abcde")
@@ -700,6 +699,7 @@ def test_closing_directory_event_fails_the_closing_check(completed_run):
 def test_structured_output_schemas_accept_the_soap_responses(completed_run):
     """The local-model schemas, built from the actual role inputs, admit each response the run accepted."""
     from jsonschema import Draft202012Validator
+
     from twinhospital.linked import vllm
 
     run, _ = completed_run
@@ -889,6 +889,7 @@ def test_the_assigned_diagnosis_reaches_no_other_input():
 
 def test_a_format_correction_keeps_the_problem_bindings_and_the_disposition():
     from jsonschema import Draft202012Validator
+
     from twinhospital.linked import vllm
     from twinhospital.linked.medication_names import preserved_choices
 
@@ -932,6 +933,7 @@ def test_a_format_correction_keeps_the_problem_bindings_and_the_disposition():
 
 def test_the_soap_note_review_schema_requires_the_sections_of_a_revision():
     from jsonschema import Draft202012Validator
+
     from twinhospital.linked import vllm
 
     observation = {

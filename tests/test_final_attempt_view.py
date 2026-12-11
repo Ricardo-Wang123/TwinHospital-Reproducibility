@@ -1,17 +1,17 @@
 """Compare selection-file bytes with the original ordered summary overlay on fictional tips."""
 
+import json
 from collections import Counter
 from collections.abc import Iterator
-import json
 from pathlib import Path
 
 import pytest
 
+from test_batch_recovery import write
+from test_timeline import final_lineage
 from twinhospital.handoff import post_run_analysis, timeline_inputs
 from twinhospital.linked import batch_recovery, run_batch
 from twinhospital.linked.attempt_view import selected_assignments
-from test_batch_recovery import write
-from test_timeline import final_lineage
 
 
 def old_selection(tips: list[Path], coverage: Counter, partition_plan=None) -> Iterator[tuple]:
@@ -91,8 +91,8 @@ def test_selection_file_and_trace_coverage(tmp_path: Path, monkeypatch: pytest.M
 
 
 def test_partitioned_tips_keep_selection_bytes_and_part_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from twinhospital.linked.native_partition import NativePartitionPlan
     from test_native_partition import fixture_plan
+    from twinhospital.linked.native_partition import NativePartitionPlan
 
     path, specs = fixture_plan(tmp_path)
     plan = NativePartitionPlan(path)

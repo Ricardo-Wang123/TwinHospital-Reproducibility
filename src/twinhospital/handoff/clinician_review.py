@@ -1,20 +1,19 @@
 """Prepare a local, source-blinded clinician review from a frozen ED cohort."""
 
 import argparse
-from collections import Counter
 import html
 import json
 import os
+from collections import Counter
 from pathlib import Path
 
 from twinhospital.linked.cases import load_case
 from twinhospital.linked.chart import HistoryChart
 from twinhospital.linked.contracts import digest, runtime_case
-from twinhospital.linked.emergency import PRIOR_REVIEW_SECTIONS, is_triage_reason, triage_reasons
 from twinhospital.linked.ed_protocol import SINGLE_PRESCRIPTION
+from twinhospital.linked.emergency import PRIOR_REVIEW_SECTIONS, is_triage_reason, triage_reasons
 from twinhospital.linked.formulary_search import FILENAME, FormularyDirectory
 from twinhospital.visibility import assert_visible
-
 
 GROUPS = {
     "type2_diabetes": "2 型糖尿病",
@@ -322,7 +321,7 @@ td:nth-child(1),td:nth-child(2){min-width:85px}details{margin:8px 0;border:1px s
 summary{cursor:pointer;padding:8px 12px;font-weight:650;color:#1b344d}details .table{border:0}
 .source-fields{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;padding:0 12px;margin-top:0}
 ol{padding-left:24px}li{margin:.35em 0}
-"""
+"""  # noqa: E501
 
 
 def build(cohort, output, sheet_inputs, *, workbook_available=False):

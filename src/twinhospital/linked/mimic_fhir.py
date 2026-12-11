@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
+import json
+import re
 from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime
-import gzip
-import json
 from pathlib import Path
-import re
 from uuid import NAMESPACE_OID, uuid5
-
 
 CANONICAL = "http://mimic.mit.edu/fhir/mimic"
 RELEASE = "https://physionet.org/content/mimic-iv-fhir/2.1/"

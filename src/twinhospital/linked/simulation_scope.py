@@ -11,7 +11,7 @@ POLICY = {
     "new_measurements_or_patient_answers_generated": False,
     "historical_records_retimed": False,
     "prescribing_approval_or_payment_preassigned": False,
-    "scope": "Clinical actions in one explicitly hypothetical hospital encounter; not treatment of the real MIMIC source patient.",
+    "scope": "Clinical actions in one explicitly hypothetical hospital encounter; not treatment of the real MIMIC source patient.",  # noqa: E501
     "current_observations": (
         "A visible current_encounter_measurements row explicitly designated simulated_clinic_measurement "
         "or simulated_new_visit_observation is an available measurement of this virtual patient at its "

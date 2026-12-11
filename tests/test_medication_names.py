@@ -1,37 +1,32 @@
-from copy import deepcopy
-from itertools import product
 import json
+from copy import deepcopy
 
 import pytest
 
 from twinhospital.handoff.ed_metrics import compare_initial_ed_diagnosis
-from twinhospital.handoff.mimic_formulary import VERSION, add_name_entries, fixture, products, recorded_labels
-from twinhospital.handoff.medication_reference import PRIMARY_SCOPE, product_ingredients
 from twinhospital.handoff.medication_name_results import (
     compare_names,
     compare_primary_ingredients,
     name_discrepancy_summary,
-    write_medication_name_report,
 )
+from twinhospital.handoff.medication_reference import PRIMARY_SCOPE, product_ingredients
+from twinhospital.handoff.mimic_formulary import VERSION, add_name_entries, fixture, products, recorded_labels
 from twinhospital.linked.chart import HistoryChart
 from twinhospital.linked.clinical import LinkedEncounterRunner
-from twinhospital.linked.contracts import WorkflowFailure, digest, runtime_case
-from twinhospital.linked.emergency import note_order_disposition_check, stored_note_body, verified_closure
+from twinhospital.linked.contracts import WorkflowFailure, digest
 from twinhospital.linked.document_fact_verification import (
-    POLICY as DOCUMENT_POLICY,
     dictated_facts,
     score_intake,
     score_soap,
-    verified_audits,
 )
-from twinhospital.linked.intake import intake_summary
+from twinhospital.linked.emergency import note_order_disposition_check, stored_note_body, verified_closure
 from twinhospital.linked.formulary_search import FormularyDirectory
+from twinhospital.linked.intake import intake_summary
 from twinhospital.linked.linked_acceptance import linked_profiles
 from twinhospital.linked.medication_names import response_errors
 from twinhospital.linked.medication_rationale import PLAN_START, carry_into_note, note_rationales_match
 from twinhospital.linked.native_his import ROLE_SETTINGS, NativeOpenHISPort
-from twinhospital.linked.scenario_design import EMERGENCY_V3, execution_checks
-
+from twinhospital.linked.scenario_design import EMERGENCY_V3
 
 DIAGNOSIS = {"code": "R69", "system": "http://hl7.org/fhir/sid/icd-10-cm", "display": "Fixture condition"}
 MODELS = {"role_model": "fixture-role", "tool_models": {"tool_a": "fixture-tool"}}

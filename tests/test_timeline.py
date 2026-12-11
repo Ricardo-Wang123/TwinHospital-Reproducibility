@@ -1,18 +1,16 @@
 """Post-hoc timeline reconstruction. Fictional fixtures only."""
 
-from twinhospital.paths import CONFIG_DIR
 import json
-from pathlib import Path
 
 import pytest
 
+from test_medication_names import MODELS, catalogue
+from test_soap_visit import soap_case, soap_runner
 from twinhospital.handoff import timeline
 from twinhospital.linked.formulary_search import FormularyDirectory
 from twinhospital.linked.linked_acceptance import linked_profiles
 from twinhospital.linked.scenario_design import EMERGENCY_V3
-
-from test_medication_names import MODELS, catalogue
-from test_soap_visit import soap_case, soap_runner
+from twinhospital.paths import CONFIG_DIR
 
 PARAMETERS = timeline.load_parameters(CONFIG_DIR / "timing_parameters.json")
 P = timeline.central(PARAMETERS)
@@ -51,7 +49,7 @@ def run(
         "calls": list(calls),
         "activities": list(activities),
         "artifacts": {"transcript": list(transcript)},
-        "conditions": {task: {"workflow": level} for task, level in zip(timeline.WORKFLOWS, workflow)},
+        "conditions": {task: {"workflow": level} for task, level in zip(timeline.WORKFLOWS, workflow)},  # noqa: B905
     }
 
 

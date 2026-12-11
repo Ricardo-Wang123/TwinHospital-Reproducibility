@@ -24,20 +24,20 @@ Every verdict carries a fixed code from STATEMENT_CODES or CHECKLIST_CODES, neve
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import re
+import sys
 from collections import Counter, defaultdict
 from copy import deepcopy
 from functools import lru_cache
-import json
-import os
 from pathlib import Path
-import re
-import sys
 
-from twinhospital.linked import chart_projection, clinical_text as ctext, ed_allergy_review as allergies, emergency
-from twinhospital.linked import medication_catalogue, soap_visit
+from twinhospital.linked import chart_projection, emergency, medication_catalogue, soap_visit
+from twinhospital.linked import clinical_text as ctext
+from twinhospital.linked import ed_allergy_review as allergies
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.intake import _fact_text
-
 
 POLICY = "document_fact_verification_v3.2"
 
@@ -302,7 +302,7 @@ SYNONYMS = tuple(
     (re.compile(pattern, re.IGNORECASE), f" {word} ")
     for pattern, word in (
         (
-            r"\b(?:difficulty|trouble) breathing\b|\bbreathing (?:difficulty|trouble)\b|\bhard to breathe\b|\bbreathless\w*",
+            r"\b(?:difficulty|trouble) breathing\b|\bbreathing (?:difficulty|trouble)\b|\bhard to breathe\b|\bbreathless\w*",  # noqa: E501
             "dyspnea",
         ),
         (r"\bthrowing up\b|\bthrew up\b|\bemesis\b|\bvomit\w*", "vomiting"),
@@ -583,7 +583,7 @@ def _analysis(text, negative=False):
         flags, cue = _negation_flags(tokens)
         any_cue = any_cue or cue
         positive, negated = set(), set()
-        for token, flag in zip(tokens, flags):
+        for token, flag in zip(tokens, flags):  # noqa: B905
             if token != "," and flag is not None and (word := _match_token(token)):
                 (negated if flag else positive).add(word)
         if positive:
@@ -639,7 +639,7 @@ def _term_evidence(target_segments, sources):
     )
 
 
-def content_words(text):
+def content_words(text):  # noqa: F811
     return ctext.content_words(text, extra_stopwords=ctext.VERIFIER_EXTRA_STOPWORDS, min_length=2)
 
 
@@ -936,7 +936,7 @@ def _phrase(key):
 
 
 def _drug_key(name):
-    """The drug a medication name names: its first drug word, two words for a class word, a named insulin type when available."""
+    """The drug a medication name names: its first drug word, two words for a class word, a named insulin type when available."""  # noqa: E501
     tokens = [t for t in WORD.findall(str(name or "").casefold()) if not t.isdigit() and not DIGIT_TOKEN.fullmatch(t)]
     while tokens and tokens[0] in NON_DRUG_WORDS:
         tokens.pop(0)
@@ -1781,7 +1781,7 @@ def _ingest_chart_record(pools, rec, ref, section):
                     "text": _norm(report.get("value") or rec.get("patient_report.value")),
                 }
             )
-        for index, dx in enumerate(((rec.get("prior_visit") or {}).get("diagnoses") or ())):
+        for index, dx in enumerate((rec.get("prior_visit") or {}).get("diagnoses") or ()):
             if isinstance(dx, dict) and dx.get("display"):
                 pools["history"].append(
                     {"id": f"{ref}:prior_visit:{index}", "text": _norm(dx["display"]), "source": section}
@@ -2547,7 +2547,7 @@ def _medication_statement(stmt, pools, lexicon):
         def supports(i):
             if current_only and i["id"] in historical_ids and i["id"] not in current_ids:
                 return False
-            if i.get("polarity") == "negative" or _polarity_of(i["text"], match_words(surface)) == "negative":
+            if i.get("polarity") == "negative" or _polarity_of(i["text"], match_words(surface)) == "negative":  # noqa: B023
                 return False
             seen = {re.sub(r"\s+", "", m.casefold()) for m in REGIMEN_DETAIL.findall(i["text"])}
             return details <= seen
@@ -3129,7 +3129,7 @@ def require_independent_judge_model(judge_model, run_models):
 def trace_error_provenance(run, fact):
     """Trace an omitted or contradicted fact along the encounter stages to find where it entered."""
     artifacts = run.get("artifacts") or {}
-    calls = run.get("calls") or []
+    calls = run.get("calls") or []  # noqa: F841
     stages = {}
 
     def check_texts(texts):

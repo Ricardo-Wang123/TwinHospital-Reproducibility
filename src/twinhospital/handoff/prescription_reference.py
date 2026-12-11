@@ -1,11 +1,10 @@
 """Compare distinct signed drug names with a physician's required and alternative drugs."""
 
+import re
 from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import product
-import re
-
 
 SCORING_RULE = "lowercase-and-one-of-v1"
 OPERATORS = re.compile(r"(\bor\b|\band\b|[()])", re.I)

@@ -6,17 +6,26 @@ sidecar protections are reported separately. Application LOCKED is not a CA sign
 """
 
 from __future__ import annotations
-from twinhospital.paths import DEPLOY_DIR
+
 import base64
-import copy, datetime as dt, hashlib, json, os, secrets, threading, calendar
-from decimal import Decimal
+import calendar
+import copy
+import datetime as dt
+import hashlib
+import json
+import os
+import secrets
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
+
 import requests
+
 from twinhospital.linked.chart import HistoryChart
 from twinhospital.linked.file_lock import acquire_exclusive
 from twinhospital.linked.native_readback import VALID_SIGNED_REQUEST_STATES
+from twinhospital.paths import DEPLOY_DIR
 
 
 class NativeError(RuntimeError):
@@ -64,7 +73,7 @@ def digest(value):
 def write_private(path, value, *, indent=2):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # indent=None writes one line through the C encoder, about 4x faster: the state files are rewritten after every operation.
+    # indent=None writes one line through the C encoder, about 4x faster: the state files are rewritten after every operation.  # noqa: E501
     text = json.dumps(value, ensure_ascii=False, indent=indent)
     temp = path.with_name(path.name + "." + secrets.token_hex(5) + ".tmp")
     fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -146,8 +155,7 @@ class OpenHISClient:
 
     def session_needs_renewal(self):
         return (
-            self.session_expires_at is not None
-            and dt.datetime.now(dt.timezone.utc).timestamp() + 60 >= self.session_expires_at
+            self.session_expires_at is not None and dt.datetime.now(dt.UTC).timestamp() + 60 >= self.session_expires_at
         )
 
     def post(self, path, payload=None):
@@ -635,7 +643,7 @@ class NativeOpenHISPort:
                 base = "99" + str(int(token[:4], 16) % 10000).zfill(4) + birth.replace("-", "")
                 base += str(int(token[12:18], 16) % 999 + 1).zfill(3)
                 weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2]
-                identity = base + "10X98765432"[sum(int(n) * w for n, w in zip(base, weights)) % 11]
+                identity = base + "10X98765432"[sum(int(n) * w for n, w in zip(base, weights)) % 11]  # noqa: B905
                 matches = client.post("/patient/getPatientPage", {"pageNo": 1, "pageSize": 100, "keyword": identity})
                 if not matches.get("content"):
                     break
@@ -1011,7 +1019,7 @@ class NativeOpenHISPort:
                     "diagnosisDesc": json.dumps(d, ensure_ascii=False),
                 }
             )
-        saved = c.post("/doctorStationDiagnosis/saveDoctorDiagnosis", {**pair, "diagnosisChildList": children})
+        saved = c.post("/doctorStationDiagnosis/saveDoctorDiagnosis", {**pair, "diagnosisChildList": children})  # noqa: F841
         rb = c.post("/doctorStationDiagnosis/getEncounterDiagnosis", pair)
         rows = rb.get("diagnosisList", rb.get("content", []))
         observed = {str(x.get("conditionDefinitionId")) for x in rows}
@@ -1205,7 +1213,7 @@ class NativeOpenHISPort:
         if len(ids) != len(items) or len(selected) != len(items) or set(by_id) != set(ids) or len(by_id) != len(ids):
             raise NativeError("Prescription lines not observed")
         selected = [by_id[rid] for rid in ids]
-        for row, item, mapped in zip(selected, items, lines):
+        for row, item, mapped in zip(selected, items, lines):  # noqa: B905
             med = mapped["medicationPayload"]
             expected_fields = {
                 "patientId": pair["patientId"],

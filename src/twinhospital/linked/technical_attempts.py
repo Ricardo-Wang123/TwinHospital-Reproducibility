@@ -4,8 +4,7 @@ from pathlib import Path
 
 from twinhospital.linked.attempt_view import batch_assignments
 from twinhospital.linked.contracts import WorkflowFailure
-from twinhospital.linked.outcomes import classify, StatusClass
-
+from twinhospital.linked.outcomes import StatusClass, classify
 
 POLICY = {
     "version": "ed_medication_name_technical_recovery_v1",

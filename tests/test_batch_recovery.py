@@ -1,17 +1,17 @@
 """Interrupted ED comparisons close cleanly and rerun only assignments without a final result."""
 
-from twinhospital.paths import CONFIG_DIR, REPOSITORY_ROOT
-from argparse import Namespace
-from datetime import datetime, timedelta, timezone
 import fcntl
 import json
+from argparse import Namespace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from twinhospital.handoff.run import RunConfig, plan_recovery
 from twinhospital.linked import batch_recovery
-from twinhospital.linked.assignment_repeat import VERSION as REPEAT_VERSION, freeze
+from twinhospital.linked.assignment_repeat import VERSION as REPEAT_VERSION
+from twinhospital.linked.assignment_repeat import freeze
 from twinhospital.linked.campaign import validate_window
 from twinhospital.linked.contracts import linked_config_id
 from twinhospital.linked.emergency import WINDOW_CONSTRAINTS, WINDOW_END
@@ -19,6 +19,7 @@ from twinhospital.linked.linked_acceptance import linked_profiles
 from twinhospital.linked.native_his import isolated_port
 from twinhospital.linked.run_batch import close_interrupted_batch
 from twinhospital.linked.scenario_design import EMERGENCY_V3
+from twinhospital.paths import CONFIG_DIR, REPOSITORY_ROOT
 
 MODELS = {"tool_a": "fixture-tool"}
 CASES = [{"case_id": "fixture-a", "group": "copd"}, {"case_id": "fixture-b", "group": "uti"}]
@@ -594,7 +595,7 @@ def workflow_window(workers):
     window["resources"].pop("cash_settlement", None)
     window.setdefault("ed_prescribing_task", "select_and_sign_regimen")
     window["resources"]["model_endpoint"] = "http://127.0.0.1:18000/v1"
-    now = datetime.now(timezone.utc) - timedelta(hours=1)
+    now = datetime.now(UTC) - timedelta(hours=1)
     window["frozen_at"] = now.isoformat()
     window["submission_window"].update(opens_at=now.isoformat(), closes_at=(now + timedelta(hours=72)).isoformat())
     window["workers"] = workers
@@ -652,16 +653,16 @@ def test_recovery_configuration_reuses_inputs_and_starts_a_fresh_window(tmp_path
 def test_report_merges_a_recovery_batch_into_its_source(tmp_path, monkeypatch):
     from hashlib import sha256
 
+    from test_medication_names import MODELS as NAME_MODELS
+    from test_medication_names import catalogue
+    from test_soap_visit import SoapActors, SoapHIS, soap_case
     from twinhospital.handoff.medication_name_results import write_medication_name_report
-    from twinhospital.linked import assignment_repeat
+    from twinhospital.linked import assignment_repeat, run_batch
     from twinhospital.linked.clinical import LinkedEncounterRunner
     from twinhospital.linked.contracts import digest, runtime_case
     from twinhospital.linked.formulary_search import FormularyDirectory
-    from twinhospital.linked import run_batch
     from twinhospital.linked.run_batch import record_batch_event
     from twinhospital.linked.workflow_events import halt_policy
-    from test_medication_names import MODELS as NAME_MODELS, catalogue
-    from test_soap_visit import SoapActors, SoapHIS, soap_case
 
     directory = FormularyDirectory(catalogue())
     case = soap_case(directory)
@@ -990,7 +991,7 @@ def quarantined_batch(tmp_path):
     summary["native_observation"] = {"status": "quarantined_unresolved"}
     write(batch / "batch_summary.json", summary)
     folder = batch / "native_observation"
-    ended = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    ended = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
     journal = [
         {"event": "capture_started", "at": ended},
         {
@@ -1098,7 +1099,7 @@ def test_reconciliation_waits_for_a_late_commit(tmp_path):
     from twinhospital.handoff.native_reconcile import SETTLE_SECONDS, reconcile_batch
 
     batch, spec, db = quarantined_batch(tmp_path)
-    early = datetime.now(timezone.utc) - timedelta(hours=1) + timedelta(seconds=SETTLE_SECONDS // 2)
+    early = datetime.now(UTC) - timedelta(hours=1) + timedelta(seconds=SETTLE_SECONDS // 2)
     with pytest.raises(ValueError, match="wait"):
         reconcile_batch(batch, spec, db, now=early)
     assert db.state["quarantined"] is True

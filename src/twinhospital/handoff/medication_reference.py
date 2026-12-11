@@ -1,8 +1,7 @@
 """Ingredient identities and the retrospective primary-condition regimen."""
 
-from functools import lru_cache
 import re
-
+from functools import lru_cache
 
 # Naming equivalences for the retrospective medication-name endpoint.
 LABELS = {

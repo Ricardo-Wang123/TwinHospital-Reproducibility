@@ -1,13 +1,13 @@
 """Optional AI assistance for intake, prescribing and note drafting."""
 
 from twinhospital.agents.base_agent import (
-    BaseAgent,
     DOSE_HISTORY,
-    SOAP_DESIGNS,
     HISTORY_SUMMARY,
     NOTE_EVIDENCE,
     PRESCRIPTION_REVIEW,
+    SOAP_DESIGNS,
     SOAP_NOTE_ORDER,
+    BaseAgent,
 )
 
 INTAKE_INSTRUCTIONS = (

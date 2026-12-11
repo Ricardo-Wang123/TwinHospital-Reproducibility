@@ -1,7 +1,6 @@
 from twinhospital.handoff.ed_metrics import prescribing_evidence
 from twinhospital.linked.chart import HistoryChart
 from twinhospital.linked.chart_projection import project_history_page, verify_projection
-import pytest
 
 
 def test_problem_list_and_items_can_be_queried_and_projected():

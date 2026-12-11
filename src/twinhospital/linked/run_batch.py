@@ -7,49 +7,47 @@ Use a new batch name after implementation changes and record the old batch.
 
 from __future__ import annotations
 
-from twinhospital.paths import PACKAGE_DIR
 import argparse
-from collections import Counter, deque
-from contextlib import ExitStack, nullcontext
-from copy import deepcopy
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from datetime import datetime, timezone
 import fcntl
 import hashlib
-from itertools import zip_longest
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import time
+from collections import Counter
+from contextlib import ExitStack, nullcontext
+from copy import deepcopy
+from datetime import UTC, datetime
+from pathlib import Path
 from threading import Event, Lock
 from typing import Any
 
-from twinhospital.linked.camel_provider import BudgetedCamelFactory, MEMORY_POLICY
+from twinhospital.linked import batch_recovery, technical_attempts
+from twinhospital.linked import scenario_design as scenarios
+from twinhospital.linked.camel_provider import MEMORY_POLICY, BudgetedCamelFactory
+from twinhospital.linked.campaign import admission_status, unadmitted_record, validate_window
 from twinhospital.linked.cases import load_case
+from twinhospital.linked.chart import INITIAL_BYTE_LIMIT, PAGE_BYTE_LIMIT
+from twinhospital.linked.chart import POLICY as CHART_POLICY
+from twinhospital.linked.chart_projection import PROJECTION_POLICY
 from twinhospital.linked.clinical import (
-    LinkedEncounterRunner,
+    CLINICAL_DISPOSITION_POLICY,
+    CONSULTATION_DIALOGUE_POLICY,
+    CONTINUATION_POLICY,
+    CURRENT_MEASUREMENT_POLICY,
     DEFAULT_LIMITS,
     DEFAULT_TIMING,
     HISTORY_CONTEXT_BYTE_LIMIT,
-    CURRENT_MEASUREMENT_POLICY,
-    CLINICAL_DISPOSITION_POLICY,
     PRESCRIPTION_FOLLOWTHROUGH_POLICY,
-    CONSULTATION_DIALOGUE_POLICY,
-    CONTINUATION_POLICY,
+    LinkedEncounterRunner,
 )
 from twinhospital.linked.continuation import JournaledEncounterContinuation
-from twinhospital.linked.chart import POLICY as CHART_POLICY, INITIAL_BYTE_LIMIT, PAGE_BYTE_LIMIT
-from twinhospital.linked.chart_projection import PROJECTION_POLICY
 from twinhospital.linked.contracts import digest, linked_config_id, runtime_case
-from twinhospital.linked import scenario_design as scenarios
-from twinhospital.linked import technical_attempts
-from twinhospital.linked.outcomes import AttemptStatus, classify, STATUS_RULES, UNKNOWN
-from twinhospital.linked import batch_recovery
+from twinhospital.linked.diagnosis_codes import POLICY as DIAGNOSIS_CODE_POLICY
+from twinhospital.linked.document_fact_verification import POLICY as DOCUMENT_FACT_POLICY
 from twinhospital.linked.linked_acceptance import (
     ASSIGNMENT_SCHEDULE_POLICY,
-    BASELINE_LABEL,
     PATIENTS_PER_GROUP,
     SUPPORTED_PATIENTS_PER_GROUP,
     attempt_label,
@@ -58,23 +56,23 @@ from twinhospital.linked.linked_acceptance import (
     linked_profiles,
     ordered_units,
 )
+from twinhospital.linked.linked_acceptance import BASELINE_LABEL as BASELINE_LABEL
 from twinhospital.linked.native_his import NativeOpenHISPort
-from twinhospital.linked.protocol_his import PaperProtocolPort, PROTOCOL_VERSION
+from twinhospital.linked.outcomes import STATUS_RULES, UNKNOWN, AttemptStatus, classify
+from twinhospital.linked.protocol_his import PROTOCOL_VERSION, PaperProtocolPort
 from twinhospital.linked.provider import (
+    PROXY_AUTH_RETRY_POLICY,
+    STREAM_RETRY_POLICY,
     BudgetLedger,
-    configured_prices,
     check_data_policy,
+    configured_prices,
     private_json,
     validate_generation_policy,
-    STREAM_RETRY_POLICY,
-    PROXY_AUTH_RETRY_POLICY,
 )
-from twinhospital.linked.document_fact_verification import POLICY as DOCUMENT_FACT_POLICY
-from twinhospital.linked.response_contracts import POLICY as RESPONSE_CONTRACT_POLICY
-from twinhospital.linked.diagnosis_codes import POLICY as DIAGNOSIS_CODE_POLICY
-from twinhospital.linked.campaign import admission_status, unadmitted_record, validate_window
 from twinhospital.linked.provider_profile import is_loopback
+from twinhospital.linked.response_contracts import POLICY as RESPONSE_CONTRACT_POLICY
 from twinhospital.linked.soap_visit import DEFAULT_PRESCRIBING_DIAGNOSIS, PRESCRIBING_DIAGNOSES
+from twinhospital.paths import PACKAGE_DIR
 
 SHARED_ACCOUNT_WORKERS = 5
 SHARED_ACCOUNT_INTERVAL_SECONDS = 1.0
@@ -132,7 +130,7 @@ def record_batch_event(path, event, **fields):
     fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "a") as stream:
-        value = {"event": event, "observed_at": datetime.now(timezone.utc).isoformat(), **fields}
+        value = {"event": event, "observed_at": datetime.now(UTC).isoformat(), **fields}
         stream.write(json.dumps(value, ensure_ascii=False, allow_nan=False) + "\n")
         stream.flush()
         os.fsync(stream.fileno())
@@ -923,7 +921,7 @@ def close_interrupted_batch(args, specification, acceptance, cases, ledger):
         statuses = dict(
             Counter(record["status"] for index in indices.values() for record in index["attempts"].values())
         )
-        closed_at = datetime.now(timezone.utc).isoformat()
+        closed_at = datetime.now(UTC).isoformat()
         final_ledger = ledger.summary()
         summary = {
             "batch": args.batch,
@@ -1127,7 +1125,7 @@ def main():
         or args.limit is not None
     ):
         parser.error("Linked acceptance requires an explicitly scoped full cohort, repair loop and native capture.")
-    from twinhospital.linked.batch_observation import deployment_metadata, observed_batch, capture_summary
+    from twinhospital.linked.batch_observation import capture_summary, deployment_metadata, observed_batch
 
     args.observation_metadata = (
         deployment_metadata(args.observation_deploy, args.workflow_policy_data) if args.capture_native else None
@@ -1272,7 +1270,7 @@ def main():
             "extra_reviewer_queries": False,
             "separate_reconciliation_service_queries": DEFAULT_LIMITS["history_queries_per_phase"],
             "separate_reconciliation_service_questions": DEFAULT_LIMITS["reconciliation_turns"],
-            "service_budget_scope": "Each actual in-hospital reconciliation service, separately logged; prescription review itself does not query",
+            "service_budget_scope": "Each actual in-hospital reconciliation service, separately logged; prescription review itself does not query",  # noqa: E501
         },
         "data_policy_hash": digest(config.get("data_policy", {})),
         "data_policy_provenance": policy_provenance,
@@ -1350,8 +1348,8 @@ def main():
     ledger = BudgetLedger(args.budget_ledger, cap_cny=None if args.uncapped_budget else 1000)
     specification["budget_ledger"] = ledger.identity()
     if args.scenario_design == "emergency-v3":
-        from twinhospital.linked.native_partition import bind_native_partition
         from twinhospital.linked import study_registration
+        from twinhospital.linked.native_partition import bind_native_partition
 
         if args.study_comparison:
             study_registration.bind(specification, args, config)
@@ -1384,7 +1382,7 @@ def main():
         if batch_recovery.is_recovery(specification):
             batch_recovery.seed_intake_reports(acceptance["assignment_plan"], batch_root)
         started = time.monotonic()
-        session_id = datetime.now(timezone.utc).isoformat()
+        session_id = datetime.now(UTC).isoformat()
         session_log = batch_root / "batch_sessions.jsonl"
         record_batch_event(
             session_log,
@@ -1417,7 +1415,7 @@ def main():
             "elapsed_seconds": time.monotonic() - started,
             "cases": results,
             "session_started_at": session_id,
-            "session_finished_at": datetime.now(timezone.utc).isoformat(),
+            "session_finished_at": datetime.now(UTC).isoformat(),
             "execution_policy": specification["execution_policy"],
             "budget": final_ledger,
             "stopped_budget": stop_event.is_set() and not final_ledger.get("provider_unavailable", False),

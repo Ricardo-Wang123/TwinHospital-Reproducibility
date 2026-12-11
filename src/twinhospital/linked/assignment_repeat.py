@@ -1,21 +1,21 @@
 """Freeze and audit an explicitly selected repetition of prior assignments."""
 
+import json
+import re
 from collections import Counter
 from copy import deepcopy
 from hashlib import sha256
-import json
-import re
 
 from twinhospital.linked.contracts import linked_config_id
 from twinhospital.linked.linked_acceptance import ASSIGNMENT_SCHEDULE_POLICY
-
 
 VERSION = "linked_fixed_assignment_repeat_v1"
 PLAN_VERSION = "twinhospital.same-assignment-rerun/1"
 
 
 def freeze(design, plan, cases, profiles, *, plan_sha256):
-    from twinhospital.linked.batch_recovery import PLAN_VERSION as RECOVERY_PLAN_VERSION, REASONS as RECOVERY_REASONS
+    from twinhospital.linked.batch_recovery import PLAN_VERSION as RECOVERY_PLAN_VERSION
+    from twinhospital.linked.batch_recovery import REASONS as RECOVERY_REASONS
 
     recovery = plan.get("version") == RECOVERY_PLAN_VERSION
     if plan.get("version") not in {PLAN_VERSION, RECOVERY_PLAN_VERSION} or not re.fullmatch(

@@ -1,25 +1,24 @@
 """Pack frozen case inputs and configure a fresh TwinHospital run."""
 
-from twinhospital.paths import CONFIG_DIR, DEPLOY_DIR, REPOSITORY_ROOT
 import argparse
-from datetime import datetime, timedelta, timezone
-from hashlib import file_digest
 import json
 import os
-from pathlib import Path
 import shutil
+from datetime import UTC, datetime, timedelta
+from hashlib import file_digest
+from pathlib import Path
 
+from twinhospital.handoff.run import RunConfig, read, require_private_location
 from twinhospital.linked.campaign import validate_window
 from twinhospital.linked.cases import READABLE_CASE_VERSIONS, load_case
 from twinhospital.linked.cases import VERSION as NATIVE_CASE_VERSION
 from twinhospital.linked.ed_protocol import SINGLE_PRESCRIPTION
-from twinhospital.linked.history_examples import FILENAME as HISTORY_FILENAME, HistoricalExamples
+from twinhospital.linked.history_examples import FILENAME as HISTORY_FILENAME
+from twinhospital.linked.history_examples import HistoricalExamples
 from twinhospital.linked.provider import check_data_policy
 from twinhospital.linked.run_batch import select_cases, shared_api_pacing
 from twinhospital.linked.scenario_design import DESIGNS, EMERGENCY_DESIGNS, SOAP_DESIGNS, design_for
-
-from twinhospital.handoff.run import RunConfig, read, require_private_location
-
+from twinhospital.paths import CONFIG_DIR, DEPLOY_DIR, REPOSITORY_ROOT
 
 BUNDLE_VERSION = "twinhospital.inputs/1"
 CASE_KEYS = ("case_id", "patient_key", "group", "split", "data_kind")
@@ -119,7 +118,7 @@ def pack(args):
     sources = {name: getattr(args, key) for key, name in CATALOGUES.items()}
     sources = {name: path for name, path in sources.items() if path}
     fixtures = [f"fixtures/{i:03}.sql" for i in range(1, len(args.fixture) + 1)]
-    sources.update(zip(fixtures, args.fixture))
+    sources.update(zip(fixtures, args.fixture))  # noqa: B905
     if args.workflow_policy:
         sources["workflow_template.json"] = args.workflow_policy
     if args.inherit_native:
@@ -131,8 +130,8 @@ def pack(args):
         names = [*CATALOGUES.values(), "workflow_template.json", *fixtures]
         sources = {name: inherited / name for name in names if name in receipt["files"]}
     if any("formulary_directory" in ref for ref in references):
-        from twinhospital.linked.formulary_search import FILENAME, directory_for_case
         from twinhospital.linked.contracts import digest as content_hash
+        from twinhospital.linked.formulary_search import FILENAME, directory_for_case
 
         directories = [directory_for_case(ref, ref["path"]) for ref in references]
         directory = directories[0]
@@ -301,7 +300,7 @@ def configure(args):
         window["scenario_design"] = scenario_design
         window.setdefault("ed_prescribing_task", "select_and_sign_regimen")
         window["resources"]["model_endpoint"] = provider["endpoint"].rstrip("/")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     window["frozen_at"] = now.isoformat()
     window["submission_window"].update(
         opens_at=now.isoformat(), closes_at=(now + timedelta(hours=args.dispatch_hours)).isoformat()

@@ -1,20 +1,19 @@
 """Build a shared order-entry directory from MIMIC-IV and its published FHIR terminology."""
 
 import argparse
-from collections import defaultdict
 import csv
 import gzip
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import tarfile
 import tempfile
+from collections import defaultdict
+from pathlib import Path
 
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.formulary_search import CODE_SYSTEM, FILENAME, NAME_SYSTEM, SOURCE_FIELDS
-
 
 VERSION = "mimic-iv-2.2-ig-1.3.0/formulary-v3"
 FREQUENCY_CODES = {

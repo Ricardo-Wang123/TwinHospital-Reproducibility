@@ -2,7 +2,9 @@
 
 from collections import Counter
 from math import isfinite
-from twinhospital.linked.emergency import DESIGN_V3 as EMERGENCY_V3, DESIGNS, SOAP_DESIGNS, named_prescribing_checks
+
+from twinhospital.linked.emergency import DESIGN_V3 as EMERGENCY_V3
+from twinhospital.linked.emergency import DESIGNS, SOAP_DESIGNS, named_prescribing_checks
 
 EMERGENCY_DESIGNS = DESIGNS
 INTAKE_DIALOGUE_VERSION = "first_targeted_followup_v1"
@@ -362,9 +364,9 @@ V3_EXECUTION_CHECKS = {
 
 def execution_checks(run, profile, models):
     from twinhospital.linked.actors import TOOL_ROLES
+    from twinhospital.linked.contracts import WorkflowFailure
     from twinhospital.linked.medication_names import decision_names, verified_medication_names
     from twinhospital.linked.response_contracts import ROLE_ACTIONS
-    from twinhospital.linked.contracts import WorkflowFailure
 
     selected = profile["conditions"]
     calls = completed_calls(run)
@@ -470,8 +472,8 @@ def execution_checks(run, profile, models):
             and ips_reads[0]["physician_call"] == ips["physician_call"]
             and ips_reads[0]["sequence"] < min(starts[0], reads[0]["sequence"] if reads else starts[0])
         )
-    attempts = artifacts.get("prescribing_attempts", [])
-    reviews = [e for e in events if e.get("event") == "prescription_reviewed"]
+    attempts = artifacts.get("prescribing_attempts", [])  # noqa: F841
+    reviews = [e for e in events if e.get("event") == "prescription_reviewed"]  # noqa: F841
     rx_ok = False
     if name_list:
         # A proposal or signature that a catalogue lookup superseded was an order-entry attempt (emergency-v2).
@@ -669,7 +671,7 @@ def elapsed_intervals(run, *, actual_submission=False):
         receipts.get("payment.commit"),
     ]
     intervals = {}
-    for stage, start, end in zip(
+    for stage, start, end in zip(  # noqa: B905
         ("consultation_to_candidate", "prescription_resolution", "documentation", "settlement"),
         boundaries,
         boundaries[1:],
@@ -863,7 +865,7 @@ def measurements(run, *, version=None):
         note_revision_count=(
             sum(
                 n["author_role"] == "doctor" and n["content"]["text"].split() != previous["content"]["text"].split()
-                for previous, n in zip(notes, notes[1:])
+                for previous, n in zip(notes, notes[1:])  # noqa: B905
             )
             if notes
             else None

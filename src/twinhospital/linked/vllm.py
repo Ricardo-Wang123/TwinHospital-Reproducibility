@@ -2,20 +2,19 @@
 
 import json
 from json import dumps
-import time
 from urllib.parse import urlsplit
 
 import requests
 
 from twinhospital.linked import emergency
-from twinhospital.linked.scenario_design import EMERGENCY_V3
-from twinhospital.linked.contracts import PRESCRIPTION_ITEM_REQUIRED_FIELDS, digest
+from twinhospital.linked.contracts import digest
 from twinhospital.linked.response_contracts import (
     CONTRACTS,
     DOCUMENTATION_ACTIONS,
     documentation_sequences,
     v3_output_limits,
 )
+from twinhospital.linked.scenario_design import EMERGENCY_V3
 
 
 def closed_object(fields, required=None):

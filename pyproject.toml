@@ -43,6 +43,9 @@ target-version = "py312"
 src = ["src", "tests"]
 include = ["src/**/*.py", "tests/**/*.py", "data/preparation/**/*.py"]
 
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+
 [tool.pyright]
 include = ["src", "tests", "data/preparation"]
 extraPaths = ["src"]

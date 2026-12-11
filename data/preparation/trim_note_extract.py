@@ -14,9 +14,9 @@ import gzip
 import hashlib
 import json
 import os
+import zipfile
 from collections import Counter
 from pathlib import Path
-import zipfile
 
 VERSION = "note_extract_arrival_v1"
 PREFIX = "mimic-iv-ext-note-extract-1.0/"

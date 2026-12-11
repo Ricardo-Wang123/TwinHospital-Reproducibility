@@ -1,21 +1,22 @@
 """Post-run analysis of the server study, on fictional fixtures only."""
 
-from collections import Counter
-from itertools import product
 import json
 import random
 import stat
+from collections import Counter
+from itertools import product
 
 import pytest
 
-from twinhospital.handoff import post_run_analysis as pra
-from twinhospital.handoff.ed_metrics import medication_name_paired_contrasts
-from twinhospital.linked import note_verifier as nv, scenario_design
 from test_note_verifier import _run_v2_encounter
 from test_timeline import final_lineage
+from twinhospital.handoff import post_run_analysis as pra
+from twinhospital.handoff.ed_metrics import medication_name_paired_contrasts
+from twinhospital.linked import note_verifier as nv
+from twinhospital.linked import scenario_design
 
 PROFILES = {
-    "-".join(flows): {"conditions": {task: {"workflow": flow} for task, flow in zip(scenario_design.WORKFLOWS, flows)}}
+    "-".join(flows): {"conditions": {task: {"workflow": flow} for task, flow in zip(scenario_design.WORKFLOWS, flows)}}  # noqa: B905
     for flows in product(*scenario_design.WORKFLOWS.values())
 }
 CONDITIONS = {
@@ -72,7 +73,7 @@ def test_primary_contrasts_match_the_registered_report_and_take_every_interval_f
     weighted = pra.contrasts(
         values, CONDITIONS, groups, PRIMARY_METRICS, primary_only=True, alphas=alphas, weight_groups=True
     )
-    for plain, equal in zip(primary, weighted):
+    for plain, equal in zip(primary, weighted):  # noqa: B905
         if plain["factor"] != "B":
             assert equal["mean_difference"] == pytest.approx(plain["mean_difference"])
             assert equal["ci_99.17"] == pytest.approx(plain["ci_99.17"])
@@ -260,7 +261,7 @@ def _replicate_world(tmp_path):
     and their recall follow C, and the S/O support rate follows B."""
     tasks = ("preconsult", "documentation", "prescription")
     conditions = {
-        "|".join(combo): dict(zip(tasks, combo))
+        "|".join(combo): dict(zip(tasks, combo))  # noqa: B905
         for combo in product(*(scenario_design.WORKFLOWS[task] for task in tasks))
     }
     index = {task: {workflow: i for i, workflow in enumerate(scenario_design.WORKFLOWS[task])} for task in tasks}

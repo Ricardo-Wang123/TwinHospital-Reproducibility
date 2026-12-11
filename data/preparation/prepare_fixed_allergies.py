@@ -1,22 +1,20 @@
 """Build the fixed allergy history for a prepared ED cohort from local source records."""
 
 import argparse
-from collections import Counter, defaultdict
-from copy import deepcopy
 import csv
 import gzip
 import json
 import os
-from pathlib import Path
 import re
 import unicodedata
-import sys
+from collections import Counter, defaultdict
+from copy import deepcopy
+from pathlib import Path
 
-from twinhospital.linked import run_batch
 from twinhospital.linked import ed_allergy_review as allergies
+from twinhospital.linked import run_batch
 from twinhospital.linked.chart import HistoryChart
 from twinhospital.linked.contracts import digest, runtime_case
-
 
 HEAD = re.compile(r"^[ \t]*(?:drug +)?allerg(?:y|ies)[ \t]*:[ \t]*([^\r\n]*)", re.M | re.I)
 NEXT_SECTION = re.compile(

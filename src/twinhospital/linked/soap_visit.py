@@ -14,8 +14,8 @@ import json
 from collections import Counter
 from copy import deepcopy
 
+from twinhospital.linked import document_fact_verification as document_facts
 from twinhospital.linked import (
-    document_fact_verification as document_facts,
     ed_destination,
     emergency,
     medication_rationale,
@@ -23,10 +23,9 @@ from twinhospital.linked import (
 from twinhospital.linked.chart import HistoryChart
 from twinhospital.linked.contracts import WorkflowFailure, digest
 from twinhospital.linked.diagnosis_codes import all_mapped
-from twinhospital.linked.native_readback import document_body
 from twinhospital.linked.emergency import receipt, require
+from twinhospital.linked.native_readback import document_body
 from twinhospital.linked.technical_attempts import TechnicalWorkflowFailure
-
 
 POLICY = "soap_ordered_ed_visit_v2_results_shown"
 PRESCRIBING_DIAGNOSES = ("own_assessment", "assigned")
@@ -516,7 +515,7 @@ def note_fact_input(facts):
     return {
         "documentation_facts": facts,
         "documentation_fact_instruction": (
-            "For each selectable fact you document, include it as its own list item in the format ID | exact text under "
+            "For each selectable fact you document, include it as its own list item in the format ID | exact text under "  # noqa: E501
             "the matching heading of content.sections (or on its own line in Assessment), e.g. "
             "S-000000000000 | patient statement. Use the actual listed ID and text, preserving values, units, negation "
             "and uncertainty. Choose facts relevant to this encounter. Put other clinical statements as separate list "

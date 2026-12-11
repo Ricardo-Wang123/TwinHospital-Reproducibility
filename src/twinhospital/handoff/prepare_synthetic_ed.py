@@ -15,16 +15,15 @@ Output folder:
 """
 
 import argparse
-from hashlib import sha256
 import json
 import os
+from hashlib import sha256
 from pathlib import Path
 
+from twinhospital.handoff.mimic_formulary import LOCATION, sql_values, stable_number, unit_code
 from twinhospital.linked.cases import VERSION, validate_case
 from twinhospital.linked.contracts import digest, runtime_case
 from twinhospital.linked.formulary_search import FILENAME, FormularyDirectory
-from twinhospital.handoff.mimic_formulary import LOCATION, sql_values, stable_number, unit_code
-
 
 DIRECTORY_VERSION = "twinhospital-fictional-ed/1"
 SOURCE = "Fictional case written for TwinHospital testing"
@@ -534,7 +533,7 @@ SELECT {CONDITION_BASE}+n,1,now(),false,0,'general_dx',code,code,name,'ACTIVE',f
 FROM (VALUES{values}) v(n,code,name)
 ON CONFLICT(id) DO NOTHING;
 COMMIT;
-"""
+"""  # noqa: E501
 
 
 def diagnosis_mapping():

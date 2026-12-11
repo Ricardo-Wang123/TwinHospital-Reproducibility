@@ -1,5 +1,5 @@
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from hashlib import sha256
 
 import pytest
@@ -7,7 +7,6 @@ import pytest
 from twinhospital.linked import native_his
 from twinhospital.linked.continuation import EncounterDeferred, JournaledEncounterContinuation
 from twinhospital.linked.native_his import NativeOpenHISPort, NativeTransportError, digest
-
 
 CONTEXT = {
     "case_id": "fixture",
@@ -22,7 +21,7 @@ PAYLOAD = {"patient_key": "fixture-key", "demographics": {"age": 45, "sex": "fem
 class Midnight(datetime):
     @classmethod
     def now(cls, tz=None):
-        return cls(2026, 11, 26, 16, 1, tzinfo=timezone.utc).astimezone(tz)
+        return cls(2026, 11, 26, 16, 1, tzinfo=UTC).astimezone(tz)
 
 
 class RegistrationClient:

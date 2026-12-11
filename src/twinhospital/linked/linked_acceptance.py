@@ -3,10 +3,9 @@
 from collections import Counter
 from itertools import product
 
+from twinhospital.linked import scenario_design as scenarios
 from twinhospital.linked.cases import GROUPS
 from twinhospital.linked.contracts import linked_config_id
-from twinhospital.linked import scenario_design as scenarios
-
 
 BASELINE_LABEL = "linked_baseline_anchor"
 PATIENTS_PER_GROUP = 10
@@ -70,7 +69,7 @@ def freeze_design(
         raise ValueError("The design requires distinct cases and source patients in declared groups")
     profiles, cells = linked_profiles(tool_models, factorial=factorial, scenario_design=scenario_design)
     if quick:
-        quick_flows = set(zip(*scenarios.WORKFLOWS.values()))
+        quick_flows = set(zip(*scenarios.WORKFLOWS.values()))  # noqa: B905
         profiles = {
             label: conditions
             for label, conditions in profiles.items()

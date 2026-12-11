@@ -1,16 +1,16 @@
 """Exercise real CAMEL sessions with a deterministic, network-free transport."""
 
-from copy import deepcopy
 import importlib.util
+import json
 import tempfile
 import unittest
-import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
-from twinhospital.linked.camel_provider import BudgetedCamelFactory, MEMORY_POLICY
-from twinhospital.linked.provider import ModelCallError, ProviderUnavailable, GENERATION_POLICY_V3
+from twinhospital.linked.camel_provider import MEMORY_POLICY, BudgetedCamelFactory
+from twinhospital.linked.provider import GENERATION_POLICY_V3, ModelCallError, ProviderUnavailable
 
 
 class FakeTransport:
@@ -99,7 +99,7 @@ class CamelProviderTests(unittest.TestCase):
             self.assertEqual(session.last_request_id, "request-2")
             self.assertEqual(session.last_usage["completion_tokens"], 10)
             transport.fail_next = True
-            with self.assertRaises(Exception):
+            with self.assertRaises(Exception):  # noqa: B017
                 session.respond({"action": "verify_handoff", "handoff": "CURRENT_VIEW", "conversation": []})
             self.assertIsNone(session.last_request_id)
             self.assertIsNone(session.last_usage)
@@ -138,7 +138,7 @@ class CamelProviderTests(unittest.TestCase):
             self.assertFalse(session.last_parse_metadata["normalization_performed"])
             self.assertTrue((Path(root) / "response_parsing/request-2.json").exists())
             transport.fail_next = True
-            with self.assertRaises(Exception):
+            with self.assertRaises(Exception):  # noqa: B017
                 session.respond({"action": "review_prescription", "prescription": {"items": []}})
             self.assertIsNone(session.last_parse_metadata)
 

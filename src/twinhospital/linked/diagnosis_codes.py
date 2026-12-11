@@ -1,8 +1,7 @@
 """Lossless ICD-10 display normalization against a returned HIS catalogue."""
 
-from copy import deepcopy
 import re
-
+from copy import deepcopy
 
 POLICY = {
     "version": "same_system_icd10_decimal_v1",

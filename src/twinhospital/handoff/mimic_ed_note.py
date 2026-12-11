@@ -4,7 +4,6 @@ import re
 
 from twinhospital.handoff.ed_workup import source_ref
 
-
 NOTE_SOURCE = "MIMIC-IV-Note admission history, retrospectively documented"
 SECTION = re.compile(
     r"(?im)^[ \t]*(history of present illness|past medical history|social history|family history|"

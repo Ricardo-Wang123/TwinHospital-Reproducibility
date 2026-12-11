@@ -6,34 +6,21 @@ No model calls, clinical mutation, payment action, or source-file rewriting.
 """
 
 from __future__ import annotations
-from twinhospital.paths import DEPLOY_DIR, PACKAGE_DIR
+
 import argparse
-from contextlib import ExitStack
-from datetime import datetime, timezone
 import fcntl
 import hashlib
 import html
 import importlib.util
 import json
 import os
-from pathlib import Path
 import re
+from contextlib import ExitStack
+from datetime import UTC, datetime
+from pathlib import Path
 from shutil import copyfileobj
-import sys
 from tempfile import TemporaryFile
 
-from twinhospital.linked.workflow_analysis import (
-    VERSION,
-    audit_run,
-    digest,
-    missing_run,
-    summarize,
-    WINDOW_POLICY_TEMPLATE,
-    READBACK_REQUIREMENTS,
-)
-from twinhospital.linked.outcomes import STATUS_RULES, UNKNOWN
-from twinhospital.linked.cases import GROUPS
-from twinhospital.linked.contracts import linked_config_id
 from twinhospital.linked.linked_acceptance import (
     READER_DESIGN_VERSION,
     attempt_label,
@@ -42,6 +29,17 @@ from twinhospital.linked.linked_acceptance import (
     linked_profiles,
     summarize_gate,
 )
+from twinhospital.linked.outcomes import STATUS_RULES, UNKNOWN
+from twinhospital.linked.workflow_analysis import (
+    READBACK_REQUIREMENTS,
+    VERSION,
+    WINDOW_POLICY_TEMPLATE,
+    audit_run,
+    digest,
+    missing_run,
+    summarize,
+)
+from twinhospital.paths import DEPLOY_DIR, PACKAGE_DIR
 
 
 def read(path):
@@ -91,7 +89,7 @@ class ReadOnlyObserver:
         if role in self.login_errors:
             return None
         if role not in self.clients:
-            from twinhospital.linked.native_his import OpenHISClient, ROLE_SETTINGS, isolated_port
+            from twinhospital.linked.native_his import ROLE_SETTINGS, OpenHISClient, isolated_port
 
             try:
                 p = Path(self.credentials_path)
@@ -110,7 +108,7 @@ class ReadOnlyObserver:
 
     def observe(self, binding):
         out = {
-            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "observed_at": datetime.now(UTC).isoformat(),
             "scope": "post_run_current_state_not_original_observation_window",
             "errors": {},
         }
@@ -162,7 +160,7 @@ SELECT coalesce(jsonb_agg(jsonb_build_object('id',p.id::text,'patient_id',p.pati
                 if not re.fullmatch(r"[0-9]{1,19}", str(document_id)):
                     raise ValueError("Non-numeric scoped document identifier")
                 query = (
-                    "BEGIN READ ONLY; SELECT coalesce(json_agg(json_build_object('version_number',version_number,'content',content) ORDER BY version_number),'[]'::json) FROM emr_document_version WHERE document_id="
+                    "BEGIN READ ONLY; SELECT coalesce(json_agg(json_build_object('version_number',version_number,'content',content) ORDER BY version_number),'[]'::json) FROM emr_document_version WHERE document_id="  # noqa: E501
                     + str(document_id)
                     + " AND NOT is_deleted; COMMIT;"
                 )
@@ -197,15 +195,15 @@ def _html(report):
         for row in report["runs"]
     )
     return (
-        '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>TwinHospital 独立流程审计</title><style>body{font:15px/1.7 system-ui;max-width:1200px;margin:35px auto;padding:0 16px;color:#203047}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:7px}th{background:#edf3f8}.warn{padding:14px;background:#fff2d4}code{overflow-wrap:anywhere}</style><h1>TwinHospital 独立流程审计</h1><p class="warn">'
+        '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>TwinHospital 独立流程审计</title><style>body{font:15px/1.7 system-ui;max-width:1200px;margin:35px auto;padding:0 16px;color:#203047}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:7px}th{background:#edf3f8}.warn{padding:14px;background:#fff2d4}code{overflow-wrap:anywhere}</style><h1>TwinHospital 独立流程审计</h1><p class="warn">'  # noqa: E501
         + esc(report["experiment_status"])
-        + "。核心业务读回不等于正式整链正确完成。未预设窗口的旧运行不追认 timeout；没有全过程原生变更覆盖时，不推定没有违规。药费核验与注册费分开。临床质量未在本工具评分。</p><p>完整流程计划单位 "
+        + "。核心业务读回不等于正式整链正确完成。未预设窗口的旧运行不追认 timeout；没有全过程原生变更覆盖时，不推定没有违规。药费核验与注册费分开。临床质量未在本工具评分。</p><p>完整流程计划单位 "  # noqa: E501
         + str(report["summary"]["planned_full_workflow_units"])
         + "；固定输入阶段任务 "
         + str(report["summary"]["fixed_input_task_units"])
-        + "。所有缺失和失败保留在各自分母。</p><table><tr><th>研究编号</th><th>条件</th><th>实际运行状态</th><th>已观察核心完整性</th><th>正式正确完成</th><th>观察到违规</th><th>正式超时</th></tr>"
+        + "。所有缺失和失败保留在各自分母。</p><table><tr><th>研究编号</th><th>条件</th><th>实际运行状态</th><th>已观察核心完整性</th><th>正式正确完成</th><th>观察到违规</th><th>正式超时</th></tr>"  # noqa: E501
         + rows
-        + '</table><p><a href="workflow_audit.json">逐项核验与证据哈希 JSON</a> · <a href="future_observation_contract.json">未来窗口与读回要求</a></p></html>'
+        + '</table><p><a href="workflow_audit.json">逐项核验与证据哈希 JSON</a> · <a href="future_observation_contract.json">未来窗口与读回要求</a></p></html>'  # noqa: E501
     )
 
 
@@ -540,7 +538,7 @@ def _audit_locked(batch, public, private, observe_native, observer, deployment_d
         )
     report = {
         "version": VERSION,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "experiment_status": experiment_status,
         "source_specification_sha256": sha(batch / "specification.json"),
         "source_files_unchanged": True,

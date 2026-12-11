@@ -1,15 +1,15 @@
-from collections import Counter
-from hashlib import sha256
 import json
-from pathlib import Path
 import stat
 import sys
+from collections import Counter
+from hashlib import sha256
+from pathlib import Path
 
 import pytest
 
+from test_batch_recovery import closed_batch, write
 from twinhospital.handoff import run
 from twinhospital.linked import batch_recovery, run_batch
-from test_batch_recovery import closed_batch, write
 
 
 @pytest.mark.parametrize("amend", [False, True])

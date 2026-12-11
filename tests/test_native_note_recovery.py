@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -21,13 +21,13 @@ def test_native_role_session_renews_before_expiry(tmp_path, monkeypatch):
 
     def login(client, user, password, *, organization):
         logins.append((user, organization))
-        client.session_expires_at = datetime.now(timezone.utc).timestamp() + 7200
+        client.session_expires_at = datetime.now(UTC).timestamp() + 7200
 
     monkeypatch.setattr(OpenHISClient, "login", login)
     port = NativeOpenHISPort(tmp_path, credentials_path=credentials, diagnosis_mapping={})
     initial = port._client("doctor")
     assert port._client("doctor") is initial
-    initial.session_expires_at = datetime.now(timezone.utc).timestamp() + 20
+    initial.session_expires_at = datetime.now(UTC).timestamp() + 20
     refreshed = port._client("doctor")
     assert refreshed is not initial
     assert port._client("doctor") is refreshed

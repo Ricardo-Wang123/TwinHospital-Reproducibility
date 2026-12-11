@@ -18,14 +18,14 @@ every assignment whose recorded attempts the change could have altered. The rule
 looks at how an attempt ran, never at its clinical result.
 """
 
-from collections import Counter
-from datetime import datetime, timezone
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import re
 import shutil
+from collections import Counter
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
 from typing import Any
 
 from twinhospital.linked.attempt_view import Assignment, AssignmentAttempts, IndexedAttempt, histories
@@ -347,7 +347,7 @@ def technical_attempts_before(spec):
         return {}
     keys = [(row["case_id"], row["profile"]) for row in plan["assignments"]]
     if all("prior_technical_attempts" in row for row in plan["assignments"]):
-        return {key: row["prior_technical_attempts"] for key, row in zip(keys, plan["assignments"])}
+        return {key: row["prior_technical_attempts"] for key, row in zip(keys, plan["assignments"])}  # noqa: B905
     # A plan written before the count was recorded: count along the lineage.
     history = lineage_attempts(lineage(plan["source_batch"]))
     return {key: sum(_technical_failure(attempt) for _, attempt in history.get(key, ())) for key in keys}
@@ -640,7 +640,7 @@ def _plan(batch: Path, amendment: str | None, *, allow_empty: bool, release: Pat
     reports = {path.name: file_sha256(path) for path in sorted(intake.glob("*.json"))} if intake.is_dir() else {}
     return {
         "version": PLAN_VERSION,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "source_batch": str(batch),
         "source_batch_name": spec["batch"],
         "source_specification_sha256": file_sha256(spec_path),

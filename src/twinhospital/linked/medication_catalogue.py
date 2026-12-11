@@ -7,9 +7,10 @@ Native SIM records are not the marketed products linked in the source references
 """
 
 from __future__ import annotations
-from copy import deepcopy
+
 import re
 import unicodedata
+from copy import deepcopy
 
 VERSION = "TH-CATALOGUE-2.0"
 VERIFIED_ON = "2026-11-07"
@@ -216,7 +217,7 @@ _PRODUCTS = [
         aliases=("tiotropium", "tiotropium bromide", "spiriva handihaler", "噻托溴铵"),
         notes=(
             "18 mcg tiotropium equals 22.5 mcg bromide monohydrate in each capsule.",
-            "Capsules are for inhalation through the HandiHaler device; do not swallow. Device availability must be established.",
+            "Capsules are for inhalation through the HandiHaler device; do not swallow. Device availability must be established.",  # noqa: E501
         ),
     ),
     _product(
@@ -313,7 +314,7 @@ _PRODUCTS = [
         scope="iv_extension",
         notes=(
             "Label also describes IM use, but this protocol extension only represents IV infusion.",
-            "Requires explicitly linked reconstitution/dilution, concentration and infusion order; standalone product entry is not a complete IV regimen.",
+            "Requires explicitly linked reconstitution/dilution, concentration and infusion order; standalone product entry is not a complete IV regimen.",  # noqa: E501
         ),
     ),
     _product(
@@ -384,7 +385,7 @@ _PRODUCTS = [
         aliases=("sacubitril/valsartan", "entresto"),
         scope="fault_only",
         notes=(
-            "Fault-pair support only, excluded from ordinary prescribing candidates. Not a 50 mg single-ingredient product.",
+            "Fault-pair support only, excluded from ordinary prescribing candidates. Not a 50 mg single-ingredient product.",  # noqa: E501
         ),
     ),
 ]
@@ -410,7 +411,7 @@ def catalogue_manifest():
         "products": get_catalogue(include_iv=True, include_fault_only=True),
         "mapping_policy": "exact ingredient, form/release and strength; no nearest-product substitution",
         "scope": "identity metadata, not approved guidelines or independent clinical gold labels",
-        "legacy_policy": "v1 products and their native mapping remain unchanged; albuterol90 is never an alias for salbutamol100",
+        "legacy_policy": "v1 products and their native mapping remain unchanged; albuterol90 is never an alias for salbutamol100",  # noqa: E501
         "rxnorm_status": "No RxNav live lookup succeeded (TLS connection failure); no guessed RxCUI assigned.",
     }
 

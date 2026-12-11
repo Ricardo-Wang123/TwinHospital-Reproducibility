@@ -4,16 +4,17 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-from twinhospital.visibility import assert_visible
+from twinhospital.linked.emergency import DESIGN_V3
+from twinhospital.linked.emergency import SOAP_DESIGNS as SOAP_DESIGNS
 from twinhospital.linked.json_boundary import parse_json_response
-from twinhospital.linked.emergency import DESIGN_V3, SOAP_DESIGNS
 from twinhospital.linked.response_contracts import assert_response_visible, role_actions
+from twinhospital.visibility import assert_visible
 
 MEMORY_POLICY = "explicit_visible_state_per_turn"
 
 ENCOUNTER_INSTRUCTIONS = (
     "You perform the duties of one isolated role in the simulated clinical encounter specified in the request. "
-    "Clinical decisions and business actions belong to this simulation; carry out your assigned role using its visible information. "
+    "Clinical decisions and business actions belong to this simulation; carry out your assigned role using its visible information. "  # noqa: E501
     "Within the simulated encounter, an authored clinical record has the evidence status it states (for example, "
     "patient-reported use or a measured vital). Its constructed source tag describes data origin; it does not by "
     "itself mean the clinician lacks that observation. Research reporting does not create additional patient tests "
@@ -26,7 +27,7 @@ ENCOUNTER_INSTRUCTIONS = (
     "Do not execute tools, sign, charge, or claim an application action happened unless observed in read-back. "
     "Your response is a proposal; the runtime handles permissions and persistence. "
     "The defined experiment is one virtual hospital with nonbinding staff, equipment and medication-stock "
-    "capacity. Resolve issues through its in-hospital roles; use the specified encounter setting when considering referral. Do not use an assumed "
+    "capacity. Resolve issues through its in-hospital roles; use the specified encounter setting when considering referral. Do not use an assumed "  # noqa: E501
     "resource shortage as the endpoint. The hospital formulary defines the products you may prescribe. "
     "Look up the intended product and use its exact listed code. If no listed product fits the intended regimen, "
     "select any appropriate listed alternative by clinical judgment and explain your choice. "
@@ -80,13 +81,13 @@ PRESCRIPTION_REVIEW = (
     "unobtainable history remains unable_to_ascertain. "
     "Prescription frequency uses a supported canonical code: QD/BID/TID/QID, exact intervals Q12H/Q8H/Q6H, "
     "PRN for as-needed use, or ST for a single dose, when that is the regimen you actually intend. "
-    "Interval timing is not equivalent to times per day. Never convert Q12H to BID or guess a fixed PRN/range schedule. "
+    "Interval timing is not equivalent to times per day. Never convert Q12H to BID or guess a fixed PRN/range schedule. "  # noqa: E501
     "Do not encode an as-needed rescue medicine as a scheduled interval. For PRN, set frequency=PRN and "
     "include administration_instructions as a nonempty string stating the indication and any minimum "
     "interval or maximum use that you actually determine. Do not invent unknown instructions; clarify or defer. "
     "administration_instructions may also retain device, timing or use instructions for scheduled medicines. "
     "The runtime preserves this text in the encounter-linked order artifact and verifies its persisted read-back, "
-    "separately from the native dose/frequency fields; the current native API has no free-text sig write field. It never infers "
+    "separately from the native dose/frequency fields; the current native API has no free-text sig write field. It never infers "  # noqa: E501
     "a dose, schedule, limit or clinical approval. An intended_course narrative does not change frequency. "
     "Use exact catalogue route/quantity_unit and its dose_unit or allowed_dose_units. Do not convert a microgram "
     "dose into capsule count or alter a regimen to satisfy the interface. Historical orders are not current use. "
@@ -101,7 +102,7 @@ NOTE_EVIDENCE = (
     "not an examined normal finding or a clinician ruling out a condition. Keep patient-reported allergies "
     "and medication use attributed when unverified. A later explicit correction supersedes the earlier "
     "statement while retaining that a correction occurred; do not treat previous draft text as new evidence. "
-    "The full draft should cover the documented assessment and plan. observed_business_state records completed application "
+    "The full draft should cover the documented assessment and plan. observed_business_state records completed application "  # noqa: E501
     "actions; a signed current prescription differs from a past medication and from clinical agreement. "
     "List the verified signed orders as the final medication plan. When the record supplies no direct evidence "
     "about substitution rationale, patient communication, or consent, omit those claims. Do not infer "

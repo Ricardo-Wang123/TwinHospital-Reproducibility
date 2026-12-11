@@ -1,16 +1,16 @@
 """Load frozen encounters and verify their signed ED closure against OpenHIS."""
 
-from copy import deepcopy
 import json
-from pathlib import Path
 from collections.abc import Iterable, Iterator
+from copy import deepcopy
+from pathlib import Path
 
 from twinhospital.linked.attempt_view import batch_assignments
-from twinhospital.linked.outcomes import classify, StatusClass
 from twinhospital.linked.contracts import digest, runtime_case
 from twinhospital.linked.ed_destination import OPERATION as DISPOSITION_OPERATION
 from twinhospital.linked.emergency import DESIGNS, verified_closure
 from twinhospital.linked.linked_acceptance import attempt_label
+from twinhospital.linked.outcomes import StatusClass, classify
 
 
 def read(path):

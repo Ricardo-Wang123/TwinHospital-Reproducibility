@@ -5,12 +5,12 @@ from copy import deepcopy
 from twinhospital.linked import ed_destination, medication_rationale, soap_visit
 from twinhospital.linked.chart import MAX_PAGE_RECORDS
 from twinhospital.linked.contracts import WorkflowFailure, digest
-from twinhospital.linked.emergency import ENDPOINT, receipt, require
+from twinhospital.linked.emergency import ENDPOINT as ENDPOINT
+from twinhospital.linked.emergency import receipt, require
 from twinhospital.linked.formulary_search import PAGE_SIZE, terms
-from twinhospital.linked.scenario_design import EMERGENCY_V3
 from twinhospital.linked.native_readback import VALID_SIGNED_REQUEST_STATES
+from twinhospital.linked.scenario_design import EMERGENCY_V3
 from twinhospital.linked.technical_attempts import TechnicalWorkflowFailure
-
 
 V3_FORMULARY_REQUEST_LIMIT = 12
 DECISIONS = frozenset({"propose_medication_names", "sign_medication_names", "review_medication_names"})
@@ -222,7 +222,7 @@ def response_errors(observation, response):
             for row in rows
         ):
             return [
-                "Sign one of your submitted medication rows for each selected name with its original binding and evidence."
+                "Sign one of your submitted medication rows for each selected name with its original binding and evidence."  # noqa: E501
             ]
     kept = correction.get("preserve_problem_ids") or {}
     rebound = [

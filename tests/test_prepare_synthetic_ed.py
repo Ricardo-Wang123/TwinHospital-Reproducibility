@@ -1,8 +1,10 @@
 """The fictional ED case runs through emergency-v3 and its catalogues agree with each other."""
 
-from copy import deepcopy
 import json
+from copy import deepcopy
 
+from test_medication_names import MODELS
+from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, profile_for, soap_runner, visit_order_holds
 from twinhospital.handoff import prepare_synthetic_ed as fictional
 from twinhospital.handoff.prescription_reference import PrescriptionReference, catalogue_keys
 from twinhospital.linked import soap_visit
@@ -12,9 +14,6 @@ from twinhospital.linked.formulary_search import directory_for_case
 from twinhospital.linked.linked_acceptance import linked_profiles
 from twinhospital.linked.run_batch import validate_diagnosis_mapping
 from twinhospital.linked.scenario_design import EMERGENCY_V3, execution_checks
-
-from test_medication_names import MODELS
-from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, profile_for, soap_runner, visit_order_holds
 
 
 def read(path):

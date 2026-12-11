@@ -3,8 +3,8 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import shutil
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from twinhospital.linked.contracts import digest, runtime_case

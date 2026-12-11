@@ -1,17 +1,16 @@
 """Provision fresh, independent fictional projects without Docker, accounts or live services."""
 
-from twinhospital.paths import DEPLOY_DIR
 import hashlib
 import importlib.util
 import json
 import multiprocessing
 import os
-from pathlib import Path
 import sys
 import time
 
 import pytest
 
+from twinhospital.paths import DEPLOY_DIR
 
 MANAGER = DEPLOY_DIR / "openhis-experiment/manage.py"
 UPSTREAM = """

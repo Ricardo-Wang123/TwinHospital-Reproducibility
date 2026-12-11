@@ -1,10 +1,10 @@
 """Bounded lexical JSON closure normalization, never clinical content repair."""
 
 from __future__ import annotations
-from copy import deepcopy
+
 import hashlib
 import json
-
+from copy import deepcopy
 
 POLICY = {
     "version": "terminal_json_delimiters_and_string_whitespace_v2",
