@@ -38,6 +38,7 @@ class CamelRoleFactory:
     The backend, not this class, owns TLS, credentials, provenance gates,
     max_completion_tokens, retry accounting and the global RMB budget.
     """
+
     def __init__(self, backend_factory):
         self.backend_factory = backend_factory
 
@@ -45,16 +46,23 @@ class CamelRoleFactory:
         validate_role_route(role, model_family)
         from camel.agents import ChatAgent
         from camel.messages import BaseMessage
+
         backend = self.backend_factory(role, model_family)
-        agent = ChatAgent(system_message=BaseMessage.make_assistant_message(
-            role_name=role, content=system_prompt(role)), model=backend)
+        agent = ChatAgent(
+            system_message=BaseMessage.make_assistant_message(role_name=role, content=system_prompt(role)),
+            model=backend,
+        )
 
         class Session:
             last_usage = None
+
             def respond(self, observation):
                 assert_visible(observation)
-                response = agent.step(BaseMessage.make_user_message(
-                    role_name="workflow", content=json.dumps(observation, ensure_ascii=False, allow_nan=False)))
+                response = agent.step(
+                    BaseMessage.make_user_message(
+                        role_name="workflow", content=json.dumps(observation, ensure_ascii=False, allow_nan=False)
+                    )
+                )
                 self.last_usage = deepcopy((getattr(response, "info", None) or {}).get("usage"))
                 text = response.msg.content
                 value = json.loads(text)
@@ -62,4 +70,5 @@ class CamelRoleFactory:
                     raise ValueError("CAMEL response is not a JSON object")
                 assert_visible(value)
                 return value
+
         return Session()

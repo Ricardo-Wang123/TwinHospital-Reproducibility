@@ -4,18 +4,41 @@ Keys use the hospital export's normalized denylist. Clinical treatment content a
 source_event_ids are ordinary visible data; reference labels and credentials are not.
 JSON embedded in a string is inspected without changing its representation.
 """
+
 import json
 import math
 import re
 
 
-FORBIDDEN_VISIBLE = frozenset({
-    "gold", "groundtruth", "diagnosisgroundtruth", "reference", "referencestandard",
-    "hidden", "hiddeninputs", "expectedoutput", "expectedanswer", "correctanswer",
-    "platformoutput", "simulationoutput", "caseresults", "evaluationresults",
-    "label", "labels", "qualified", "answerkey", "expecteddecision", "referenceplan",
-    "apikey", "password", "secret", "token", "authorization",
-})
+FORBIDDEN_VISIBLE = frozenset(
+    {
+        "gold",
+        "groundtruth",
+        "diagnosisgroundtruth",
+        "reference",
+        "referencestandard",
+        "hidden",
+        "hiddeninputs",
+        "expectedoutput",
+        "expectedanswer",
+        "correctanswer",
+        "platformoutput",
+        "simulationoutput",
+        "caseresults",
+        "evaluationresults",
+        "label",
+        "labels",
+        "qualified",
+        "answerkey",
+        "expecteddecision",
+        "referenceplan",
+        "apikey",
+        "password",
+        "secret",
+        "token",
+        "authorization",
+    }
+)
 
 
 def _unique_object(pairs):
@@ -38,8 +61,7 @@ def assert_visible(value):
             if not isinstance(key, str):
                 raise ValueError("visible input keys must be strings")
             normalized = re.sub(r"[^a-z0-9]", "", key.lower())
-            if (normalized in FORBIDDEN_VISIBLE or normalized.endswith("groundtruth")
-                    or normalized.startswith("gold")):
+            if normalized in FORBIDDEN_VISIBLE or normalized.endswith("groundtruth") or normalized.startswith("gold"):
                 raise ValueError("visible input contains a forbidden hidden/reference field")
             assert_visible(item)
     elif isinstance(value, list):

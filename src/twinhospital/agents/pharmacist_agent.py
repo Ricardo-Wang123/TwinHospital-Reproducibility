@@ -26,5 +26,5 @@ PHARMACIST_DECISIONS = (
 
 
 class PharmacistAgent(BaseAgent):
-    role = 'pharmacist'
+    role = "pharmacist"
     instructions = DOSE_HISTORY + PRESCRIPTION_REVIEW + PHARMACIST_DECISIONS

@@ -5,6 +5,7 @@ read evaluator labels, substitute a supplied prescription for consultation, or
 reuse a preconsultation summary as the medical note. Backend evidence is kept
 separate from clinical quality and from the simulated activity clock.
 """
+
 from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -19,17 +20,46 @@ from twinhospital.agents.coordinator import run_visit
 from twinhospital.linked.ed_protocol import INDICATION_POLICY, PROTOCOL, SINGLE_PRESCRIPTION
 from twinhospital.visibility import assert_visible
 from twinhospital.linked.outcomes import AttemptStatus
-from twinhospital.linked.contracts import (TaskCondition, WorkflowFailure, ClinicalDecisionIncomplete,
-                        digest, linked_config_id, runtime_case, validate_prescription)
-from twinhospital.linked.chart import (ED_SCOPE_ERROR, INDEX_ED_SECTIONS, INITIAL_BYTE_LIMIT, MAX_PAGE_RECORDS, NO_MEDICATION_RECORD,
-                    PAGE_BYTE_LIMIT, json_bytes, reported_before)
-from twinhospital.linked.chart_projection import (PROJECTION_POLICY, expand_projected_record, project_history_page, verify_projection,
-                               deduplicate_projected_page, ProjectionBudgetExceeded)
-from twinhospital.linked.response_contracts import (POLICY as RESPONSE_CONTRACT_POLICY, contract_for, shape_errors,
-                                schema_correction_allowed, normalize_structure,
-                                ResponseBoundaryError, assert_response_visible,
-                                empty_prescription_format_error, DOCUMENTATION_ACTIONS,
-                                documentation_sequences, PRIMARY_DIAGNOSIS_ERROR)
+from twinhospital.linked.contracts import (
+    TaskCondition,
+    WorkflowFailure,
+    ClinicalDecisionIncomplete,
+    digest,
+    linked_config_id,
+    runtime_case,
+    validate_prescription,
+)
+from twinhospital.linked.chart import (
+    ED_SCOPE_ERROR,
+    INDEX_ED_SECTIONS,
+    INITIAL_BYTE_LIMIT,
+    MAX_PAGE_RECORDS,
+    NO_MEDICATION_RECORD,
+    PAGE_BYTE_LIMIT,
+    json_bytes,
+    reported_before,
+)
+from twinhospital.linked.chart_projection import (
+    PROJECTION_POLICY,
+    expand_projected_record,
+    project_history_page,
+    verify_projection,
+    deduplicate_projected_page,
+    ProjectionBudgetExceeded,
+)
+from twinhospital.linked.response_contracts import (
+    POLICY as RESPONSE_CONTRACT_POLICY,
+    contract_for,
+    shape_errors,
+    schema_correction_allowed,
+    normalize_structure,
+    ResponseBoundaryError,
+    assert_response_visible,
+    empty_prescription_format_error,
+    DOCUMENTATION_ACTIONS,
+    documentation_sequences,
+    PRIMARY_DIAGNOSIS_ERROR,
+)
 from twinhospital.linked.diagnosis_codes import POLICY as DIAGNOSIS_CODE_POLICY, canonicalize, all_mapped
 from twinhospital.linked.intake import patient_answer, intake_summary, shared_report, shared_report_identity
 from twinhospital.linked import document_fact_verification as document_facts
@@ -37,47 +67,84 @@ from twinhospital.linked.json_boundary import DuplicateJSONKeyError
 from twinhospital.linked.patient_medications import HOME_MEDICATION, PRIOR_MEDICATION, with_medication_memory
 from twinhospital.linked.simulation_scope import POLICY as SIMULATION_SCOPE_POLICY
 from twinhospital.linked.technical_attempts import TechnicalWorkflowFailure
-from twinhospital.linked import ed_allergy_review as allergies, emergency, medication_names, medication_rationale, scenario_design
+from twinhospital.linked import (
+    ed_allergy_review as allergies,
+    emergency,
+    medication_names,
+    medication_rationale,
+    scenario_design,
+)
 from twinhospital.linked import response_contracts, soap_visit
 
 
-DEFAULT_LIMITS = {"preconsult_turns": 10,
-                  "consultation_turns": 10,
-                  "prescription_revisions": 6, "max_note_revisions": 6,
-                  "history_queries_per_phase": 8,
-                  "in_hospital_reconciliation_requests": 2, "reconciliation_turns": 6,
-                  "diagnosis_coding_returns": 2, "care_work_routes": 4}
-DEFAULT_TIMING = {"information_collection": 30,
-                  "diagnostic": 30, "prescription_review": 30,
-                  "prescription_revision": 40,
-                  "documentation": 60, "note_review": 35, "note_rework": 45,
-                  "attestation": 10, "history_lookup": 20, "report_reading": 20,
-                  "prescription_drafting": 40, "prescribing_ai_review": 30,
-                  "brief_documentation": 30, "note_supplementation": 30, "patient_answer": 30}
+DEFAULT_LIMITS = {
+    "preconsult_turns": 10,
+    "consultation_turns": 10,
+    "prescription_revisions": 6,
+    "max_note_revisions": 6,
+    "history_queries_per_phase": 8,
+    "in_hospital_reconciliation_requests": 2,
+    "reconciliation_turns": 6,
+    "diagnosis_coding_returns": 2,
+    "care_work_routes": 4,
+}
+DEFAULT_TIMING = {
+    "information_collection": 30,
+    "diagnostic": 30,
+    "prescription_review": 30,
+    "prescription_revision": 40,
+    "documentation": 60,
+    "note_review": 35,
+    "note_rework": 45,
+    "attestation": 10,
+    "history_lookup": 20,
+    "report_reading": 20,
+    "prescription_drafting": 40,
+    "prescribing_ai_review": 30,
+    "brief_documentation": 30,
+    "note_supplementation": 30,
+    "patient_answer": 30,
+}
 PHYSICIAN_DIALOGUE_PHASES = frozenset({"consultation"})
-EMPTY_MEDICATION_CHECK = {'status': 'verified', 'finding': NO_MEDICATION_RECORD,
-                          'source': 'medication_history', 'quote': NO_MEDICATION_RECORD}
-ED_RECORD_SECTIONS = {'referral_record': 'ed_referral_record', 'examination_record': 'ed_examination_record',
-                      'current_ed_order_record': 'current_ed_medication_activity'}
+EMPTY_MEDICATION_CHECK = {
+    "status": "verified",
+    "finding": NO_MEDICATION_RECORD,
+    "source": "medication_history",
+    "quote": NO_MEDICATION_RECORD,
+}
+ED_RECORD_SECTIONS = {
+    "referral_record": "ed_referral_record",
+    "examination_record": "ed_examination_record",
+    "current_ed_order_record": "current_ed_medication_activity",
+}
 CONSULTATION_DIALOGUE_POLICY = {
     "version": scenario_design.INTAKE_DIALOGUE_VERSION,
     "opening_question": "In your own words, what do you most want help with today?",
 }
 HISTORY_CONTEXT_BYTE_LIMIT = 60_000
-CURRENT_MEASUREMENT_POLICY = {"version": "consultation_entry_panel_v1",
-    "source_section": "current_observations", "available_at": "physician_consultation",
-    "max_records": 20, "max_bytes": 12000, "manual_history_query_budget_consumed": False,
-    "fixed_task_source": "anchor_frozen_view_only", "activity_time": "included_in_consultation_not_separately_calibrated"}
-NOTE_FINALIZATION_POLICY = {
-    'version': 'physician_edit_and_finalize_v1',
-    'instruction': 'The physician reviews the current note and may accept it or return corrected final text. '
-        'An explicit finalized correction is saved, read back and signed without an extra self-review. '
-        'Unknown facts remain unknown. A rejected or unfinalized note is not signed.',
-    'manual_source_serialization_required': False,
+CURRENT_MEASUREMENT_POLICY = {
+    "version": "consultation_entry_panel_v1",
+    "source_section": "current_observations",
+    "available_at": "physician_consultation",
+    "max_records": 20,
+    "max_bytes": 12000,
+    "manual_history_query_budget_consumed": False,
+    "fixed_task_source": "anchor_frozen_view_only",
+    "activity_time": "included_in_consultation_not_separately_calibrated",
 }
-CLINICAL_DISPOSITION_POLICY = {"version": "physician_owned_pending_care_v4_continuation",
-    "continue_documentation": True, "three_task_eligible": False,
-    "no_drug_settlement": True, "preserve_original_disposition": True,
+NOTE_FINALIZATION_POLICY = {
+    "version": "physician_edit_and_finalize_v1",
+    "instruction": "The physician reviews the current note and may accept it or return corrected final text. "
+    "An explicit finalized correction is saved, read back and signed without an extra self-review. "
+    "Unknown facts remain unknown. A rejected or unfinalized note is not signed.",
+    "manual_source_serialization_required": False,
+}
+CLINICAL_DISPOSITION_POLICY = {
+    "version": "physician_owned_pending_care_v4_continuation",
+    "continue_documentation": True,
+    "three_task_eligible": False,
+    "no_drug_settlement": True,
+    "preserve_original_disposition": True,
     "documentation_outcome_independent": True,
     "scope": "actual no-prescription or unsupported care; current complete encounters renew work windows rather than terminate at a revision count",
     "clinical_appropriateness": "not_assessed_outside_programmatic_scope",
@@ -85,7 +152,8 @@ CLINICAL_DISPOSITION_POLICY = {"version": "physician_owned_pending_care_v4_conti
     "pending_care_owner": "same_physician",
     "pending_work_before_terminal_documentation": True,
     "unchanged_evidence_assessment_resampled": False,
-    "pending_assessment": "same physician performs the requested focused work before returning to the selected prescribing condition"}
+    "pending_assessment": "same physician performs the requested focused work before returning to the selected prescribing condition",
+}
 PRESCRIPTION_FOLLOWTHROUGH_POLICY = {
     "version": "physician_owned_care_resolution_v9_current_plan",
     "review_endpoint": "first_submitted_candidate_and_each_subsequent_pharmacist_review",
@@ -103,15 +171,16 @@ PRESCRIPTION_FOLLOWTHROUGH_POLICY = {
     "pending_item": "an unmet prerequisite belongs to the pending care plan until supported, not a resubmitted order for immediate dispensing",
     "initial_no_prescription": "outpatient-v2 preserves the decision and asks the same physician for a concrete next task: assess, ask, query or request medication reconciliation; legacy workflows retain their original reconciliation route",
     "post_review_pending": "unsigned deferred or withheld orders return to the same physician; reassessment preserves prior candidates and reviews and creates a distinct successor order for fresh review",
-    "clinical_appropriateness": "not_assessed_outside_programmatic_scope"}
+    "clinical_appropriateness": "not_assessed_outside_programmatic_scope",
+}
 CONTINUATION_POLICY = {
-    'version': 'same_encounter_continuation_v1',
-    'scope': 'outpatient-v2 complete encounters with close_prescription_loop',
-    'work_windows': 'renewable; cumulative work and all prior decisions are retained',
-    'focused_assessment_owner': 'same_treating_physician',
-    'provider_interruption': 'checkpoint_same_run_and_encounter_then_requeue_at_tail',
-    'completion': 'signed_approved_prescription_locked_note_and_verified_medication_payment',
-    'automatic_approval_or_fact_completion': False,
+    "version": "same_encounter_continuation_v1",
+    "scope": "outpatient-v2 complete encounters with close_prescription_loop",
+    "work_windows": "renewable; cumulative work and all prior decisions are retained",
+    "focused_assessment_owner": "same_treating_physician",
+    "provider_interruption": "checkpoint_same_run_and_encounter_then_requeue_at_tail",
+    "completion": "signed_approved_prescription_locked_note_and_verified_medication_payment",
+    "automatic_approval_or_fact_completion": False,
 }
 
 
@@ -124,159 +193,278 @@ class EDChecksUnresolved(WorkflowFailure):
 
 
 def _response_shape_errors(role, observation, response, earlier_calls=()):
-    if observation.get('scenario_design') == scenario_design.EMERGENCY_V3:
+    if observation.get("scenario_design") == scenario_design.EMERGENCY_V3:
         bounded_errors = response_contracts.v3_output_errors(observation, response)
         if bounded_errors:
             return bounded_errors
-    if 'coding_options' in observation and observation['action'] == 'resolve_diagnosis_coding':
-        if response.get('action') == 'lookup_diagnosis_code':
-            if (observation.get('coding_lookup_allowed')
-                    and set(response) == {'action', 'code', 'system', 'display'}
-                    and all(isinstance(response[k], str) and 0 < len(response[k].strip()) <= limit
-                            for k, limit in (('code', 24), ('system', 96), ('display', 160)))):
+    if "coding_options" in observation and observation["action"] == "resolve_diagnosis_coding":
+        if response.get("action") == "lookup_diagnosis_code":
+            if (
+                observation.get("coding_lookup_allowed")
+                and set(response) == {"action", "code", "system", "display"}
+                and all(
+                    isinstance(response[k], str) and 0 < len(response[k].strip()) <= limit
+                    for k, limit in (("code", 24), ("system", 96), ("display", 160))
+                )
+            ):
                 return []
-            return ['Return a code, declared system and concise search wording for the same diagnosis.']
-        choice = response.get('coding_option')
-        if (response.get('action') == 'coded_diagnoses' and 'coding_option' in response
-                and (choice is None or type(choice) is int and 0 <= choice < len(observation['coding_options']))
-                and isinstance(response.get('reason'), str) and response['reason'].strip()):
+            return ["Return a code, declared system and concise search wording for the same diagnosis."]
+        choice = response.get("coding_option")
+        if (
+            response.get("action") == "coded_diagnoses"
+            and "coding_option" in response
+            and (choice is None or type(choice) is int and 0 <= choice < len(observation["coding_options"]))
+            and isinstance(response.get("reason"), str)
+            and response["reason"].strip()
+        ):
             return []
-        return ['Return a zero-based coding_option from the displayed candidates, or null, with a reason.']
-    if observation.get('formulary_search_required') and response.get('action') != 'search_formulary':
-        return ['Look up the medication you selected in the shared formulary before correcting its code.']
-    if observation.get('formulary_search') and response.get('action') == 'search_formulary':
+        return ["Return a zero-based coding_option from the displayed candidates, or null, with a reason."]
+    if observation.get("formulary_search_required") and response.get("action") != "search_formulary":
+        return ["Look up the medication you selected in the shared formulary before correcting its code."]
+    if observation.get("formulary_search") and response.get("action") == "search_formulary":
         from twinhospital.linked.formulary_search import query_errors
+
         return query_errors(response)
-    if observation['action'] in medication_names.DECISIONS:
+    if observation["action"] in medication_names.DECISIONS:
         return medication_names.response_errors(observation, response)
-    errors=shape_errors(role,observation['action'],response,
-                        fixed_allergy_history=observation.get('fixed_allergy_history', False))
-    if role == 'doctor' and observation.get('ips_on_demand') and response.get('action') == 'read_history':
-        term = response.get('term')
+    errors = shape_errors(
+        role, observation["action"], response, fixed_allergy_history=observation.get("fixed_allergy_history", False)
+    )
+    if role == "doctor" and observation.get("ips_on_demand") and response.get("action") == "read_history":
+        term = response.get("term")
         if not isinstance(term, str) or not term.strip() or len(term) > 128:
-            errors.append('For read_history, supply a nonempty term of at most 128 characters naming the specific missing fact or test.')
-    if observation['action'] in DOCUMENTATION_ACTIONS and isinstance(response.get('content'), dict):
-        references = response['content'].get('source_sequences', [])
+            errors.append(
+                "For read_history, supply a nonempty term of at most 128 characters naming the specific missing fact or test."
+            )
+    if observation["action"] in DOCUMENTATION_ACTIONS and isinstance(response.get("content"), dict):
+        references = response["content"].get("source_sequences", [])
         allowed = documentation_sequences(observation)
         if not isinstance(references, list) or any(type(n) is not int or n not in allowed for n in references):
-            errors.append(f'Use only these dialogue sequence IDs in content.source_sequences: {allowed}. '
-                          'For content based on chart records alone, use an empty list.')
-    if observation.get('sign_decision_required') and (response.get('decision') == 'defer'
-            or response.get('action') == 'defer'):
-        errors.append('Choose signed actions or an explicit no-action decision. Use a specific lookup to resolve available facts.')
-    if response.get('decision') == 'stop_all':
-        if not observation.get('signed_active_order') or observation.get('order_stage') != 'reassessment' or response.get('prescription') not in (None, {'items': []}):
-            errors.append('Stopping all medications requires a signed ED order and an explicit reassessment.')
-    if (observation.get('presigning_requirements') and
-            not (role == 'pharmacist' and observation['action'] == 'review_prescription') and
-            (response.get('action') in {'assessment_complete', 'consultation_complete', 'prescription_draft',
-                                        'prescription_advice', 'prescription_finalized', 'review', 'reconciliation_complete'}
-             or response.get('decision') in {'keep', 'revise', 'stop_all'})
-            and (not isinstance(response.get('outstanding_checks'), list)
-                 or any(not isinstance(q, str) or not q.strip() for q in response['outstanding_checks']))):
-        errors.append('List outstanding_checks as the specific presigning questions, or [] if there are none.')
-    if observation.get('complete_patient_account') and response.get('action') == 'answer':
-        ids = response.get('expressed_fact_ids')
-        expected = {fact['fact_id'] for fact in observation['patient_memory']['patient_facts']}
+            errors.append(
+                f"Use only these dialogue sequence IDs in content.source_sequences: {allowed}. "
+                "For content based on chart records alone, use an empty list."
+            )
+    if observation.get("sign_decision_required") and (
+        response.get("decision") == "defer" or response.get("action") == "defer"
+    ):
+        errors.append(
+            "Choose signed actions or an explicit no-action decision. Use a specific lookup to resolve available facts."
+        )
+    if response.get("decision") == "stop_all":
+        if (
+            not observation.get("signed_active_order")
+            or observation.get("order_stage") != "reassessment"
+            or response.get("prescription") not in (None, {"items": []})
+        ):
+            errors.append("Stopping all medications requires a signed ED order and an explicit reassessment.")
+    if (
+        observation.get("presigning_requirements")
+        and not (role == "pharmacist" and observation["action"] == "review_prescription")
+        and (
+            response.get("action")
+            in {
+                "assessment_complete",
+                "consultation_complete",
+                "prescription_draft",
+                "prescription_advice",
+                "prescription_finalized",
+                "review",
+                "reconciliation_complete",
+            }
+            or response.get("decision") in {"keep", "revise", "stop_all"}
+        )
+        and (
+            not isinstance(response.get("outstanding_checks"), list)
+            or any(not isinstance(q, str) or not q.strip() for q in response["outstanding_checks"])
+        )
+    ):
+        errors.append("List outstanding_checks as the specific presigning questions, or [] if there are none.")
+    if observation.get("complete_patient_account") and response.get("action") == "answer":
+        ids = response.get("expressed_fact_ids")
+        expected = {fact["fact_id"] for fact in observation["patient_memory"]["patient_facts"]}
         if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids) or set(ids) != expected:
-            errors.append('Return all and only the source facts from this patient account with their expressed_fact_ids.')
-    if observation['action'] == 'finalize_note':
-        previous = observation.get('schema_correction', {}).get('previous_invalid_response', {})
-        if previous.get('decision') == 'revise' and (response.get('decision') != 'revise'
-                or (type(previous.get('finalized')) is bool and response.get('finalized') is not previous['finalized'])):
-            errors.append('A format correction must keep the note revision and its explicit signing decision.')
-    if (observation['action'] == 'finalize_note' and observation.get('allergy_updates_to_review')
-            and (response.get('decision') == 'accept' or response.get('finalized') is True)):
-        reviewed = response.get('reviewed_allergy_updates')
-        if (not isinstance(reviewed, list) or not all(isinstance(ref, str) for ref in reviewed)
-                or set(reviewed) != set(observation['allergy_updates_to_review'])):
-            errors.append('Acknowledge all source allergy updates in reviewed_allergy_updates before signing.')
-    if observation.get('required_prescribing_checks') and response.get('decision') in {'keep', 'revise', 'stop_all'}:
-        findings = response.get('check_results')
-        for key in observation['required_prescribing_checks']:
+            errors.append(
+                "Return all and only the source facts from this patient account with their expressed_fact_ids."
+            )
+    if observation["action"] == "finalize_note":
+        previous = observation.get("schema_correction", {}).get("previous_invalid_response", {})
+        if previous.get("decision") == "revise" and (
+            response.get("decision") != "revise"
+            or (type(previous.get("finalized")) is bool and response.get("finalized") is not previous["finalized"])
+        ):
+            errors.append("A format correction must keep the note revision and its explicit signing decision.")
+    if (
+        observation["action"] == "finalize_note"
+        and observation.get("allergy_updates_to_review")
+        and (response.get("decision") == "accept" or response.get("finalized") is True)
+    ):
+        reviewed = response.get("reviewed_allergy_updates")
+        if (
+            not isinstance(reviewed, list)
+            or not all(isinstance(ref, str) for ref in reviewed)
+            or set(reviewed) != set(observation["allergy_updates_to_review"])
+        ):
+            errors.append("Acknowledge all source allergy updates in reviewed_allergy_updates before signing.")
+    if observation.get("required_prescribing_checks") and response.get("decision") in {"keep", "revise", "stop_all"}:
+        findings = response.get("check_results")
+        for key in observation["required_prescribing_checks"]:
             entry = findings.get(key) if isinstance(findings, dict) else None
-            if (not isinstance(entry, dict) or entry.get('status') not in {'verified', 'reviewed_with_limits', 'unresolved'}
-                    or not isinstance(entry.get('finding'), str) or not entry['finding'].strip()):
-                errors.append(f'Report a finding and status for {key}; use unresolved when the fact is unknown.')
-    if (response.get('action') == 'ask' and 'question_recipients' in observation
-            and response.get('recipient') not in observation['question_recipients']):
-        errors.append('For ask, specify recipient from question_recipients.')
-    if observation.get('require_working_assessment') and response.get('action') != 'assessment_complete':
-        errors.append('Complete the working assessment from the reviewed sources and record the remaining unknowns.')
-    if observation.get('require_intake_summary') and response.get('action') != 'summary':
-        errors.append('Summarize the facts elicited so far and preserve the unanswered items.')
-    if observation['action'] == 'review_ed_chart_page' and (
-            type(response.get('page_number')) != int or response['page_number'] != observation['page_number']
-            or not isinstance(response.get('findings'), str) or not response['findings'].strip()):
-        errors.append('Return the supplied page_number and your clinical findings from that page.')
-    if observation.get('source_quote_required') and emergency.review_quote_source(
-            response.get('evidence_quote'), observation, earlier_calls) is None:
-        errors.append('Use a verbatim item from the allergy history on this page.'
-                      if observation.get('required_evidence_section') else
-                      'Use an exact clinical value or short verbatim quote from this source or an already reviewed source.')
-    if observation.get('ed_note_template') and (observation['action'] == 'document' or response.get('decision') == 'revise'):
-        content = response.get('content')
-        if not isinstance(content, dict) or not emergency.soap_sections(content.get('text')):
+            if (
+                not isinstance(entry, dict)
+                or entry.get("status") not in {"verified", "reviewed_with_limits", "unresolved"}
+                or not isinstance(entry.get("finding"), str)
+                or not entry["finding"].strip()
+            ):
+                errors.append(f"Report a finding and status for {key}; use unresolved when the fact is unknown.")
+    if (
+        response.get("action") == "ask"
+        and "question_recipients" in observation
+        and response.get("recipient") not in observation["question_recipients"]
+    ):
+        errors.append("For ask, specify recipient from question_recipients.")
+    if observation.get("require_working_assessment") and response.get("action") != "assessment_complete":
+        errors.append("Complete the working assessment from the reviewed sources and record the remaining unknowns.")
+    if observation.get("require_intake_summary") and response.get("action") != "summary":
+        errors.append("Summarize the facts elicited so far and preserve the unanswered items.")
+    if observation["action"] == "review_ed_chart_page" and (
+        type(response.get("page_number")) != int
+        or response["page_number"] != observation["page_number"]
+        or not isinstance(response.get("findings"), str)
+        or not response["findings"].strip()
+    ):
+        errors.append("Return the supplied page_number and your clinical findings from that page.")
+    if (
+        observation.get("source_quote_required")
+        and emergency.review_quote_source(response.get("evidence_quote"), observation, earlier_calls) is None
+    ):
+        errors.append(
+            "Use a verbatim item from the allergy history on this page."
+            if observation.get("required_evidence_section")
+            else "Use an exact clinical value or short verbatim quote from this source or an already reviewed source."
+        )
+    if observation.get("ed_note_template") and (
+        observation["action"] == "document" or response.get("decision") == "revise"
+    ):
+        content = response.get("content")
+        if not isinstance(content, dict) or not emergency.soap_sections(content.get("text")):
             errors.append(emergency.NOTE_HEADING_ERROR)
-    if observation.get('soa_note_template') and (observation['action'] == 'document' or response.get('decision') == 'revise'):
-        errors.extend(soap_visit.note_errors(response.get('content'), observation['recorded_problems']))
-    note_state = observation.get('ed_note_final_state')
-    if note_state and observation['action'] == 'finalize_note' and (
-            response.get('decision') == 'accept' or response.get('finalized') is True):
-        content = (observation['content'] if response.get('decision') == 'accept' else response.get('content') or {})
-        check = emergency.note_order_disposition_check(content.get('text'), note_state['order_codes'], note_state['disposition'])
-        if any(status != 'match' for status in check.values()):
-            errors.append('Revise the authored Plan so the final ED orders and disposition agree with ed_note_final_state.')
-    if observation.get('encounter_setting') == 'emergency' and observation['action'] == 'resolve_pending_care' and response.get('action') == 'confirm_no_prescription':
-        scope, pending = response.get('decision_scope'), response.get('outstanding_checks')
-        if (scope not in ('entire_ed_visit', 'pending_assessment') or not isinstance(pending, list)
-                or any(not isinstance(check, str) or not check.strip() for check in pending)
-                or (scope == 'entire_ed_visit') != (not pending)):
-            errors.append('Specify decision_scope and outstanding_checks. List the checks for a pending decision.')
-    if (observation.get('available_services', {}).get('await_collected_specimens')
-            and response.get('action') == 'resume_assessment' and type(response.get('await_charted_results')) is not bool):
-        errors.append('For resume_assessment specify await_charted_results as true or false.')
-    if observation['action'] == 'locate_prior_evidence' and not errors:
-        if len(response['queries']) > observation['maximum_queries']:
-            errors.append('Use the stated maximum_queries per request.')
-    if (observation['action'] == 'finalize_prescription' and response.get('decision') == 'accept'
-            and response.get('prescription') != observation.get('candidate_prescription')):
-        errors.append('accept returns the unchanged candidate_prescription; use revise for your changed prescription')
-    if (observation['action'] == 'reassess_ed_prescription' and response.get('decision') == 'keep'
-            and 'signed_order_lines' not in observation
-            and 'prescription' in response and response['prescription'] != observation['initial_prescription']):
-        errors.append('keep retains the exact initial order. Use revise to change it.')
-    if (observation.get('diagnosis_catalogue')
-            and response.get('action')=='consultation_complete'
-            and isinstance(response.get('prescription'),dict)
-            and response['prescription'].get('items')
-            and (not isinstance(response.get('diagnoses'),list) or not response['diagnoses'])):
-        errors.append('A prescription-bearing consultation requires a nonempty structured diagnoses list '
-            'from the supplied catalogue for the assessment you actually made. Do not invent a diagnosis '
-            'or change clinical judgment to satisfy this field; an undetermined assessment may instead '
-            'retain an explicit no-prescription decision and its reason.')
-    if observation.get('source_unavailable_reply') and (response.get('text') != observation['source_unavailable_reply']
-            or response.get('expressed_fact_ids') != []):
-        errors.append('Use the supplied unavailable-source reply and no fact IDs.')
-    if observation.get('encounter_setting') == 'emergency' and response.get('action') in {'assessment_complete','consultation_complete'}:
-        diagnoses = response.get('diagnoses')
-        if diagnoses and (not isinstance(diagnoses, list) or any(not isinstance(d, dict)
-                or type(d.get('primary')) is not bool or d.get('certainty') not in {'working', 'confirmed'} for d in diagnoses)
-                or sum(d['primary'] for d in diagnoses) != 1):
+    if observation.get("soa_note_template") and (
+        observation["action"] == "document" or response.get("decision") == "revise"
+    ):
+        errors.extend(soap_visit.note_errors(response.get("content"), observation["recorded_problems"]))
+    note_state = observation.get("ed_note_final_state")
+    if (
+        note_state
+        and observation["action"] == "finalize_note"
+        and (response.get("decision") == "accept" or response.get("finalized") is True)
+    ):
+        content = observation["content"] if response.get("decision") == "accept" else response.get("content") or {}
+        check = emergency.note_order_disposition_check(
+            content.get("text"), note_state["order_codes"], note_state["disposition"]
+        )
+        if any(status != "match" for status in check.values()):
+            errors.append(
+                "Revise the authored Plan so the final ED orders and disposition agree with ed_note_final_state."
+            )
+    if (
+        observation.get("encounter_setting") == "emergency"
+        and observation["action"] == "resolve_pending_care"
+        and response.get("action") == "confirm_no_prescription"
+    ):
+        scope, pending = response.get("decision_scope"), response.get("outstanding_checks")
+        if (
+            scope not in ("entire_ed_visit", "pending_assessment")
+            or not isinstance(pending, list)
+            or any(not isinstance(check, str) or not check.strip() for check in pending)
+            or (scope == "entire_ed_visit") != (not pending)
+        ):
+            errors.append("Specify decision_scope and outstanding_checks. List the checks for a pending decision.")
+    if (
+        observation.get("available_services", {}).get("await_collected_specimens")
+        and response.get("action") == "resume_assessment"
+        and type(response.get("await_charted_results")) is not bool
+    ):
+        errors.append("For resume_assessment specify await_charted_results as true or false.")
+    if observation["action"] == "locate_prior_evidence" and not errors:
+        if len(response["queries"]) > observation["maximum_queries"]:
+            errors.append("Use the stated maximum_queries per request.")
+    if (
+        observation["action"] == "finalize_prescription"
+        and response.get("decision") == "accept"
+        and response.get("prescription") != observation.get("candidate_prescription")
+    ):
+        errors.append("accept returns the unchanged candidate_prescription; use revise for your changed prescription")
+    if (
+        observation["action"] == "reassess_ed_prescription"
+        and response.get("decision") == "keep"
+        and "signed_order_lines" not in observation
+        and "prescription" in response
+        and response["prescription"] != observation["initial_prescription"]
+    ):
+        errors.append("keep retains the exact initial order. Use revise to change it.")
+    if (
+        observation.get("diagnosis_catalogue")
+        and response.get("action") == "consultation_complete"
+        and isinstance(response.get("prescription"), dict)
+        and response["prescription"].get("items")
+        and (not isinstance(response.get("diagnoses"), list) or not response["diagnoses"])
+    ):
+        errors.append(
+            "A prescription-bearing consultation requires a nonempty structured diagnoses list "
+            "from the supplied catalogue for the assessment you actually made. Do not invent a diagnosis "
+            "or change clinical judgment to satisfy this field; an undetermined assessment may instead "
+            "retain an explicit no-prescription decision and its reason."
+        )
+    if observation.get("source_unavailable_reply") and (
+        response.get("text") != observation["source_unavailable_reply"] or response.get("expressed_fact_ids") != []
+    ):
+        errors.append("Use the supplied unavailable-source reply and no fact IDs.")
+    if observation.get("encounter_setting") == "emergency" and response.get("action") in {
+        "assessment_complete",
+        "consultation_complete",
+    }:
+        diagnoses = response.get("diagnoses")
+        if diagnoses and (
+            not isinstance(diagnoses, list)
+            or any(
+                not isinstance(d, dict)
+                or type(d.get("primary")) is not bool
+                or d.get("certainty") not in {"working", "confirmed"}
+                for d in diagnoses
+            )
+            or sum(d["primary"] for d in diagnoses) != 1
+        ):
             errors.append(PRIMARY_DIAGNOSIS_ERROR)
     return errors
 
 
 class LinkedEncounterRunner:
-    def __init__(self, actor_factory, backend, pprs=None, *, output_dir=None, limits=None,
-                 timing=None, timing_source="constructed_uncalibrated", close_prescription_loop=True,
-                 workflow_policy=None, continuation=None, medication_directory=None,
-                 require_first_signed_medication=False, shared_intake_directory=None, historical_examples=None,
-                 require_final_signed_medication=False, medication_names_only=True,
-                 verify_document_facts=False, scenario_design=None, prescribing_diagnosis=None):
+    def __init__(
+        self,
+        actor_factory,
+        backend,
+        pprs=None,
+        *,
+        output_dir=None,
+        limits=None,
+        timing=None,
+        timing_source="constructed_uncalibrated",
+        close_prescription_loop=True,
+        workflow_policy=None,
+        continuation=None,
+        medication_directory=None,
+        require_first_signed_medication=False,
+        shared_intake_directory=None,
+        historical_examples=None,
+        require_final_signed_medication=False,
+        medication_names_only=True,
+        verify_document_facts=False,
+        scenario_design=None,
+        prescribing_diagnosis=None,
+    ):
         self.factory, self.backend = actor_factory, backend
         if prescribing_diagnosis is not None and prescribing_diagnosis not in soap_visit.PRESCRIBING_DIAGNOSES:
-            raise ValueError('prescribing_diagnosis must be one of ' + ', '.join(soap_visit.PRESCRIBING_DIAGNOSES))
+            raise ValueError("prescribing_diagnosis must be one of " + ", ".join(soap_visit.PRESCRIBING_DIAGNOSES))
         self.prescribing_diagnosis = prescribing_diagnosis
         self.scenario_design = scenario_design or emergency.DESIGN_V3
         self.medication_directory = medication_directory
@@ -287,8 +475,7 @@ class LinkedEncounterRunner:
         if any(type(v) is not int or v < 1 for v in self.limits.values()):
             raise ValueError("interaction/revision/chunk limits must be positive integers")
         self.timing = {**DEFAULT_TIMING, **(timing or {})}
-        if any(isinstance(v, bool) or not isinstance(v, (float, int)) or v < 0
-               for v in self.timing.values()):
+        if any(isinstance(v, bool) or not isinstance(v, (float, int)) or v < 0 for v in self.timing.values()):
             raise ValueError("activity times must be nonnegative numbers")
         self.timing_source = timing_source
         self.close_prescription_loop = bool(close_prescription_loop)
@@ -300,55 +487,65 @@ class LinkedEncounterRunner:
         self.medication_names_only = medication_names_only
         self.verify_document_facts = verify_document_facts
         from twinhospital.linked.campaign import validate_window
+
         self.workflow_policy = validate_window(workflow_policy) if workflow_policy is not None else None
 
     def run_case(self, case, *, run_id, preconsult=None, prescription=None, documentation=None):
         """One real chain using declared workflow conditions and model routes."""
         defaults = scenario_design.baselines()
         conditions = {
-            'preconsult': preconsult or defaults['preconsult'],
-            'prescription': prescription or defaults['prescription'],
-            'documentation': documentation or defaults['documentation'],
+            "preconsult": preconsult or defaults["preconsult"],
+            "prescription": prescription or defaults["prescription"],
+            "documentation": documentation or defaults["documentation"],
         }
         scenario_design.validate_conditions(conditions)
         execution = _Execution(self, case, run_id, linked_config_id(conditions))
         execution.scenario_conditions = conditions
-        execution.result['scenario_design'] = execution.design
+        execution.result["scenario_design"] = execution.design
         if execution.soap_order:
-            execution.result.update(prescribing_diagnosis=execution.prescribing_diagnosis,
-                                    soap_visit_policy=soap_visit.POLICY)
-        execution.result['note_review_policy'] = {
-            'version': NOTE_FINALIZATION_POLICY['version'],
-            'context_policy': deepcopy(NOTE_FINALIZATION_POLICY),
-            'revision_window_size': self.limits['max_note_revisions'],
-            'work_windows_renewable': execution.continuous,
-            'attestation_requires_physician_confirmation': True,
-            'edited_finalization_without_extra_self_review': True,
+            execution.result.update(
+                prescribing_diagnosis=execution.prescribing_diagnosis, soap_visit_policy=soap_visit.POLICY
+            )
+        execution.result["note_review_policy"] = {
+            "version": NOTE_FINALIZATION_POLICY["version"],
+            "context_policy": deepcopy(NOTE_FINALIZATION_POLICY),
+            "revision_window_size": self.limits["max_note_revisions"],
+            "work_windows_renewable": execution.continuous,
+            "attestation_requires_physician_confirmation": True,
+            "edited_finalization_without_extra_self_review": True,
         }
-        execution.result['continuation_policy'] = deepcopy(CONTINUATION_POLICY)
+        execution.result["continuation_policy"] = deepcopy(CONTINUATION_POLICY)
         if execution.emergency:
             endpoint = medication_names.ENDPOINT if execution.medication_names_only else emergency.ENDPOINT
-            execution.result['simulation_scope_policy'].update({
-                'business_completion': endpoint,
-                'scope': 'Independent care simulation for a recorded ED encounter.',
-                'current_observations': 'Use the recorded triage measurements, ED workup and released '
-                    'laboratory results at their stated times. An order for a test supplies no test finding.',
-                'historical_observations': 'Prior visits and their results retain their original dates. '
-                    'Consult the chart for relevant evidence when a current decision requires it.'})
-            execution.result['continuation_policy'] = dict(emergency.WORK_POLICY)
-            execution.result['native_registration_class'] = 'AMB'
-            execution.result['source_patient_report'] = execution.case['patient_initial'].get('interview_source')
-            if execution.result['source_patient_report'] == 'unrecorded':
-                execution.result['clinical_quality']['patient_report_agreement'] = 'not_assessable'
-            execution.result['simulation_scope_policy']['patient_reports'] = (
-                'Use documented patient-reported facts only. A missing interview supplies no symptom evidence.')
-            follow = execution.result.get('prescription_followthrough_policy')
+            execution.result["simulation_scope_policy"].update(
+                {
+                    "business_completion": endpoint,
+                    "scope": "Independent care simulation for a recorded ED encounter.",
+                    "current_observations": "Use the recorded triage measurements, ED workup and released "
+                    "laboratory results at their stated times. An order for a test supplies no test finding.",
+                    "historical_observations": "Prior visits and their results retain their original dates. "
+                    "Consult the chart for relevant evidence when a current decision requires it.",
+                }
+            )
+            execution.result["continuation_policy"] = dict(emergency.WORK_POLICY)
+            execution.result["native_registration_class"] = "AMB"
+            execution.result["source_patient_report"] = execution.case["patient_initial"].get("interview_source")
+            if execution.result["source_patient_report"] == "unrecorded":
+                execution.result["clinical_quality"]["patient_report_agreement"] = "not_assessable"
+            execution.result["simulation_scope_policy"]["patient_reports"] = (
+                "Use documented patient-reported facts only. A missing interview supplies no symptom evidence."
+            )
+            follow = execution.result.get("prescription_followthrough_policy")
             if follow:
-                follow.update(success=endpoint, unresolved_end='ED clinical work remains incomplete',
-                              followup_budgets=emergency.WORK_POLICY['clinical_work'])
+                follow.update(
+                    success=endpoint,
+                    unresolved_end="ED clinical work remains incomplete",
+                    followup_budgets=emergency.WORK_POLICY["clinical_work"],
+                )
+
         def visit():
-            if execution.emergency and self.shared_intake_directory and conditions['preconsult'].model_family:
-                execution.prepare_shared_intake(conditions['preconsult'].model_family)
+            if execution.emergency and self.shared_intake_directory and conditions["preconsult"].model_family:
+                execution.prepare_shared_intake(conditions["preconsult"].model_family)
             return run_visit(execution, conditions)
 
         return execution.execute(
@@ -361,81 +558,106 @@ class _Execution:
     def __init__(self, runner, case, run_id, config_id):
         self.runner, self.case = runner, runtime_case(case)
         self.patient_statement_facts = {}
-        self.medication_directory = runner.medication_directory if 'formulary_directory' in self.case else None
-        if 'formulary_directory' in self.case and (
-                self.medication_directory is None or self.medication_directory.descriptor != self.case['formulary_directory']):
-            raise ValueError('This encounter requires its frozen medication directory')
+        self.medication_directory = runner.medication_directory if "formulary_directory" in self.case else None
+        if "formulary_directory" in self.case and (
+            self.medication_directory is None
+            or self.medication_directory.descriptor != self.case["formulary_directory"]
+        ):
+            raise ValueError("This encounter requires its frozen medication directory")
         self.emergency = self.case.get("encounter_setting") == "emergency"
-        self.design = scenario_design.design_for(self.case, getattr(runner, 'scenario_design', None))
-        requested = getattr(runner, 'scenario_design', None)
+        self.design = scenario_design.design_for(self.case, getattr(runner, "scenario_design", None))
+        requested = getattr(runner, "scenario_design", None)
         if requested is not None and requested != self.design:
-            raise ValueError('The case setting does not support the requested scenario design')
-        if self.emergency and self.case['data_kind'] == 'mimic_derived':
-            if self.medication_directory is None or self.case.get('formulary'):
-                raise ValueError('MIMIC ED cases use the shared source medication directory for prescribing.')
+            raise ValueError("The case setting does not support the requested scenario design")
+        if self.emergency and self.case["data_kind"] == "mimic_derived":
+            if self.medication_directory is None or self.case.get("formulary"):
+                raise ValueError("MIMIC ED cases use the shared source medication directory for prescribing.")
             self.medication_directory.require_mimic_products()
-        self.patient_memory = self.case['patient_initial']
+        self.patient_memory = self.case["patient_initial"]
         if self.emergency:
             self.patient_memory = emergency.patient_account(self.patient_memory)
-            if self.case['data_kind'] == 'mimic_derived':
+            if self.case["data_kind"] == "mimic_derived":
                 self.patient_memory = with_medication_memory(
-                    self.case['case_id'], self.patient_memory, self.case['his_initial'])
+                    self.case["case_id"], self.patient_memory, self.case["his_initial"]
+                )
         self.ed_review = {}
         # emergency-v2: the ED results released so far, shown with their values (soap_visit.release_results).
         self.ed_results = {}
         self.ed_prescribing_phase = "presentation"
-        time_basis = self.case['his_initial'].get('time_basis', {})
-        self.ed_checkpoints = list(time_basis.get('ed_order_checkpoints', []))
-        self.single_prescription = time_basis.get('ed_prescribing_schedule') == SINGLE_PRESCRIPTION
+        time_basis = self.case["his_initial"].get("time_basis", {})
+        self.ed_checkpoints = list(time_basis.get("ed_order_checkpoints", []))
+        self.single_prescription = time_basis.get("ed_prescribing_schedule") == SINGLE_PRESCRIPTION
         self.medication_names_only = runner.medication_names_only
         self.longitudinal_allergy = (
-            self.case['patient_initial'].get('allergy_history_policy') == allergies.LONGITUDINAL_POLICY)
+            self.case["patient_initial"].get("allergy_history_policy") == allergies.LONGITUDINAL_POLICY
+        )
         self.allergy_disclosed = set()
         if self.single_prescription and len(self.ed_checkpoints) != 1:
-            raise ValueError('A single-prescription case must have exactly one prescribing checkpoint')
+            raise ValueError("A single-prescription case must have exactly one prescribing checkpoint")
         if self.medication_names_only and (
-                not self.emergency or not self.single_prescription or self.medication_directory is None
-                or not runner.close_prescription_loop or not self.case.get('ed_prescribing_target')):
-            raise ValueError('Medication-name runs require an aligned ED case, a primary diagnosis and a shared catalogue')
+            not self.emergency
+            or not self.single_prescription
+            or self.medication_directory is None
+            or not runner.close_prescription_loop
+            or not self.case.get("ed_prescribing_target")
+        ):
+            raise ValueError(
+                "Medication-name runs require an aligned ED case, a primary diagnosis and a shared catalogue"
+            )
         self.soap_order = self.design in scenario_design.SOAP_DESIGNS
-        self.prescribing_diagnosis = getattr(runner, 'prescribing_diagnosis', None) or soap_visit.DEFAULT_PRESCRIBING_DIAGNOSIS
+        self.prescribing_diagnosis = (
+            getattr(runner, "prescribing_diagnosis", None) or soap_visit.DEFAULT_PRESCRIBING_DIAGNOSIS
+        )
         if self.soap_order and not (self.medication_names_only and self.prescribing_required):
-            raise ValueError(f'{self.design} runs sign medication names in a single-prescription ED case')
-        order_protocol = time_basis.get('ed_order_action_protocol')
+            raise ValueError(f"{self.design} runs sign medication names in a single-prescription ED case")
+        order_protocol = time_basis.get("ed_order_action_protocol")
         self.primary_treatment_only = order_protocol == PROTOCOL
-        self.post_signature_review = self.primary_treatment_only and time_basis.get('ed_pharmacy_review') == 'post_signature_review_v1'
-        self.independent_order_actions = order_protocol in ('independent_order_actions_v1', PROTOCOL)
+        self.post_signature_review = (
+            self.primary_treatment_only and time_basis.get("ed_pharmacy_review") == "post_signature_review_v1"
+        )
+        self.independent_order_actions = order_protocol in ("independent_order_actions_v1", PROTOCOL)
         if not self.ed_checkpoints:
-            boundaries = time_basis.get('ed_decision_offsets_hours', {})
-            for wave in ('presentation', 'reassessment'):
+            boundaries = time_basis.get("ed_decision_offsets_hours", {})
+            for wave in ("presentation", "reassessment"):
                 if wave in boundaries:
                     seconds = round(3600 * boundaries[wave])
-                    if not self.ed_checkpoints or self.ed_checkpoints[-1]['decision_seconds'] != seconds:
-                        self.ed_checkpoints.append({'decision_seconds': seconds, 'release_before_seconds':
-                            round(3600 * boundaries.get(wave + '_release_before', boundaries[wave]))})
+                    if not self.ed_checkpoints or self.ed_checkpoints[-1]["decision_seconds"] != seconds:
+                        self.ed_checkpoints.append(
+                            {
+                                "decision_seconds": seconds,
+                                "release_before_seconds": round(
+                                    3600 * boundaries.get(wave + "_release_before", boundaries[wave])
+                                ),
+                            }
+                        )
         self.ed_checkpoint_index = 0
         self.ed_reviewed_refs = set()
         self.ed_prescribing_replies = {}
         self.ed_report_rows = {}
         self.ed_questions = dict(emergency.PRESCRIBING_CHECKS)
         if self.single_prescription:
-            self.ed_questions.pop('allergies')
+            self.ed_questions.pop("allergies")
         self.ed_checked_questions = {}
         self.ed_checked_order = None
         if not isinstance(run_id, str) or not run_id:
             raise ValueError("run_id required")
-        self.context = {"case_id": self.case["case_id"], "run_id": run_id, "config_id": config_id,
-                        "patient_id": None, "encounter_id": None}
+        self.context = {
+            "case_id": self.case["case_id"],
+            "run_id": run_id,
+            "config_id": config_id,
+            "patient_id": None,
+            "encounter_id": None,
+        }
         self.prefix = "th_" + digest(self.context)[:22]
-        self.clock_origin=time.monotonic()
-        self.clock_id='workflow_'+uuid.uuid4().hex
+        self.clock_origin = time.monotonic()
+        self.clock_id = "workflow_" + uuid.uuid4().hex
         if runner.continuation:
             self.clock_origin = runner.continuation.clock_origin
-            self.clock_id = 'workflow_' + digest([run_id, runner.continuation.data['started_at']])[:24]
-        self.request_sequence=0
+            self.clock_id = "workflow_" + digest([run_id, runner.continuation.data["started_at"]])[:24]
+        self.request_sequence = 0
         self.clinical_disposition = None
         self.pending_clinical_work = None
-        self.activity_stage = 'preconsult'
+        self.activity_stage = "preconsult"
         self.clinical_work_evidence = set()
         self.work_windows = {}
         self.consultation_interactions_used = 0
@@ -443,7 +665,9 @@ class _Execution:
         if self.directory is not None:
             # Reserve before any model or native write. A reused run ID must not
             # spend tokens or duplicate business actions before discovering a collision.
-            self.directory.mkdir(parents=True, exist_ok=bool(runner.continuation and runner.continuation.resuming), mode=0o700)
+            self.directory.mkdir(
+                parents=True, exist_ok=bool(runner.continuation and runner.continuation.resuming), mode=0o700
+            )
         self.sessions, self.transcript, self.activities, self.events, self.calls = {}, [], [], [], []
         self.history, self.handoff, self.consultation_record = None, None, None
         self.history_query_counts = {}
@@ -457,71 +681,95 @@ class _Execution:
         self.shared_intake_report = None
         self.note_state = None
         self.note_review_history = []
-        self.result = {"schema_version": "twinhospital.linked.run/1", **self.context,
-                       "group": self.case.get("group"), "data_kind": self.case["data_kind"],
-                       "split": self.case.get("split"), "status": AttemptStatus.RUNNING.value, "started_at": _utc(),
-                       "input_hash": digest(self.case), "artifacts": {}, "stage_inputs": {},
-                       "clinical_quality": {"status": "not_assessed_outside_programmatic_scope"},
-                       "timing_source": runner.timing_source, "native_complete": False,
-                       "workflow_clock_id":self.clock_id,
-                       "clock_policy":{"version":"monotonic_workflow_observations_v1",
-                           "scope":"Observed elapsed time only; no formal deadline is inferred."},
-                       "current_measurement_policy": deepcopy(CURRENT_MEASUREMENT_POLICY),
-                       "simulation_scope_policy": deepcopy(SIMULATION_SCOPE_POLICY),
-                       "response_contract_policy": deepcopy(RESPONSE_CONTRACT_POLICY),
-                       "diagnosis_code_policy": deepcopy(DIAGNOSIS_CODE_POLICY),
-                       "clinical_disposition_policy": deepcopy(CLINICAL_DISPOSITION_POLICY),
-                       "prescription_followthrough_policy": deepcopy(PRESCRIPTION_FOLLOWTHROUGH_POLICY)
-                            if runner.close_prescription_loop else None,
-                       "history_access_policy": {"queries_per_physician_phase": runner.limits["history_queries_per_phase"],
-                            "invalid_request_policy": "return_validation_feedback_consuming_existing_query_budget_v1",
-                            "initial_byte_limit": INITIAL_BYTE_LIMIT, "page_byte_limit": PAGE_BYTE_LIMIT,
-                            "visible_history_byte_limit": HISTORY_CONTEXT_BYTE_LIMIT,
-                            "extra_reviewer_queries": False,
-                            "projection_version": PROJECTION_POLICY["version"],
-                            "projection_policy_hash": digest(PROJECTION_POLICY),
-                            "raw_pages_retained_privately": True,
-                            "duplicate_policy": "identical_stable_reference_and_expanded_clinical_values"},
-                       "backend": type(runner.backend).__name__}
+        self.result = {
+            "schema_version": "twinhospital.linked.run/1",
+            **self.context,
+            "group": self.case.get("group"),
+            "data_kind": self.case["data_kind"],
+            "split": self.case.get("split"),
+            "status": AttemptStatus.RUNNING.value,
+            "started_at": _utc(),
+            "input_hash": digest(self.case),
+            "artifacts": {},
+            "stage_inputs": {},
+            "clinical_quality": {"status": "not_assessed_outside_programmatic_scope"},
+            "timing_source": runner.timing_source,
+            "native_complete": False,
+            "workflow_clock_id": self.clock_id,
+            "clock_policy": {
+                "version": "monotonic_workflow_observations_v1",
+                "scope": "Observed elapsed time only; no formal deadline is inferred.",
+            },
+            "current_measurement_policy": deepcopy(CURRENT_MEASUREMENT_POLICY),
+            "simulation_scope_policy": deepcopy(SIMULATION_SCOPE_POLICY),
+            "response_contract_policy": deepcopy(RESPONSE_CONTRACT_POLICY),
+            "diagnosis_code_policy": deepcopy(DIAGNOSIS_CODE_POLICY),
+            "clinical_disposition_policy": deepcopy(CLINICAL_DISPOSITION_POLICY),
+            "prescription_followthrough_policy": deepcopy(PRESCRIPTION_FOLLOWTHROUGH_POLICY)
+            if runner.close_prescription_loop
+            else None,
+            "history_access_policy": {
+                "queries_per_physician_phase": runner.limits["history_queries_per_phase"],
+                "invalid_request_policy": "return_validation_feedback_consuming_existing_query_budget_v1",
+                "initial_byte_limit": INITIAL_BYTE_LIMIT,
+                "page_byte_limit": PAGE_BYTE_LIMIT,
+                "visible_history_byte_limit": HISTORY_CONTEXT_BYTE_LIMIT,
+                "extra_reviewer_queries": False,
+                "projection_version": PROJECTION_POLICY["version"],
+                "projection_policy_hash": digest(PROJECTION_POLICY),
+                "raw_pages_retained_privately": True,
+                "duplicate_policy": "identical_stable_reference_and_expanded_clinical_values",
+            },
+            "backend": type(runner.backend).__name__,
+        }
         if runner.verify_document_facts:
-            self.result['document_fact_verification_policy'] = document_facts.POLICY
+            self.result["document_fact_verification_policy"] = document_facts.POLICY
         if self.medication_names_only:
-            self.result.update(medication_names_only=True,
-                               medication_name_directory=self.medication_directory.descriptor)
+            self.result.update(
+                medication_names_only=True, medication_name_directory=self.medication_directory.descriptor
+            )
         if runner.workflow_policy is not None:
-            self.result['workflow_policy_hash'] = digest(runner.workflow_policy)
-            self.result['clock_policy'] = {
-                'version': 'prospective_workflow_observation_v1',
-                'scope': 'Frozen observation deadline; all late effects and final disposition are retained.',
-                'late_outcomes': runner.workflow_policy['late_outcomes']}
+            self.result["workflow_policy_hash"] = digest(runner.workflow_policy)
+            self.result["clock_policy"] = {
+                "version": "prospective_workflow_observation_v1",
+                "scope": "Frozen observation deadline; all late effects and final disposition are retained.",
+                "late_outcomes": runner.workflow_policy["late_outcomes"],
+            }
         if self.prescribing_required:
-            self.result['ed_prescribing_task'] = 'select_and_sign_regimen'
+            self.result["ed_prescribing_task"] = "select_and_sign_regimen"
             if self.single_prescription:
-                self.result['ed_prescribing_schedule'] = SINGLE_PRESCRIPTION
+                self.result["ed_prescribing_schedule"] = SINGLE_PRESCRIPTION
             if self.first_medication_required:
-                self.result['ed_initial_signature_requires_medication'] = True
+                self.result["ed_initial_signature_requires_medication"] = True
             if self.independent_order_actions:
-                self.result['ed_order_indication_policy'] = INDICATION_POLICY
-                self.result['ed_signed_treatment_reasons'] = not self.primary_treatment_only
+                self.result["ed_order_indication_policy"] = INDICATION_POLICY
+                self.result["ed_signed_treatment_reasons"] = not self.primary_treatment_only
                 if self.primary_treatment_only:
-                    self.result['ed_treatment_review_protocol'] = PROTOCOL
+                    self.result["ed_treatment_review_protocol"] = PROTOCOL
                 if self.post_signature_review:
-                    self.result['ed_pharmacy_review'] = time_basis['ed_pharmacy_review']
-                    if self.single_prescription or getattr(runner, 'require_final_signed_medication', False):
-                        self.result['ed_final_signature_requires_active_medication'] = True
-            self.result['clinical_disposition_policy'] = {
-                'scope': 'Medication-treated ED encounters',
-                'unsigned_prescription': 'pending_with_original_physician',
-                'prescribing_checks': emergency.PRESCRIBING_CHECK_POLICY,
-                'completion': 'reviewed_signed_order_and_locked_ed_note_with_disposition'}
+                    self.result["ed_pharmacy_review"] = time_basis["ed_pharmacy_review"]
+                    if self.single_prescription or getattr(runner, "require_final_signed_medication", False):
+                        self.result["ed_final_signature_requires_active_medication"] = True
+            self.result["clinical_disposition_policy"] = {
+                "scope": "Medication-treated ED encounters",
+                "unsigned_prescription": "pending_with_original_physician",
+                "prescribing_checks": emergency.PRESCRIBING_CHECK_POLICY,
+                "completion": "reviewed_signed_order_and_locked_ed_note_with_disposition",
+            }
         if runner.continuation:
-            self.result['started_at'] = runner.continuation.data['started_at']
+            self.result["started_at"] = runner.continuation.data["started_at"]
 
     def event(self, kind, **fields):
-        row = {"sequence": len(self.events) + 1, "occurred_at": _utc(),
-               **self.context, "event": kind, **deepcopy(fields),
-               'execution_segment': self.runner.continuation.data['segments'] if self.runner.continuation else 1,
-               "clock_id":self.clock_id,"elapsed_seconds":time.monotonic()-self.clock_origin}
+        row = {
+            "sequence": len(self.events) + 1,
+            "occurred_at": _utc(),
+            **self.context,
+            "event": kind,
+            **deepcopy(fields),
+            "execution_segment": self.runner.continuation.data["segments"] if self.runner.continuation else 1,
+            "clock_id": self.clock_id,
+            "elapsed_seconds": time.monotonic() - self.clock_origin,
+        }
         replayed = False
         if self.runner.continuation:
             row, replayed = self.runner.continuation.observe_event(row)
@@ -529,15 +777,16 @@ class _Execution:
         if not replayed:
             self.journal("events.jsonl", row)
         from twinhospital.linked.workflow_events import observe_event, update_resolutions
-        issue = observe_event(row, self.events, self.result['artifacts'])
+
+        issue = observe_event(row, self.events, self.result["artifacts"])
         if issue is not None:
-            self.result.setdefault('workflow_issues', []).append(issue)
+            self.result.setdefault("workflow_issues", []).append(issue)
             if not replayed:
-                self.journal('workflow_issues.jsonl', issue)
-        changes = update_resolutions(row, self.result.get('workflow_issues', []))
+                self.journal("workflow_issues.jsonl", issue)
+        changes = update_resolutions(row, self.result.get("workflow_issues", []))
         if not replayed:
             for change in changes:
-                self.journal('workflow_issues.jsonl', change)
+                self.journal("workflow_issues.jsonl", change)
 
     def observation_time(self, key):
         return self.runner.continuation.timestamp(key) if self.runner.continuation else _utc()
@@ -549,8 +798,11 @@ class _Execution:
     @property
     def prescribing_required(self):
         policy = self.runner.workflow_policy
-        return (self.emergency and self.runner.close_prescription_loop and
-                (policy is None or policy.get('ed_prescribing_task') == 'select_and_sign_regimen'))
+        return (
+            self.emergency
+            and self.runner.close_prescription_loop
+            and (policy is None or policy.get("ed_prescribing_task") == "select_and_sign_regimen")
+        )
 
     @property
     def ed_source_review_required(self):
@@ -562,13 +814,16 @@ class _Execution:
 
     @property
     def first_medication_required(self):
-        return (self.prescribing_required and self.independent_order_actions and
-                getattr(self.runner, 'require_first_signed_medication', False) is True)
+        return (
+            self.prescribing_required
+            and self.independent_order_actions
+            and getattr(self.runner, "require_first_signed_medication", False) is True
+        )
 
     @property
     def ed_prescription_signed(self):
         state = self.prescription_business_state or {}
-        return state.get('status') == 'signed' and state.get('readback_verified') is True
+        return state.get("status") == "signed" and state.get("readback_verified") is True
 
     def work_limit(self, name, used=0, *, scope=None):
         initial = self.runner.limits[name]
@@ -579,8 +834,14 @@ class _Execution:
         if used >= bound:
             bound = (used // initial + 1) * initial
             self.work_windows[key] = bound
-            self.event('work_window_extended', work_type=name, phase=scope,
-                       cumulative_used=used, window_size=initial, allocated_through=bound)
+            self.event(
+                "work_window_extended",
+                work_type=name,
+                phase=scope,
+                cumulative_used=used,
+                window_size=initial,
+                allocated_through=bound,
+            )
         return bound
 
     def work_steps(self, name, *, scope=None):
@@ -601,294 +862,403 @@ class _Execution:
 
     def activity(self, role, kind):
         seconds = self.runner.timing[kind]
-        self.activities.append({"activity_id": f"{self.prefix}:activity:{len(self.activities)+1}",
-                                **self.context, "role": role, "stage": self.activity_stage, "activity_type": kind,
-                                "active_seconds": seconds, "timing_source": self.runner.timing_source})
+        self.activities.append(
+            {
+                "activity_id": f"{self.prefix}:activity:{len(self.activities) + 1}",
+                **self.context,
+                "role": role,
+                "stage": self.activity_stage,
+                "activity_type": kind,
+                "active_seconds": seconds,
+                "timing_source": self.runner.timing_source,
+            }
+        )
 
     def respond(self, role, observation, *, phase, family=None):
         return self.role_response(role, observation, phase=phase, family=family)
 
     def ed_decision_hours(self, stage):
         if self.ed_checkpoints:
-            if stage == 'presentation' and not self.single_prescription:
-                return self.ed_checkpoints[0]['decision_seconds'] / 3600
-            if stage == 'reassessment' and self.ed_prescribing_phase == 'reassessment':
-                return self.ed_checkpoints[self.ed_checkpoint_index]['decision_seconds'] / 3600
-        return self.case['his_initial'].get('time_basis', {}).get('ed_decision_offsets_hours', {}).get(stage)
+            if stage == "presentation" and not self.single_prescription:
+                return self.ed_checkpoints[0]["decision_seconds"] / 3600
+            if stage == "reassessment" and self.ed_prescribing_phase == "reassessment":
+                return self.ed_checkpoints[self.ed_checkpoint_index]["decision_seconds"] / 3600
+        return self.case["his_initial"].get("time_basis", {}).get("ed_decision_offsets_hours", {}).get(stage)
 
     def role_response(self, role, observation, *, phase, family=None):
         contract = contract_for(role, observation.get("action"))
-        base = {**deepcopy(observation), "required_response": {"format": "json_object",
-                    "shape_description": "Required response: " + contract["required_response"]},
-                "allowed_response_actions": contract.get("response_actions", []),
-                "allowed_decisions": contract.get("allowed_decisions", []),
-                "response_contract_version": RESPONSE_CONTRACT_POLICY["version"]}
+        base = {
+            **deepcopy(observation),
+            "required_response": {
+                "format": "json_object",
+                "shape_description": "Required response: " + contract["required_response"],
+            },
+            "allowed_response_actions": contract.get("response_actions", []),
+            "allowed_decisions": contract.get("allowed_decisions", []),
+            "response_contract_version": RESPONSE_CONTRACT_POLICY["version"],
+        }
         if self.design == scenario_design.EMERGENCY_V3:
-            base['scenario_design'] = self.design
-        if role == 'doctor' and self.ips_on_demand:
-            base['ips_on_demand'] = True
-            if base.get('opening_summary'):
-                base['required_response']['shape_description'] = (
-                    "Read the verified IPS and return only {action:'report_read'}.")
-            elif base['action'] in {'consult', 'assess', 'reassess_ed_prescription', 'revise_prescription',
-                                    'locate_ed_prescribing_source', 'decide_ed_disposition', 'document',
-                                    'finalize_note', 'propose_medication_names', 'sign_medication_names',
-                                    'interview', 'record_diagnosis'}:
-                base['evidence_use'] = (
-                    'Use the opening IPS as trusted evidence. Search the current chart with a specific term '
-                    'only when a missing fact could affect your decision. Use a patient question for things '
-                    'the patient can report. In the assessment, decision reason and medication rationale '
-                    'label the basis as IPS, patient report or original chart search. If a real search returned '
-                    'no match, record the searched term and that the fact remains unknown. Use the other '
-                    'available evidence for your current decision.')
-                base['chart_search_receipts'] = self.chart_search_receipts()
-        if self.longitudinal_allergy and role == 'doctor' and base['action'] in {'assess', 'consult', 'record_diagnosis'}:
-            base['fixed_allergy_history'] = True
-            base['required_response']['shape_description'] = base['required_response']['shape_description'].replace(
-                ",allergy_assessment:{status:'none_known'|'allergy_reported'|'unable_to_ascertain',basis:string}", '')
-            base['required_response']['shape_description'] += (
-                ' The fixed chart and the conversation supply allergy history. Incorporate it where clinically relevant.')
-        if observation.get('require_working_assessment'):
-            base['allowed_response_actions'] = ['assessment_complete']
-            base['required_response']['shape_description'] += (
-                ' A repeated request added no information. Use the evidence and reading receipts already available. '
-                'Record a working assessment now, preserving gaps. Ask treatment-specific questions at prescribing.')
-        if observation.get('require_medication_name_decision'):
-            base['allowed_response_actions'] = ['sign_medication_names']
-            base['required_response']['shape_description'] = (
-                'Keep unknown facts unknown. Sign your own nonempty list of exact catalogue names '
-                'from the returned entries. Search the formulary if needed. The clinical inquiry is closed.')
-        if observation.get('require_intake_summary'):
-            base['allowed_response_actions'] = ['summary']
-            base['required_response']['shape_description'] += (
-                ' Summarize the elicited facts. The repeated question was unanswered. Keep it unresolved.')
+            base["scenario_design"] = self.design
+        if role == "doctor" and self.ips_on_demand:
+            base["ips_on_demand"] = True
+            if base.get("opening_summary"):
+                base["required_response"]["shape_description"] = (
+                    "Read the verified IPS and return only {action:'report_read'}."
+                )
+            elif base["action"] in {
+                "consult",
+                "assess",
+                "reassess_ed_prescription",
+                "revise_prescription",
+                "locate_ed_prescribing_source",
+                "decide_ed_disposition",
+                "document",
+                "finalize_note",
+                "propose_medication_names",
+                "sign_medication_names",
+                "interview",
+                "record_diagnosis",
+            }:
+                base["evidence_use"] = (
+                    "Use the opening IPS as trusted evidence. Search the current chart with a specific term "
+                    "only when a missing fact could affect your decision. Use a patient question for things "
+                    "the patient can report. In the assessment, decision reason and medication rationale "
+                    "label the basis as IPS, patient report or original chart search. If a real search returned "
+                    "no match, record the searched term and that the fact remains unknown. Use the other "
+                    "available evidence for your current decision."
+                )
+                base["chart_search_receipts"] = self.chart_search_receipts()
+        if (
+            self.longitudinal_allergy
+            and role == "doctor"
+            and base["action"] in {"assess", "consult", "record_diagnosis"}
+        ):
+            base["fixed_allergy_history"] = True
+            base["required_response"]["shape_description"] = base["required_response"]["shape_description"].replace(
+                ",allergy_assessment:{status:'none_known'|'allergy_reported'|'unable_to_ascertain',basis:string}", ""
+            )
+            base["required_response"]["shape_description"] += (
+                " The fixed chart and the conversation supply allergy history. Incorporate it where clinically relevant."
+            )
+        if observation.get("require_working_assessment"):
+            base["allowed_response_actions"] = ["assessment_complete"]
+            base["required_response"]["shape_description"] += (
+                " A repeated request added no information. Use the evidence and reading receipts already available. "
+                "Record a working assessment now, preserving gaps. Ask treatment-specific questions at prescribing."
+            )
+        if observation.get("require_medication_name_decision"):
+            base["allowed_response_actions"] = ["sign_medication_names"]
+            base["required_response"]["shape_description"] = (
+                "Keep unknown facts unknown. Sign your own nonempty list of exact catalogue names "
+                "from the returned entries. Search the formulary if needed. The clinical inquiry is closed."
+            )
+        if observation.get("require_intake_summary"):
+            base["allowed_response_actions"] = ["summary"]
+            base["required_response"]["shape_description"] += (
+                " Summarize the elicited facts. The repeated question was unanswered. Keep it unresolved."
+            )
         if family is not None and self.post_signature_review:
-            base['artifact_origin'] = 'AI generated for treating physician review'
-        if observation['action'] in DOCUMENTATION_ACTIONS:
-            base['required_response']['shape_description'] += (
-                ' Use the supplied dialogue sequence IDs in content.source_sequences. '
-                'For content based on chart records alone, return source_sequences=[].')
-        if observation.get('source_quote_required'):
-            quote = (' Include evidence_quote with one exact clinical value or a short verbatim phrase '
-                     'copied from this material. Use the original language.')
-            if observation['action'] == 'prepare_consultation':
-                base['required_response']['shape_description'] = (
+            base["artifact_origin"] = "AI generated for treating physician review"
+        if observation["action"] in DOCUMENTATION_ACTIONS:
+            base["required_response"]["shape_description"] += (
+                " Use the supplied dialogue sequence IDs in content.source_sequences. "
+                "For content based on chart records alone, return source_sequences=[]."
+            )
+        if observation.get("source_quote_required"):
+            quote = (
+                " Include evidence_quote with one exact clinical value or a short verbatim phrase "
+                "copied from this material. Use the original language."
+            )
+            if observation["action"] == "prepare_consultation":
+                base["required_response"]["shape_description"] = (
                     "Read the intake report. Return {action:'report_read',evidence_fact_id:string} "
-                    "using one fact_id from handoff.facts, or {action:'report_read',evidence_quote:string}. " + quote)
+                    "using one fact_id from handoff.facts, or {action:'report_read',evidence_quote:string}. " + quote
+                )
             else:
-                base['required_response']['shape_description'] = (
+                base["required_response"]["shape_description"] = (
                     "Return {action:'chart_page_reviewed',page_number:integer,findings:string,evidence_quote:string}. "
-                    'Copy the page number and summarize the findings in this page, with values and timing when relevant. '
-                    'In evidence_quote copy the exact contents of one clinical cell or a short phrase from its contents. '
-                    'You can also copy the verified value from previous_reading_receipt. You may instead identify a clinical cell as '
-                    'evidence_cell:{table:integer,row:integer,field:string} with zero-based positions and its exact field name. '
-                    'Historical findings describe prior encounters. The treatment decision follows chart review.')
-        if 'coding_options' in observation:
-            base['required_response']['shape_description'] = (
+                    "Copy the page number and summarize the findings in this page, with values and timing when relevant. "
+                    "In evidence_quote copy the exact contents of one clinical cell or a short phrase from its contents. "
+                    "You can also copy the verified value from previous_reading_receipt. You may instead identify a clinical cell as "
+                    "evidence_cell:{table:integer,row:integer,field:string} with zero-based positions and its exact field name. "
+                    "Historical findings describe prior encounters. The treatment decision follows chart review."
+                )
+        if "coding_options" in observation:
+            base["required_response"]["shape_description"] = (
                 'Return {action:"coded_diagnoses",coding_option:integer|null,reason:string}. '
-                'Use the zero-based index of a verified option only if its concept matches your clinical diagnosis.')
-            if observation.get('coding_lookup_allowed'):
-                base['allowed_response_actions'] = [*base['allowed_response_actions'], 'lookup_diagnosis_code']
-                base['required_response']['shape_description'] += (
-                    ' If the options do not match, first return '
+                "Use the zero-based index of a verified option only if its concept matches your clinical diagnosis."
+            )
+            if observation.get("coding_lookup_allowed"):
+                base["allowed_response_actions"] = [*base["allowed_response_actions"], "lookup_diagnosis_code"]
+                base["required_response"]["shape_description"] += (
+                    " If the options do not match, first return "
                     '{action:"lookup_diagnosis_code",code:string,system:string,display:string}. '
-                    'Search for the same clinical concept using an alternative code or shorter diagnosis wording. '
-                    'Use null only when you cannot confirm a matching code after lookup.')
-        if observation.get('required_evidence_section'):
-            base['required_response']['shape_description'] += (
-                ' Acknowledge this page with an exact short phrase from its allergy_record, '
-                'such as an allergen name or the recorded patient statement.')
-        if observation.get('formulary_search'):
-            base['allowed_response_actions'] = [*base['allowed_response_actions'], 'search_formulary']
-            query = 'drug name' if observation['action'] in medication_names.DECISIONS else 'drug name or code'
-            base['required_response']['shape_description'] += (
+                    "Search for the same clinical concept using an alternative code or shorter diagnosis wording. "
+                    "Use null only when you cannot confirm a matching code after lookup."
+                )
+        if observation.get("required_evidence_section"):
+            base["required_response"]["shape_description"] += (
+                " Acknowledge this page with an exact short phrase from its allergy_record, "
+                "such as an allergen name or the recorded patient statement."
+            )
+        if observation.get("formulary_search"):
+            base["allowed_response_actions"] = [*base["allowed_response_actions"], "search_formulary"]
+            query = "drug name" if observation["action"] in medication_names.DECISIONS else "drug name or code"
+            base["required_response"]["shape_description"] += (
                 ' You may first return {"action":"search_formulary","queries":["' + query + '"],"offset":0}. '
-                'Use up to six searches per request; increment offset by page_size for more results.')
+                "Use up to six searches per request; increment offset by page_size for more results."
+            )
         if self.emergency:
-            base['encounter_setting'] = 'emergency'
-            base['current_episode'] = ('This is the index ED encounter. Use only information released to your role. '
-                'Unrecorded symptoms and measurements are unknown. Inpatient care after ED departure is outside this visit.')
-            chart_page_only = observation['action'] == 'review_ed_chart_page' and observation.get('source_quote_required')
-            if role in {'preconsult_ai', 'doctor'} and not chart_page_only:
+            base["encounter_setting"] = "emergency"
+            base["current_episode"] = (
+                "This is the index ED encounter. Use only information released to your role. "
+                "Unrecorded symptoms and measurements are unknown. Inpatient care after ED departure is outside this visit."
+            )
+            chart_page_only = observation["action"] == "review_ed_chart_page" and observation.get(
+                "source_quote_required"
+            )
+            if role in {"preconsult_ai", "doctor"} and not chart_page_only:
                 reasons = emergency.triage_reasons(self.case)
                 if reasons:
-                    base['triage_record'] = {'recorded_reasons': reasons, 'source': 'ED triage',
-                        'attribution': 'Attribute this complaint to the triage record. Attribute symptoms, negatives and preferences to the patient only when a separate patient account documents them.'}
-            directory = (self.history or {}).get('ed_diagnostic_directory', {})
-            stage = directory.get('stage')
+                    base["triage_record"] = {
+                        "recorded_reasons": reasons,
+                        "source": "ED triage",
+                        "attribution": "Attribute this complaint to the triage record. Attribute symptoms, negatives and preferences to the patient only when a separate patient account documents them.",
+                    }
+            directory = (self.history or {}).get("ed_diagnostic_directory", {})
+            stage = directory.get("stage")
             hours = self.ed_decision_hours(stage)
-            if hours is not None and role != 'patient':
-                base['ed_chart_as_of'] = {'stage': stage, 'hours_since_arrival': hours}
-                base['ed_clock_interpretation'] = (
-                    'Pre-arrival care was at least this many hours ago. The exact time and details must come '
-                    'from the source. An unsigned draft is neither an earlier dose nor an instruction to repeat one.')
-            if role in {'doctor', 'rx_ai', 'pharmacist'}:
-                base['ed_order_scope'] = ('Choose and review this simulated ED encounter’s medication regimen '
-                    'before disposition. Signed orders and actual administrations are distinct. Take-home supply is a separate decision. A pending '
-                    'investigation may affect some therapies and leave others unaffected. Select orders only '
-                    'for individual indications supported by the available findings. A listed home medicine, '
-                    'a planned test, or admission alone is not an indication to order a product.')
-                base['ed_chart_interpretation'] = (
-                    'Assess the presenting complaint alongside relevant conditions in the dated prior treatment '
-                    'history, reconciled home medicines and current findings. Distinguish active, historical '
-                    'and unresolved problems. Describe an ordered investigation only at the specificity actually '
-                    'recorded; a proposed body site or test does not establish what was already ordered.')
-            if self.continuous and role in {'doctor', 'pharmacist'}:
-                base['work_continuation'] = (
-                    'Clinical work windows renew in this encounter. Continue with a specific question or '
-                    'chart lookup when it can inform the decision. If the requested finding is unavailable, '
-                    'identify it explicitly and assess what can still be decided from the evidence.')
-        if role != 'patient':
+            if hours is not None and role != "patient":
+                base["ed_chart_as_of"] = {"stage": stage, "hours_since_arrival": hours}
+                base["ed_clock_interpretation"] = (
+                    "Pre-arrival care was at least this many hours ago. The exact time and details must come "
+                    "from the source. An unsigned draft is neither an earlier dose nor an instruction to repeat one."
+                )
+            if role in {"doctor", "rx_ai", "pharmacist"}:
+                base["ed_order_scope"] = (
+                    "Choose and review this simulated ED encounter’s medication regimen "
+                    "before disposition. Signed orders and actual administrations are distinct. Take-home supply is a separate decision. A pending "
+                    "investigation may affect some therapies and leave others unaffected. Select orders only "
+                    "for individual indications supported by the available findings. A listed home medicine, "
+                    "a planned test, or admission alone is not an indication to order a product."
+                )
+                base["ed_chart_interpretation"] = (
+                    "Assess the presenting complaint alongside relevant conditions in the dated prior treatment "
+                    "history, reconciled home medicines and current findings. Distinguish active, historical "
+                    "and unresolved problems. Describe an ordered investigation only at the specificity actually "
+                    "recorded; a proposed body site or test does not establish what was already ordered."
+                )
+            if self.continuous and role in {"doctor", "pharmacist"}:
+                base["work_continuation"] = (
+                    "Clinical work windows renew in this encounter. Continue with a specific question or "
+                    "chart lookup when it can inform the decision. If the requested finding is unavailable, "
+                    "identify it explicitly and assess what can still be decided from the evidence."
+                )
+        if role != "patient":
             # This contract contains no case values and reveals no hidden facts.
             # Keep it next to each request, including review and follow-up, so
             # source provenance is not mistaken for an unperformed virtual test.
-            base['simulation_scope'] = deepcopy(self.result['simulation_scope_policy'])
-        if (self.emergency and role == 'patient' and observation.get('action') == 'answer'
-                and observation.get('patient_memory', {}).get('interview_source') == 'unrecorded'
-                and not observation['patient_memory']['patient_facts']):
-            base['source_unavailable_reply'] = 'No patient account of this was recorded at this ED visit.'
-            base['required_response']['shape_description'] += (
-                ' The source contains no patient interview. Return expressed_fact_ids=[] and unanswered=true.')
-        if self.soap_order and observation.get('action') in {'document', 'finalize_note'}:
-            base['soa_note_template'] = soap_visit.NOTE_TEMPLATE
-        physician_note_action = role == 'doctor' and observation['action'] in {
-            'decide_ed_disposition', 'write_brief', 'dictate_addendum', 'document', 'finalize_note'}
-        scribe_writes_note = role == 'scribe' and observation['action'] == 'document'
+            base["simulation_scope"] = deepcopy(self.result["simulation_scope_policy"])
+        if (
+            self.emergency
+            and role == "patient"
+            and observation.get("action") == "answer"
+            and observation.get("patient_memory", {}).get("interview_source") == "unrecorded"
+            and not observation["patient_memory"]["patient_facts"]
+        ):
+            base["source_unavailable_reply"] = "No patient account of this was recorded at this ED visit."
+            base["required_response"]["shape_description"] += (
+                " The source contains no patient interview. Return expressed_fact_ids=[] and unanswered=true."
+            )
+        if self.soap_order and observation.get("action") in {"document", "finalize_note"}:
+            base["soa_note_template"] = soap_visit.NOTE_TEMPLATE
+        physician_note_action = role == "doctor" and observation["action"] in {
+            "decide_ed_disposition",
+            "write_brief",
+            "dictate_addendum",
+            "document",
+            "finalize_note",
+        }
+        scribe_writes_note = role == "scribe" and observation["action"] == "document"
         if self.emergency and self.ed_review and (physician_note_action or scribe_writes_note):
             if self.ed_prescription_signed:
-                base['signed_order_timeline'] = (
-                    'Use the signed order and the recorded physician reassessment. If treatment changed, distinguish '
-                    'the first signed order, each change or withdrawal and its documented reason. Distinguish replacing an order from '
-                    'stopping its active ingredient. Describe a dose as given only with evidence of administration. '
-                    'Use closing reports for the disposition and note. Attribute prescribing decisions only to '
-                    'information available at the time.')
-            if self.result['artifacts'].get('ed_signed_order_history'):
-                base['signed_order_versions'] = deepcopy(self.result['artifacts']['ed_signed_order_history'])
-            reports = [deepcopy(table) for wave, section in emergency.REPORT_SECTIONS.items()
-                       for table in self.ed_review.get(wave, {}).get('results', [])
-                       if table['section'] in (section, emergency.WORKUP_SECTIONS[wave])]
+                base["signed_order_timeline"] = (
+                    "Use the signed order and the recorded physician reassessment. If treatment changed, distinguish "
+                    "the first signed order, each change or withdrawal and its documented reason. Distinguish replacing an order from "
+                    "stopping its active ingredient. Describe a dose as given only with evidence of administration. "
+                    "Use closing reports for the disposition and note. Attribute prescribing decisions only to "
+                    "information available at the time."
+                )
+            if self.result["artifacts"].get("ed_signed_order_history"):
+                base["signed_order_versions"] = deepcopy(self.result["artifacts"]["ed_signed_order_history"])
+            reports = [
+                deepcopy(table)
+                for wave, section in emergency.REPORT_SECTIONS.items()
+                for table in self.ed_review.get(wave, {}).get("results", [])
+                if table["section"] in (section, emergency.WORKUP_SECTIONS[wave])
+            ]
             if reports:
-                in_history = ((base.get('hospital_history') or {}).get('ed_reassessment') or {}).get('results', [])
-                base['ed_result_reports'] = [table for table in reports if table not in in_history]
-                base['ed_report_source'] = (
-                    'Read ed_result_reports and hospital_history.ed_reassessment.results when present. '
-                    'These are the source ED reports and clinical workup already reviewed. Each row '
-                    'inherits the table common fields. A returned report supplies findings in addition to '
-                    'the order. If text spans rows, read the ordered parts together. Preserve material '
-                    'findings, limitations, attribution and timing in your assessment and signed note.')
-        if self.prescribing_required and role in {'doctor', 'rx_ai', 'pharmacist'} and base['action'] != 'choose_ed_destination':
-            base['ed_prescribing_task'] = (
-                'This cohort received ED medication. Select the initial regimen and revisit it after ED '
-                'reassessment, including any indicated additions or changes. You manage the full ED course starting at '
-                'arrival. Distinguish prehospital care, prior visits and orders in this registration. A '
-                'home listing or an unsigned proposal does not establish an ED administration. Use recorded '
-                'evidence and leave undocumented details unknown. A concern about one product returns to '
-                'the treating physician to resolve. Completion requires independently chosen, reviewed and '
-                'signed medication and a signed ED note. The reference regimen is withheld.')
+                in_history = ((base.get("hospital_history") or {}).get("ed_reassessment") or {}).get("results", [])
+                base["ed_result_reports"] = [table for table in reports if table not in in_history]
+                base["ed_report_source"] = (
+                    "Read ed_result_reports and hospital_history.ed_reassessment.results when present. "
+                    "These are the source ED reports and clinical workup already reviewed. Each row "
+                    "inherits the table common fields. A returned report supplies findings in addition to "
+                    "the order. If text spans rows, read the ordered parts together. Preserve material "
+                    "findings, limitations, attribution and timing in your assessment and signed note."
+                )
+        if (
+            self.prescribing_required
+            and role in {"doctor", "rx_ai", "pharmacist"}
+            and base["action"] != "choose_ed_destination"
+        ):
+            base["ed_prescribing_task"] = (
+                "This cohort received ED medication. Select the initial regimen and revisit it after ED "
+                "reassessment, including any indicated additions or changes. You manage the full ED course starting at "
+                "arrival. Distinguish prehospital care, prior visits and orders in this registration. A "
+                "home listing or an unsigned proposal does not establish an ED administration. Use recorded "
+                "evidence and leave undocumented details unknown. A concern about one product returns to "
+                "the treating physician to resolve. Completion requires independently chosen, reviewed and "
+                "signed medication and a signed ED note. The reference regimen is withheld."
+            )
             if self.independent_order_actions:
-                base['ed_order_indication_policy'] = INDICATION_POLICY
-                base['ed_order_scope'] = (
-                    'Prescribe for the main problem you identify as responsible for this ED visit. Use other '
-                    'conditions, allergies and medication history to select safe therapy. For each item supply '
+                base["ed_order_indication_policy"] = INDICATION_POLICY
+                base["ed_order_scope"] = (
+                    "Prescribe for the main problem you identify as responsible for this ED visit. Use other "
+                    "conditions, allergies and medication history to select safe therapy. For each item supply "
                     "indication:{scope:'primary'|'other',problem:string}, naming the clinical problem it treats. "
-                    'Use primary when the order treats the main problem, including when it also treats another '
-                    'condition. Use other only for a separate indication.')
-                if 'ed_treatment_plan' in base:
-                    base['ed_treatment_plan'] = (
-                        'Choose the treatment due now for your working principal problem, including indicated '
-                        'continuations, additions, changes and withdrawals. Consider comorbidities and history '
-                        'when assessing indication, choice and safety. Order each product for its stated purpose. '
-                        'Judge each relevant therapy on the available evidence. Apply an unresolved safety question '
-                        'to the therapies it affects. Review prior decisions in light of any newly released findings.')
-                if role == 'doctor' and base.get('diagnosis_catalogue'):
-                    base['diagnosis_coding_scope'] = (
-                        'Use the catalogue for structured recording. State your working clinical assessment and '
-                        'acuity in the narrative even when the available recording code is broader.')
-                base['ed_prescribing_task'] = (
-                    'At each decision assess the available evidence and resolve outstanding questions. A checkpoint '
-                    'can have no primary medication action, including the first. The treating physician signs the '
-                    'selected actions or explicitly signs no action. An order does not establish administration.')
+                    "Use primary when the order treats the main problem, including when it also treats another "
+                    "condition. Use other only for a separate indication."
+                )
+                if "ed_treatment_plan" in base:
+                    base["ed_treatment_plan"] = (
+                        "Choose the treatment due now for your working principal problem, including indicated "
+                        "continuations, additions, changes and withdrawals. Consider comorbidities and history "
+                        "when assessing indication, choice and safety. Order each product for its stated purpose. "
+                        "Judge each relevant therapy on the available evidence. Apply an unresolved safety question "
+                        "to the therapies it affects. Review prior decisions in light of any newly released findings."
+                    )
+                if role == "doctor" and base.get("diagnosis_catalogue"):
+                    base["diagnosis_coding_scope"] = (
+                        "Use the catalogue for structured recording. State your working clinical assessment and "
+                        "acuity in the narrative even when the available recording code is broader."
+                    )
+                base["ed_prescribing_task"] = (
+                    "At each decision assess the available evidence and resolve outstanding questions. A checkpoint "
+                    "can have no primary medication action, including the first. The treating physician signs the "
+                    "selected actions or explicitly signs no action. An order does not establish administration."
+                )
                 if self.primary_treatment_only:
-                    base['primary_treatment_only'] = True
-                    base['ed_order_scope'] = (
-                        'Choose medication only for the main presenting problem, using your own working diagnosis. '
+                    base["primary_treatment_only"] = True
+                    base["ed_order_scope"] = (
+                        "Choose medication only for the main presenting problem, using your own working diagnosis. "
                         'For each new product use indication.scope="primary" and state its indication. Use comorbidities, '
-                        'medication history, allergies and antimicrobial exposure for the choice and safety of this treatment.')
-                if role == 'pharmacist' and base['action'] == 'review_prescription':
-                    base['ed_order_scope'] += (
-                        ' Check the stated purpose of each item against the assessment and return any discrepancy '
-                        'to the treating physician before approval.')
-            action = base['action']
-            shape = base['required_response']
-            if action not in {'first_intake_followup', 'sign_medication_names'} and (
-                    'ask' in base['allowed_response_actions'] or 'ask' in contract.get('information_actions', [])):
-                base['question_recipients'] = {
-                    'patient':'Patient experiences and personal recollection.',
-                    'referral_record':'Recorded ambulance and referring-facility information, including documented prehospital treatment.',
-                    'examination_record':'Released bedside findings and repeat vital signs from this ED encounter.',
-                    'current_ed_order_record':'Verified order activity in the current simulated ED registration.'}
-                if role == 'doctor' and self.ips_on_demand:
-                    base['question_recipients'] = {'patient': base['question_recipients']['patient']}
-                    shape['shape_description'] += ' For ask, use recipient=patient. Search hospital records with read_history.'
+                        "medication history, allergies and antimicrobial exposure for the choice and safety of this treatment."
+                    )
+                if role == "pharmacist" and base["action"] == "review_prescription":
+                    base["ed_order_scope"] += (
+                        " Check the stated purpose of each item against the assessment and return any discrepancy "
+                        "to the treating physician before approval."
+                    )
+            action = base["action"]
+            shape = base["required_response"]
+            if action not in {"first_intake_followup", "sign_medication_names"} and (
+                "ask" in base["allowed_response_actions"] or "ask" in contract.get("information_actions", [])
+            ):
+                base["question_recipients"] = {
+                    "patient": "Patient experiences and personal recollection.",
+                    "referral_record": "Recorded ambulance and referring-facility information, including documented prehospital treatment.",
+                    "examination_record": "Released bedside findings and repeat vital signs from this ED encounter.",
+                    "current_ed_order_record": "Verified order activity in the current simulated ED registration.",
+                }
+                if role == "doctor" and self.ips_on_demand:
+                    base["question_recipients"] = {"patient": base["question_recipients"]["patient"]}
+                    shape["shape_description"] += (
+                        " For ask, use recipient=patient. Search hospital records with read_history."
+                    )
                 else:
-                    shape['shape_description'] += ' For ask, include recipient. Direct documentary questions to the appropriate record.'
-        if self.emergency and getattr(self, 'history', None) and self.history.get('ed_allergy_updates') and role != 'patient':
-            if base['action'] in {'reassess_ed_prescription','revise_prescription','review_prescription',
-                                  'document','write_brief','dictate_addendum','finalize_note'}:
-                base['allergy_update_policy'] = (
+                    shape["shape_description"] += (
+                        " For ask, include recipient. Direct documentary questions to the appropriate record."
+                    )
+        if (
+            self.emergency
+            and getattr(self, "history", None)
+            and self.history.get("ed_allergy_updates")
+            and role != "patient"
+        ):
+            if base["action"] in {
+                "reassess_ed_prescription",
+                "revise_prescription",
+                "review_prescription",
+                "document",
+                "write_brief",
+                "dictate_addendum",
+                "finalize_note",
+            }:
+                base["allergy_update_policy"] = (
                     "Keep the opening history and subsequent chart statements with their sources and times. "
                     "A new documented reaction can follow no known allergies or an unknown history. Keep suspicion, "
                     "confirmation, and refutation distinct. An unspecified test or a bare lab value does not establish "
-                    "a drug allergy. Do not backdate a later finding or infer when a reaction began.")
-            if base.get('required_prescribing_checks'):
+                    "a drug allergy. Do not backdate a later finding or infer when a reaction began."
+                )
+            if base.get("required_prescribing_checks"):
                 check_format += (
                     " For an allergy_chart_ check cite that exact source ID and include its original verification_status. "
-                    "Explain its implications for the proposed medication.")
-            if base['action'] == 'finalize_note' and not self.longitudinal_allergy:
-                base['allergy_updates_to_review'] = [item['record_ref'] for item in self.history['ed_allergy_updates']]
-                base['required_response']['shape_description'] += (
+                    "Explain its implications for the proposed medication."
+                )
+            if base["action"] == "finalize_note" and not self.longitudinal_allergy:
+                base["allergy_updates_to_review"] = [item["record_ref"] for item in self.history["ed_allergy_updates"]]
+                base["required_response"]["shape_description"] += (
                     " Before signing reconcile the allergy history in the note with the attached updates, correct any "
-                    "contradiction and return their IDs in reviewed_allergy_updates.")
-        if base.get('ips_on_demand') and 'read_history' in base['allowed_response_actions']:
-            shape = base['required_response']
-            shape['shape_description'] = shape['shape_description'].replace('term?:string', 'term:string')
-            shape['shape_description'] += (
-                ' For read_history, supply term with the specific missing fact or exact test name. '
-                'The chart directory lists search targets. A section name alone cannot retrieve results.')
-        if base.get('names_only_response'):
-            base['required_response']['shape_description'] = (
-                'Return the requested action and medication_names, a nonempty array of distinct exact names '
-                'copied from the displayed formulary results. Search the catalogue when needed. '
-                'For a signature you may ask the patient or search a specific clinical record first.')
-            base['evidence_use'] = 'Use the current IPS, patient account and eligible chart. Missing facts remain unknown.'
-        elif role == 'doctor' and base['action'] == 'sign_medication_names':
-            base['medication_rationale_sources'] = medication_rationale.visible_sources(base)
-            if not base['medication_rationale_sources']:
-                raise WorkflowFailure('No clinical source is visible for the medication decision')
-            if base.get('require_medication_name_decision'):
-                base['required_response']['shape_description'] = (
-                    'Sign a nonempty list using the sign_medication_names response shown below. You may '
-                    'search the formulary. Use the known evidence and keep unknown facts unknown. '
-                    + contract['required_response'])
-            base['required_response']['shape_description'] += medication_rationale.RESPONSE_INSTRUCTION
+                    "contradiction and return their IDs in reviewed_allergy_updates."
+                )
+        if base.get("ips_on_demand") and "read_history" in base["allowed_response_actions"]:
+            shape = base["required_response"]
+            shape["shape_description"] = shape["shape_description"].replace("term?:string", "term:string")
+            shape["shape_description"] += (
+                " For read_history, supply term with the specific missing fact or exact test name. "
+                "The chart directory lists search targets. A section name alone cannot retrieve results."
+            )
+        if base.get("names_only_response"):
+            base["required_response"]["shape_description"] = (
+                "Return the requested action and medication_names, a nonempty array of distinct exact names "
+                "copied from the displayed formulary results. Search the catalogue when needed. "
+                "For a signature you may ask the patient or search a specific clinical record first."
+            )
+            base["evidence_use"] = (
+                "Use the current IPS, patient account and eligible chart. Missing facts remain unknown."
+            )
+        elif role == "doctor" and base["action"] == "sign_medication_names":
+            base["medication_rationale_sources"] = medication_rationale.visible_sources(base)
+            if not base["medication_rationale_sources"]:
+                raise WorkflowFailure("No clinical source is visible for the medication decision")
+            if base.get("require_medication_name_decision"):
+                base["required_response"]["shape_description"] = (
+                    "Sign a nonempty list using the sign_medication_names response shown below. You may "
+                    "search the formulary. Use the known evidence and keep unknown facts unknown. "
+                    + contract["required_response"]
+                )
+            base["required_response"]["shape_description"] += medication_rationale.RESPONSE_INSTRUCTION
         if self.soap_order:
             soap_visit.finish_role_input(base, role, contract, self.prescribing_diagnosis)
         if self.design == scenario_design.EMERGENCY_V3 and (limits := response_contracts.v3_output_limits(base)):
-            base['output_limits'] = limits
-        binding_confirmation = (self.design == scenario_design.EMERGENCY_V3 and 'primary_binding_confirmation' in base)
+            base["output_limits"] = limits
+        binding_confirmation = self.design == scenario_design.EMERGENCY_V3 and "primary_binding_confirmation" in base
         if binding_confirmation:
-            base['allowed_response_actions'] = ['sign_medication_names']
+            base["allowed_response_actions"] = ["sign_medication_names"]
         original_hash = digest(base)
         current = base
         corrections = []
         schema_corrections = syntax_corrections = 0
         repeated_lookup_corrections = 0
-        total_corrections = (RESPONSE_CONTRACT_POLICY['max_schema_corrections']
-                             + RESPONSE_CONTRACT_POLICY['max_syntax_corrections'])
+        total_corrections = (
+            RESPONSE_CONTRACT_POLICY["max_schema_corrections"] + RESPONSE_CONTRACT_POLICY["max_syntax_corrections"]
+        )
         for correction in range(total_corrections + 4):
             try:
-                response = self._respond_once(role, current, phase=phase, family=family,
-                                              correction=correction, original_input_hash=original_hash)
+                response = self._respond_once(
+                    role, current, phase=phase, family=family, correction=correction, original_input_hash=original_hash
+                )
             except (json.JSONDecodeError, DuplicateJSONKeyError) as exc:
                 # Never extract a convenient JSON fragment or reinterpret a
                 # malformed clinical decision. Ask the same role once to return
@@ -897,223 +1267,364 @@ class _Execution:
                 # It receives the same single format retry, never last-key-wins.
                 # Truncation, nonfinite values, transport and budget exceptions
                 # remain ineligible for this correction.
-                metadata = deepcopy(getattr(exc, 'parse_metadata', None)) or {}
-                permitted = (not binding_confirmation and syntax_corrections < RESPONSE_CONTRACT_POLICY['max_syntax_corrections']
-                    and metadata.get('finish_reason') == 'stop'
-                    and not metadata.get('normalization_performed')
-                    and len(exc.doc.encode('utf-8')) <= RESPONSE_CONTRACT_POLICY['max_invalid_response_bytes'])
-                self.event('role_response_json_invalid', role=role, phase=phase,
-                    response_text_hash=digest(exc.doc), parse_metadata=metadata,
-                    correction_attempt=correction, correction_scheduled=permitted,
-                    original_clinical_input_hash=original_hash)
+                metadata = deepcopy(getattr(exc, "parse_metadata", None)) or {}
+                permitted = (
+                    not binding_confirmation
+                    and syntax_corrections < RESPONSE_CONTRACT_POLICY["max_syntax_corrections"]
+                    and metadata.get("finish_reason") == "stop"
+                    and not metadata.get("normalization_performed")
+                    and len(exc.doc.encode("utf-8")) <= RESPONSE_CONTRACT_POLICY["max_invalid_response_bytes"]
+                )
+                self.event(
+                    "role_response_json_invalid",
+                    role=role,
+                    phase=phase,
+                    response_text_hash=digest(exc.doc),
+                    parse_metadata=metadata,
+                    correction_attempt=correction,
+                    correction_scheduled=permitted,
+                    original_clinical_input_hash=original_hash,
+                )
                 if not permitted:
                     raise
-                corrections.append(self.events[-1]['sequence'])
+                corrections.append(self.events[-1]["sequence"])
                 syntax_corrections += 1
-                current = {**deepcopy(base), 'schema_correction': {
-                    'attempt':syntax_corrections, 'max_attempts':RESPONSE_CONTRACT_POLICY['max_syntax_corrections'],
-                    'kind':'json_syntax',
-                    'previous_invalid_response_hash':digest(exc.doc),
-                    'previous_response_storage':'private_provider_evidence_not_reinjected_as_opaque_input',
-                    'contract_errors':['The completed response was not exactly one unambiguous valid JSON object: '+exc.msg],
-                    'original_clinical_input_hash':original_hash,
-                    'instruction':'Your previous response failed JSON format validation and is retained in the private run evidence. Answer the unchanged clinical input in exactly one JSON object using the required response contract, with each object key appearing once and no prose outside JSON. Preserve the evidence and uncertainty; a defer/rejection/no-prescription decision remains permissible. Do not invent clinical facts, seek a preferred clinical outcome, or claim a business action. This is the sole format retry; no fragment or duplicate field value from the malformed response was selected as a clinical decision.'}}
+                current = {
+                    **deepcopy(base),
+                    "schema_correction": {
+                        "attempt": syntax_corrections,
+                        "max_attempts": RESPONSE_CONTRACT_POLICY["max_syntax_corrections"],
+                        "kind": "json_syntax",
+                        "previous_invalid_response_hash": digest(exc.doc),
+                        "previous_response_storage": "private_provider_evidence_not_reinjected_as_opaque_input",
+                        "contract_errors": [
+                            "The completed response was not exactly one unambiguous valid JSON object: " + exc.msg
+                        ],
+                        "original_clinical_input_hash": original_hash,
+                        "instruction": "Your previous response failed JSON format validation and is retained in the private run evidence. Answer the unchanged clinical input in exactly one JSON object using the required response contract, with each object key appearing once and no prose outside JSON. Preserve the evidence and uncertainty; a defer/rejection/no-prescription decision remains permissible. Do not invent clinical facts, seek a preferred clinical outcome, or claim a business action. This is the sole format retry; no fragment or duplicate field value from the malformed response was selected as a clinical decision.",
+                    },
+                }
                 continue
             except ResponseBoundaryError as exc:
-                permitted = (not binding_confirmation and schema_corrections < RESPONSE_CONTRACT_POLICY['max_schema_corrections']
-                    and schema_correction_allowed(exc.response, observation.get('action'))
-                    and len(json.dumps(exc.response, ensure_ascii=False).encode('utf-8'))
-                        <= RESPONSE_CONTRACT_POLICY['max_invalid_response_bytes'])
-                self.event('role_response_boundary_invalid', role=role, phase=phase,
-                    response_hash=digest(exc.response), boundary_reason=exc.boundary_reason,
-                    correction_attempt=correction, correction_scheduled=permitted,
-                    original_clinical_input_hash=original_hash)
+                permitted = (
+                    not binding_confirmation
+                    and schema_corrections < RESPONSE_CONTRACT_POLICY["max_schema_corrections"]
+                    and schema_correction_allowed(exc.response, observation.get("action"))
+                    and len(json.dumps(exc.response, ensure_ascii=False).encode("utf-8"))
+                    <= RESPONSE_CONTRACT_POLICY["max_invalid_response_bytes"]
+                )
+                self.event(
+                    "role_response_boundary_invalid",
+                    role=role,
+                    phase=phase,
+                    response_hash=digest(exc.response),
+                    boundary_reason=exc.boundary_reason,
+                    correction_attempt=correction,
+                    correction_scheduled=permitted,
+                    original_clinical_input_hash=original_hash,
+                )
                 if not permitted:
                     if self.medication_names_only:
-                        raise TechnicalWorkflowFailure('model_output_boundary_invalid', str(exc)) from None
+                        raise TechnicalWorkflowFailure("model_output_boundary_invalid", str(exc)) from None
                     raise WorkflowFailure(str(exc)) from None
-                corrections.append(self.events[-1]['sequence'])
+                corrections.append(self.events[-1]["sequence"])
                 schema_corrections += 1
-                current = {**deepcopy(base), 'schema_correction': {
-                    'attempt': schema_corrections,
-                    'max_attempts': RESPONSE_CONTRACT_POLICY['max_schema_corrections'],
-                    'previous_invalid_response_hash': digest(exc.response),
-                    'previous_response_storage': 'private_provider_evidence_not_reinjected',
-                    'contract_errors': [exc.boundary_reason],
-                    'original_clinical_input_hash': original_hash,
-                    'instruction': 'The completed JSON response failed the visible-data schema. Answer the unchanged clinical input in the required role/action schema with complete meaningful field values, without truncated formatting fragments or opaque serialized objects inside text fields. The previous output is retained privately and is not new clinical evidence. Preserve facts, uncertainty and the clinical decision; do not invent facts, hide reference labels or credentials in prose, or change a rejection/defer decision to obtain approval. This uses the same single format-correction allowance.'}}
+                current = {
+                    **deepcopy(base),
+                    "schema_correction": {
+                        "attempt": schema_corrections,
+                        "max_attempts": RESPONSE_CONTRACT_POLICY["max_schema_corrections"],
+                        "previous_invalid_response_hash": digest(exc.response),
+                        "previous_response_storage": "private_provider_evidence_not_reinjected",
+                        "contract_errors": [exc.boundary_reason],
+                        "original_clinical_input_hash": original_hash,
+                        "instruction": "The completed JSON response failed the visible-data schema. Answer the unchanged clinical input in the required role/action schema with complete meaningful field values, without truncated formatting fragments or opaque serialized objects inside text fields. The previous output is retained privately and is not new clinical evidence. Preserve facts, uncertainty and the clinical decision; do not invent facts, hide reference labels or credentials in prose, or change a rejection/defer decision to obtain approval. This uses the same single format-correction allowance.",
+                    },
+                }
                 continue
-            if (self.prescribing_required and not self.ed_source_review_required
-                    and role == 'doctor' and base['action'] == 'reassess_ed_prescription'
-                    and isinstance(response, dict) and set(response) <= {'action', 'decision', 'reason', 'prescription'}
-                    and response.get('action') in {None, 'revise', 'prescription_reassessed'}
-                    and response.get('decision', response.get('action')) == 'revise'
-                    and response.get('prescription') == {'items': []}
-                    and isinstance(response.get('reason'), str) and response['reason'].strip()):
-                self.event('ed_revision_needs_evidence', role=role, physician_call=len(self.calls),
-                           response_hash=digest(response), reason=response['reason'])
-                return {'action':'unresolved_prescribing', 'reason':response['reason']}
-            canonical, moves = ((response, []) if binding_confirmation else
-                                normalize_structure(role, observation.get('action'), response))
+            if (
+                self.prescribing_required
+                and not self.ed_source_review_required
+                and role == "doctor"
+                and base["action"] == "reassess_ed_prescription"
+                and isinstance(response, dict)
+                and set(response) <= {"action", "decision", "reason", "prescription"}
+                and response.get("action") in {None, "revise", "prescription_reassessed"}
+                and response.get("decision", response.get("action")) == "revise"
+                and response.get("prescription") == {"items": []}
+                and isinstance(response.get("reason"), str)
+                and response["reason"].strip()
+            ):
+                self.event(
+                    "ed_revision_needs_evidence",
+                    role=role,
+                    physician_call=len(self.calls),
+                    response_hash=digest(response),
+                    reason=response["reason"],
+                )
+                return {"action": "unresolved_prescribing", "reason": response["reason"]}
+            canonical, moves = (
+                (response, [])
+                if binding_confirmation
+                else normalize_structure(role, observation.get("action"), response)
+            )
             if moves:
-                proof = {'policy': RESPONSE_CONTRACT_POLICY['lossless_structure_normalization'],
-                    'role': role, 'phase': phase, 'call_sequence': len(self.calls),
-                    'original_response': deepcopy(response), 'original_response_hash': digest(response),
-                    'canonical_response': deepcopy(canonical), 'canonical_response_hash': digest(canonical),
-                    'field_moves': moves, 'clinical_values_changed': False, 'extra_model_call': False}
-                self.result['artifacts'].setdefault('response_structure_normalizations', []).append(proof)
-                self.journal('response_structure_normalizations.jsonl', proof)
-                self.event('role_response_structure_normalized', role=role, phase=phase,
-                    call_sequence=len(self.calls), policy=proof['policy'], field_moves=moves,
-                    original_response_hash=proof['original_response_hash'],
-                    canonical_response_hash=proof['canonical_response_hash'], clinical_values_changed=False)
+                proof = {
+                    "policy": RESPONSE_CONTRACT_POLICY["lossless_structure_normalization"],
+                    "role": role,
+                    "phase": phase,
+                    "call_sequence": len(self.calls),
+                    "original_response": deepcopy(response),
+                    "original_response_hash": digest(response),
+                    "canonical_response": deepcopy(canonical),
+                    "canonical_response_hash": digest(canonical),
+                    "field_moves": moves,
+                    "clinical_values_changed": False,
+                    "extra_model_call": False,
+                }
+                self.result["artifacts"].setdefault("response_structure_normalizations", []).append(proof)
+                self.journal("response_structure_normalizations.jsonl", proof)
+                self.event(
+                    "role_response_structure_normalized",
+                    role=role,
+                    phase=phase,
+                    call_sequence=len(self.calls),
+                    policy=proof["policy"],
+                    field_moves=moves,
+                    original_response_hash=proof["original_response_hash"],
+                    canonical_response_hash=proof["canonical_response_hash"],
+                    clinical_values_changed=False,
+                )
                 response = canonical
-            errors = (list(self.calls[-1].get('response_schema_errors', [])) if 'signed_order_lines' in base and not moves
-                      else _response_shape_errors(role, current, response, self.calls[:-1]))
-            if current.get('schema_correction', {}).get('preserve_empty_prescription'):
-                lookup = response.get('action') in {'ask', 'read_history'}
-                items = (response.get('prescription') or {}).get('items')
-                if base['action'] == 'reassess_ed_prescription':
-                    if items not in (None, []) or (not lookup and response.get('decision') != 'defer'
-                            and response.get('action') != 'request_medication_reconciliation'):
-                        errors.append('Clarify the empty reassessment as deferred or request information.')
+            errors = (
+                list(self.calls[-1].get("response_schema_errors", []))
+                if "signed_order_lines" in base and not moves
+                else _response_shape_errors(role, current, response, self.calls[:-1])
+            )
+            if current.get("schema_correction", {}).get("preserve_empty_prescription"):
+                lookup = response.get("action") in {"ask", "read_history"}
+                items = (response.get("prescription") or {}).get("items")
+                if base["action"] == "reassess_ed_prescription":
+                    if items not in (None, []) or (
+                        not lookup
+                        and response.get("decision") != "defer"
+                        and response.get("action") != "request_medication_reconciliation"
+                    ):
+                        errors.append("Clarify the empty reassessment as deferred or request information.")
                 elif not lookup and items != []:
-                    errors.append('A format correction cannot replace the previous empty prescription with medication items')
-            if current.get('schema_correction', {}).get('preserve_no_order_actions') and (
-                    response.get('order_actions') != [] or response.get('decision') not in {'keep', 'revise'}):
-                errors.append('Keep the explicit no-action decision while correcting its format.')
-            regimen = current.get('schema_correction', {}).get('preserve_single_regimen')
-            if regimen is not None and response.get('prescription') != regimen:
-                errors.append('Keep the complete selected prescription while correcting its format.')
+                    errors.append(
+                        "A format correction cannot replace the previous empty prescription with medication items"
+                    )
+            if current.get("schema_correction", {}).get("preserve_no_order_actions") and (
+                response.get("order_actions") != [] or response.get("decision") not in {"keep", "revise"}
+            ):
+                errors.append("Keep the explicit no-action decision while correcting its format.")
+            regimen = current.get("schema_correction", {}).get("preserve_single_regimen")
+            if regimen is not None and response.get("prescription") != regimen:
+                errors.append("Keep the complete selected prescription while correcting its format.")
             if not errors:
                 if corrections:
-                    self.event('role_response_corrected', role=role, phase=phase,
-                               call_sequence=self.calls[-1]['sequence'], corrected_events=corrections)
-                if (response.get('action') == 'ask' and 'question_recipients' in base
-                        and response['recipient'] != 'patient'):
-                    section = ED_RECORD_SECTIONS[response['recipient']]
-                    self.event('record_question_routed', role=role, phase=phase, question=response['question'],
-                               recipient=response['recipient'], section=section)
-                    return {'action':'read_history', 'section':section, 'offset':0, 'limit':1,
-                            'question':response['question'], 'recipient':response['recipient']}
-                no_medication_action = (response.get('order_actions') == [] and response.get('prescription') == {'items':[]})
-                pharmacy_approved = (role == 'pharmacist' and base['action'] == 'review_prescription'
-                                     and response.get('decision') == 'approve')
-                if ('presigning_requirements' in base and (not no_medication_action or self.ed_source_review_required)
-                        and not pharmacy_approved
-                        and (not self.independent_order_actions or role in {'doctor', 'pharmacist'})
-                        and response.get('action') not in {
-                        'ask', 'read_history', 'search_formulary', 'request_medication_reconciliation'}):
-                    for question in emergency.named_prescribing_checks(response, include_prose=not self.independent_order_actions):
+                    self.event(
+                        "role_response_corrected",
+                        role=role,
+                        phase=phase,
+                        call_sequence=self.calls[-1]["sequence"],
+                        corrected_events=corrections,
+                    )
+                if (
+                    response.get("action") == "ask"
+                    and "question_recipients" in base
+                    and response["recipient"] != "patient"
+                ):
+                    section = ED_RECORD_SECTIONS[response["recipient"]]
+                    self.event(
+                        "record_question_routed",
+                        role=role,
+                        phase=phase,
+                        question=response["question"],
+                        recipient=response["recipient"],
+                        section=section,
+                    )
+                    return {
+                        "action": "read_history",
+                        "section": section,
+                        "offset": 0,
+                        "limit": 1,
+                        "question": response["question"],
+                        "recipient": response["recipient"],
+                    }
+                no_medication_action = response.get("order_actions") == [] and response.get("prescription") == {
+                    "items": []
+                }
+                pharmacy_approved = (
+                    role == "pharmacist"
+                    and base["action"] == "review_prescription"
+                    and response.get("decision") == "approve"
+                )
+                if (
+                    "presigning_requirements" in base
+                    and (not no_medication_action or self.ed_source_review_required)
+                    and not pharmacy_approved
+                    and (not self.independent_order_actions or role in {"doctor", "pharmacist"})
+                    and response.get("action")
+                    not in {"ask", "read_history", "search_formulary", "request_medication_reconciliation"}
+                ):
+                    for question in emergency.named_prescribing_checks(
+                        response, include_prose=not self.independent_order_actions
+                    ):
                         if self.single_prescription and allergies.documentation_only(question):
                             continue
-                        label, separator, detail = question.partition(':')
+                        label, separator, detail = question.partition(":")
                         previous = self.ed_questions.get(label.strip().casefold())
                         if previous and (not separator or detail.strip().casefold() == previous.casefold()):
                             continue
                         if question.casefold() not in {q.casefold() for q in self.ed_questions.values()}:
-                            self.ed_questions['q' + str(len(self.ed_questions) + 1)] = question
+                            self.ed_questions["q" + str(len(self.ed_questions) + 1)] = question
                 return response
-            permitted = (schema_corrections < RESPONSE_CONTRACT_POLICY["max_schema_corrections"]
-                         and schema_correction_allowed(response, observation.get('action')))
-            repeated_lookup = (role == 'doctor' and base.get('action') == 'sign_medication_names'
-                               and response.get('action') in {'ask', 'read_history'}
-                               and errors and errors[0].startswith('That exact question or chart page'))
+            permitted = schema_corrections < RESPONSE_CONTRACT_POLICY[
+                "max_schema_corrections"
+            ] and schema_correction_allowed(response, observation.get("action"))
+            repeated_lookup = (
+                role == "doctor"
+                and base.get("action") == "sign_medication_names"
+                and response.get("action") in {"ask", "read_history"}
+                and errors
+                and errors[0].startswith("That exact question or chart page")
+            )
             if repeated_lookup and repeated_lookup_corrections < 2:
                 repeated_lookup_corrections += 1
                 permitted = True
             if binding_confirmation:
                 permitted = False
-            self.event("role_response_schema_invalid", role=role, phase=phase,
-                response_hash=digest(response), contract_errors=errors,
-                correction_attempt=correction, correction_scheduled=permitted,
-                original_clinical_input_hash=original_hash)
+            self.event(
+                "role_response_schema_invalid",
+                role=role,
+                phase=phase,
+                response_hash=digest(response),
+                contract_errors=errors,
+                correction_attempt=correction,
+                correction_scheduled=permitted,
+                original_clinical_input_hash=original_hash,
+            )
             if not permitted:
                 message = "role response contract not satisfied: " + "; ".join(errors)
                 if self.medication_names_only:
-                    repeated_inquiry = (repeated_lookup or (
-                        (current.get('require_medication_name_decision') or current.get('require_working_assessment'))
-                        and response.get('action') in {'ask', 'read_history'}))
-                    reason = 'model_output_contract_invalid'
+                    repeated_inquiry = repeated_lookup or (
+                        (current.get("require_medication_name_decision") or current.get("require_working_assessment"))
+                        and response.get("action") in {"ask", "read_history"}
+                    )
+                    reason = "model_output_contract_invalid"
                     if repeated_inquiry or medication_names.REJECTED_LOOKUP_ERROR in errors:
-                        reason = 'repeated_clinical_inquiry'
-                    elif any(error == medication_names.DUPLICATE_NAME_ERROR or
-                             error.startswith(medication_names.UNAVAILABLE_NAME_ERROR) for error in errors):
-                        reason = 'prescription_validation_failed'
+                        reason = "repeated_clinical_inquiry"
+                    elif any(
+                        error == medication_names.DUPLICATE_NAME_ERROR
+                        or error.startswith(medication_names.UNAVAILABLE_NAME_ERROR)
+                        for error in errors
+                    ):
+                        reason = "prescription_validation_failed"
                     raise TechnicalWorkflowFailure(reason, message)
                 raise WorkflowFailure(message)
-            corrections.append(self.events[-1]['sequence'])
+            corrections.append(self.events[-1]["sequence"])
             schema_corrections += 1
-            current = {**deepcopy(base), "schema_correction": {
-                "attempt": schema_corrections, "max_attempts": RESPONSE_CONTRACT_POLICY["max_schema_corrections"],
-                "previous_invalid_response": deepcopy(response), "contract_errors": errors,
-                "original_clinical_input_hash": original_hash,
-                "instruction": "Correct only the role/action/JSON structure using the unchanged clinical inputs. Preserve facts, decisions and uncertainty. Do not invent clinical content, infer missing facts, or claim an application action. Return the requested artifact; an old draft is not automatically accepted."}}
-            if (base['action'] == response.get('action') == 'sign_medication_names'
-                    and (names := medication_names.available_decision_names(response, base))):
-                current['schema_correction'].update(preserve_medication_names=names,
-                    instruction='Keep those exact selected names in the same order. Supply the signed '
-                                'medications rows with a short reason and an evidence ID for every name.')
-                current['allowed_response_actions'] = ['sign_medication_names']
-                kept = (medication_names.preserved_choices(response, base)
-                        if base.get('allowed_problem_ids') is not None else {})
+            current = {
+                **deepcopy(base),
+                "schema_correction": {
+                    "attempt": schema_corrections,
+                    "max_attempts": RESPONSE_CONTRACT_POLICY["max_schema_corrections"],
+                    "previous_invalid_response": deepcopy(response),
+                    "contract_errors": errors,
+                    "original_clinical_input_hash": original_hash,
+                    "instruction": "Correct only the role/action/JSON structure using the unchanged clinical inputs. Preserve facts, decisions and uncertainty. Do not invent clinical content, infer missing facts, or claim an application action. Return the requested artifact; an old draft is not automatically accepted.",
+                },
+            }
+            if base["action"] == response.get("action") == "sign_medication_names" and (
+                names := medication_names.available_decision_names(response, base)
+            ):
+                current["schema_correction"].update(
+                    preserve_medication_names=names,
+                    instruction="Keep those exact selected names in the same order. Supply the signed "
+                    "medications rows with a short reason and an evidence ID for every name.",
+                )
+                current["allowed_response_actions"] = ["sign_medication_names"]
+                kept = (
+                    medication_names.preserved_choices(response, base)
+                    if base.get("allowed_problem_ids") is not None
+                    else {}
+                )
                 if kept:
                     # emergency-v2: a valid problem binding and a valid disposition are clinical choices.
-                    current['schema_correction'].update(kept)
-                    current['schema_correction']['instruction'] += ' Keep ' + ' and '.join(
-                        text for key, text in (('preserve_problem_ids', 'the problem_id of each name in '
-                                                'preserve_problem_ids'),
-                                               ('preserve_disposition', 'the disposition in preserve_disposition'))
-                        if key in kept) + '.'
+                    current["schema_correction"].update(kept)
+                    current["schema_correction"]["instruction"] += (
+                        " Keep "
+                        + " and ".join(
+                            text
+                            for key, text in (
+                                ("preserve_problem_ids", "the problem_id of each name in preserve_problem_ids"),
+                                ("preserve_disposition", "the disposition in preserve_disposition"),
+                            )
+                            if key in kept
+                        )
+                        + "."
+                    )
             if repeated_lookup:
-                current['schema_correction']['instruction'] = (
-                    'This question or chart page already received the response shown in '
-                    'clinical_context.prescribing_clarifications. Review the answer, including any '
-                    'unknown detail. Ask about a different available fact, search the formulary, '
-                    'or sign your own nonempty medication-name decision using the available information.')
+                current["schema_correction"]["instruction"] = (
+                    "This question or chart page already received the response shown in "
+                    "clinical_context.prescribing_clarifications. Review the answer, including any "
+                    "unknown detail. Ask about a different available fact, search the formulary, "
+                    "or sign your own nonempty medication-name decision using the available information."
+                )
                 if repeated_lookup_corrections == 2:
-                    current['require_medication_name_decision'] = True
-                    current['allowed_response_actions'] = ['search_formulary', 'sign_medication_names']
-                    current['schema_correction']['instruction'] = (
-                        'Use the returned answers in clinical_context.prescribing_clarifications. Keep '
-                        'unknown facts unknown. Search the formulary if needed, or sign your own '
-                        'nonempty list of exact catalogue names. The repeated clinical inquiry is closed.')
-            if base['action'] == 'prepare_consultation' and base.get('source_quote_required'):
-                current['schema_correction']['intake_facts'] = [
-                    {'fact_id': f['fact_id'], 'value': f['value']} for f in base['handoff']['facts']
-                    if f.get('fact_id') and isinstance(f.get('value'), str) and f['value'].strip()]
-                current['schema_correction']['instruction'] = (
-                    'Your quote could not be verified. Select the fact you reviewed by copying its fact_id '
+                    current["require_medication_name_decision"] = True
+                    current["allowed_response_actions"] = ["search_formulary", "sign_medication_names"]
+                    current["schema_correction"]["instruction"] = (
+                        "Use the returned answers in clinical_context.prescribing_clarifications. Keep "
+                        "unknown facts unknown. Search the formulary if needed, or sign your own "
+                        "nonempty list of exact catalogue names. The repeated clinical inquiry is closed."
+                    )
+            if base["action"] == "prepare_consultation" and base.get("source_quote_required"):
+                current["schema_correction"]["intake_facts"] = [
+                    {"fact_id": f["fact_id"], "value": f["value"]}
+                    for f in base["handoff"]["facts"]
+                    if f.get("fact_id") and isinstance(f.get("value"), str) and f["value"].strip()
+                ]
+                current["schema_correction"]["instruction"] = (
+                    "Your quote could not be verified. Select the fact you reviewed by copying its fact_id "
                     'into evidence_fact_id. Return {action:"report_read",evidence_fact_id:string}. '
-                    'You may instead copy a clinical value verbatim in its original language.')
-            if base['action'] == 'document' and emergency.NOTE_HEADING_ERROR in errors:
-                current['schema_correction']['ed_note_sections_required'] = True
-                current['required_response']['shape_description'] = (
+                    "You may instead copy a clinical value verbatim in its original language."
+                )
+            if base["action"] == "document" and emergency.NOTE_HEADING_ERROR in errors:
+                current["schema_correction"]["ed_note_sections_required"] = True
+                current["required_response"]["shape_description"] = (
                     "Return {action:'draft',content:{sections:{Subjective:string,Objective:string,"
                     "Assessment:string,Plan:string},source_sequences:[integer]}}. "
-                    'Write all four sections using the supplied sources and the ED note template. '
-                    'Use undocumented for unavailable facts. Preserve your authored findings and order decisions. '
-                    'Use only supplied dialogue sequence IDs, or [] for chart-only content.')
-            if base['action'] in {'assess', 'record_diagnosis'} and errors == [PRIMARY_DIAGNOSIS_ERROR]:
-                diagnoses = response.get('diagnoses', [])
-                if diagnoses and all(row.get('certainty') in {'working', 'confirmed'} for row in diagnoses):
-                    candidates = [i for i, row in enumerate(diagnoses) if row.get('primary') is True]
+                    "Write all four sections using the supplied sources and the ED note template. "
+                    "Use undocumented for unavailable facts. Preserve your authored findings and order decisions. "
+                    "Use only supplied dialogue sequence IDs, or [] for chart-only content."
+                )
+            if base["action"] in {"assess", "record_diagnosis"} and errors == [PRIMARY_DIAGNOSIS_ERROR]:
+                diagnoses = response.get("diagnoses", [])
+                if diagnoses and all(row.get("certainty") in {"working", "confirmed"} for row in diagnoses):
+                    candidates = [i for i, row in enumerate(diagnoses) if row.get("primary") is True]
                     choices = candidates or range(len(diagnoses))
-                    current['schema_correction'].update(
-                        primary_diagnosis_choices=[{'index': i, **diagnoses[i]} for i in choices],
-                        instruction='Select one of your listed diagnoses as primary. Return only '
-                                    '{primary_diagnosis_index:integer}. The other diagnosis details stay as submitted.')
+                    current["schema_correction"].update(
+                        primary_diagnosis_choices=[{"index": i, **diagnoses[i]} for i in choices],
+                        instruction="Select one of your listed diagnoses as primary. Return only "
+                        "{primary_diagnosis_index:integer}. The other diagnosis details stay as submitted.",
+                    )
                     continue
-            if base['action'] == 'finalize_note' and response.get('decision') == 'revise':
-                current['schema_correction']['instruction'] += (
-                    ' Return decision=revise, the full corrected note, and the same finalized value if one was given.')
-            if 'signed_order_lines' not in base and empty_prescription_format_error(response, base['action']):
-                instruction = ('Preserve the empty order list and the reason you gave. If no order can be made '
-                    'yet, return decision=defer and your reason. You may instead request a specific record or '
-                    'ask a clarifying question. Do not add drugs or approve the previous proposal as a format fix.'
-                    if base['action'] == 'reassess_ed_prescription' else
-                    'Correct only the response structure. Preserve prescription.items=[] and the actual reason for no dispensing. Use decision=defer if your assessment remains pending, or no_prescription for your actual no-dispensing decision. A question uses action=ask and question, within the remaining question budget, never decision=ask. Do not introduce medication items, infer missing facts or change uncertainty into approval.')
-                current['schema_correction'].update(preserve_empty_prescription=True, instruction=instruction)
+            if base["action"] == "finalize_note" and response.get("decision") == "revise":
+                current["schema_correction"]["instruction"] += (
+                    " Return decision=revise, the full corrected note, and the same finalized value if one was given."
+                )
+            if "signed_order_lines" not in base and empty_prescription_format_error(response, base["action"]):
+                instruction = (
+                    "Preserve the empty order list and the reason you gave. If no order can be made "
+                    "yet, return decision=defer and your reason. You may instead request a specific record or "
+                    "ask a clarifying question. Do not add drugs or approve the previous proposal as a format fix."
+                    if base["action"] == "reassess_ed_prescription"
+                    else "Correct only the response structure. Preserve prescription.items=[] and the actual reason for no dispensing. Use decision=defer if your assessment remains pending, or no_prescription for your actual no-dispensing decision. A question uses action=ask and question, within the remaining question budget, never decision=ask. Do not introduce medication items, infer missing facts or change uncertainty into approval."
+                )
+                current["schema_correction"].update(preserve_empty_prescription=True, instruction=instruction)
         raise AssertionError("unreachable schema correction")
 
     def _respond_once(self, role, observation, *, phase, family=None, correction=0, original_input_hash=None):
@@ -1124,14 +1635,21 @@ class _Execution:
             self.sessions[key] = self.runner.factory.session(scope, role, family)
         session = self.sessions[key]
         visible = {**deepcopy(observation), "data_kind": self.case["data_kind"]}
-        call = {"sequence": len(self.calls)+1, "role": role, "phase": phase,
-                'execution_segment': self.runner.continuation.data['segments'] if self.runner.continuation else 1,
-                "model_family": family, "observation_hash": digest(visible), "observation": visible,
-                "schema_correction_attempt": correction, "original_clinical_input_hash": original_input_hash,
-                "started_at": _utc()}
+        call = {
+            "sequence": len(self.calls) + 1,
+            "role": role,
+            "phase": phase,
+            "execution_segment": self.runner.continuation.data["segments"] if self.runner.continuation else 1,
+            "model_family": family,
+            "observation_hash": digest(visible),
+            "observation": visible,
+            "schema_correction_attempt": correction,
+            "original_clinical_input_hash": original_input_hash,
+            "started_at": _utc(),
+        }
         start = time.monotonic()
-        call['elapsed_start_seconds'] = start - self.clock_origin
-        call['clock_id'] = self.clock_id
+        call["elapsed_start_seconds"] = start - self.clock_origin
+        call["clock_id"] = self.clock_id
         try:
             response = session.respond(visible)
             if not isinstance(response, dict):
@@ -1139,148 +1657,266 @@ class _Execution:
             assert_response_visible(response)
             raw = response
             try:
-                if role == 'patient' and response.get('action') == 'answer':
+                if role == "patient" and response.get("action") == "answer":
                     response = patient_answer(observation, response)
-                if role == 'preconsult_ai' and response.get('action') == 'summary':
+                if role == "preconsult_ai" and response.get("action") == "summary":
                     response = intake_summary(observation, response)
-                correction_request = observation.get('schema_correction', {})
-                if correction_request.get('primary_diagnosis_choices'):
-                    selected = response.get('primary_diagnosis_index')
-                    if type(selected) is not int or selected not in {row['index'] for row in correction_request['primary_diagnosis_choices']}:
-                        raise ValueError('Select one of the diagnoses you listed as the primary diagnosis.')
-                    response = deepcopy(correction_request['previous_invalid_response'])
-                    for position, row in enumerate(response['diagnoses']):
-                        row['primary'] = position == selected
-                if observation['action'] == 'review_ed_chart_page' and observation.get('source_quote_required'):
+                correction_request = observation.get("schema_correction", {})
+                if correction_request.get("primary_diagnosis_choices"):
+                    selected = response.get("primary_diagnosis_index")
+                    if type(selected) is not int or selected not in {
+                        row["index"] for row in correction_request["primary_diagnosis_choices"]
+                    }:
+                        raise ValueError("Select one of the diagnoses you listed as the primary diagnosis.")
+                    response = deepcopy(correction_request["previous_invalid_response"])
+                    for position, row in enumerate(response["diagnoses"]):
+                        row["primary"] = position == selected
+                if observation["action"] == "review_ed_chart_page" and observation.get("source_quote_required"):
                     response = emergency.normalize_chart_receipt(response, observation)
-                if observation['action'] == 'prepare_consultation' and observation.get('source_quote_required'):
+                if observation["action"] == "prepare_consultation" and observation.get("source_quote_required"):
                     response = emergency.normalize_intake_receipt(response, observation)
-                questions = response.get('outstanding_checks')
-                if (observation.get('presigning_requirements') and observation['action'] == 'assess'
-                        and role == 'doctor' and response.get('action') == 'assessment_complete'
-                        and isinstance(reconciliation := response.get('medication_reconciliation'), dict)
-                        and isinstance(reconciliation.get('unresolved'), list)
-                        and 'outstanding_checks' not in response):
+                questions = response.get("outstanding_checks")
+                if (
+                    observation.get("presigning_requirements")
+                    and observation["action"] == "assess"
+                    and role == "doctor"
+                    and response.get("action") == "assessment_complete"
+                    and isinstance(reconciliation := response.get("medication_reconciliation"), dict)
+                    and isinstance(reconciliation.get("unresolved"), list)
+                    and "outstanding_checks" not in response
+                ):
                     # The assessment already supplies unresolved reconciliation items and the treating physician's plan.
-                    response = {**response, 'outstanding_checks': emergency.named_prescribing_checks(response)}
-                if (observation.get('presigning_requirements') and isinstance(questions, list)
-                        and any(isinstance(q, dict) for q in questions)
-                        and all(isinstance(q, str) or (isinstance(q, dict) and set(q) == {'question'}
-                                and isinstance(q['question'], str)) for q in questions)):
-                    response = {**response, 'outstanding_checks': [q if isinstance(q, str) else q['question'] for q in questions]}
-                if (observation.get('soa_note_template') and isinstance(response.get('content'), dict)
-                        and (observation['action'] == 'document' or response.get('decision') == 'revise')):
-                    response = {**response, 'content': soap_visit.normalized_note_content(
-                        response['content'], observation['recorded_problems'])}
-                if observation.get('ed_note_template') and isinstance(response.get('content'), dict):
-                    content = response['content']
-                    if (correction_request.get('ed_note_sections_required')
-                            and set(content) == {'sections', 'source_sequences'}):
-                        response = {**response, 'content': {
-                            'text': emergency.render_soap_sections(content['sections']),
-                            'source_sequences': content['source_sequences']}}
-                        content = response['content']
-                    formatted = emergency.format_soap_headings(content.get('text'))
-                    if formatted != content.get('text'):
-                        response = {**response, 'content': {**content, 'text': formatted}}
+                    response = {**response, "outstanding_checks": emergency.named_prescribing_checks(response)}
+                if (
+                    observation.get("presigning_requirements")
+                    and isinstance(questions, list)
+                    and any(isinstance(q, dict) for q in questions)
+                    and all(
+                        isinstance(q, str)
+                        or (isinstance(q, dict) and set(q) == {"question"} and isinstance(q["question"], str))
+                        for q in questions
+                    )
+                ):
+                    response = {
+                        **response,
+                        "outstanding_checks": [q if isinstance(q, str) else q["question"] for q in questions],
+                    }
+                if (
+                    observation.get("soa_note_template")
+                    and isinstance(response.get("content"), dict)
+                    and (observation["action"] == "document" or response.get("decision") == "revise")
+                ):
+                    response = {
+                        **response,
+                        "content": soap_visit.normalized_note_content(
+                            response["content"], observation["recorded_problems"]
+                        ),
+                    }
+                if observation.get("ed_note_template") and isinstance(response.get("content"), dict):
+                    content = response["content"]
+                    if correction_request.get("ed_note_sections_required") and set(content) == {
+                        "sections",
+                        "source_sequences",
+                    }:
+                        response = {
+                            **response,
+                            "content": {
+                                "text": emergency.render_soap_sections(content["sections"]),
+                                "source_sequences": content["source_sequences"],
+                            },
+                        }
+                        content = response["content"]
+                    formatted = emergency.format_soap_headings(content.get("text"))
+                    if formatted != content.get("text"):
+                        response = {**response, "content": {**content, "text": formatted}}
                 errors = _response_shape_errors(role, observation, response, self.calls)
             except ValueError as exc:
                 errors = [str(exc)]
             if raw != response:
-                call['submitted_response'] = deepcopy(raw)
-            call.update(status="invalid_schema" if errors else "completed", response=deepcopy(response),
-                        response_hash=digest(response), response_schema_errors=errors)
+                call["submitted_response"] = deepcopy(raw)
+            call.update(
+                status="invalid_schema" if errors else "completed",
+                response=deepcopy(response),
+                response_hash=digest(response),
+                response_schema_errors=errors,
+            )
             return deepcopy(response)
         except KeyboardInterrupt:
             call.update(status="interrupted", error_type="KeyboardInterrupt")
             raise
         except ResponseBoundaryError as exc:
-            call.update(status='invalid_response_boundary', error_type=type(exc).__name__,
-                        response=deepcopy(exc.response), response_hash=digest(exc.response),
-                        response_boundary_error=exc.boundary_reason)
+            call.update(
+                status="invalid_response_boundary",
+                error_type=type(exc).__name__,
+                response=deepcopy(exc.response),
+                response_hash=digest(exc.response),
+                response_boundary_error=exc.boundary_reason,
+            )
             raise
         except Exception as exc:
             from twinhospital.linked.continuation import EncounterDeferred
-            call.update(status='waiting_retry' if isinstance(exc, EncounterDeferred) else 'failed',
-                        error_type=type(exc).__name__, error=str(exc)[:500])
+
+            call.update(
+                status="waiting_retry" if isinstance(exc, EncounterDeferred) else "failed",
+                error_type=type(exc).__name__,
+                error=str(exc)[:500],
+            )
             raise
         finally:
             end = time.monotonic()
-            call.update(wall_seconds=end-start, elapsed_end_seconds=end-self.clock_origin,
-                        usage=deepcopy(getattr(session, "last_usage", None)),
-                        model_name=getattr(session, "model_name", None),
-                        memory_policy=getattr(session, "memory_policy", None),
-                        response_parse=deepcopy(getattr(session, "last_parse_metadata", None)),
-                        request_id=getattr(session, "last_request_id", None))
-            if getattr(session, 'observed_seconds', None) is not None:
-                call.update(wall_seconds=session.observed_seconds, started_at=session.observed_started_at,
-                            execution_segment=session.origin_segment,
-                            replayed_from_checkpoint=session.replayed)
+            call.update(
+                wall_seconds=end - start,
+                elapsed_end_seconds=end - self.clock_origin,
+                usage=deepcopy(getattr(session, "last_usage", None)),
+                model_name=getattr(session, "model_name", None),
+                memory_policy=getattr(session, "memory_policy", None),
+                response_parse=deepcopy(getattr(session, "last_parse_metadata", None)),
+                request_id=getattr(session, "last_request_id", None),
+            )
+            if getattr(session, "observed_seconds", None) is not None:
+                call.update(
+                    wall_seconds=session.observed_seconds,
+                    started_at=session.observed_started_at,
+                    execution_segment=session.origin_segment,
+                    replayed_from_checkpoint=session.replayed,
+                )
                 if session.replayed:
-                    call.pop('elapsed_start_seconds')
-                    call.pop('elapsed_end_seconds')
-                    call.pop('clock_id')
+                    call.pop("elapsed_start_seconds")
+                    call.pop("elapsed_end_seconds")
+                    call.pop("clock_id")
             self.calls.append(call)
-            if not getattr(session, 'replayed', False):
+            if not getattr(session, "replayed", False):
                 self.journal("calls.jsonl", call)
-            self.event("role_call", role=role, phase=phase, model_family=family,
-                       call_sequence=call["sequence"], status=call["status"],
-                       elapsed_start_seconds=call.get('elapsed_start_seconds'),
-                       elapsed_end_seconds=call.get('elapsed_end_seconds'),
-                       observation_hash=call["observation_hash"], response_hash=call.get("response_hash"))
+            self.event(
+                "role_call",
+                role=role,
+                phase=phase,
+                model_family=family,
+                call_sequence=call["sequence"],
+                status=call["status"],
+                elapsed_start_seconds=call.get("elapsed_start_seconds"),
+                elapsed_end_seconds=call.get("elapsed_end_seconds"),
+                observation_hash=call["observation_hash"],
+                response_hash=call.get("response_hash"),
+            )
 
     def perform(self, operation, payload, role="doctor", *, write=True):
         from twinhospital.linked.continuation import EncounterDeferred
 
-        if operation in {'order.save', 'order.attest'} and self.emergency and self.ed_prescribing_phase == 'closed':
-            raise WorkflowFailure('The signed ED regimen is fixed for this encounter')
-        if (operation == 'history.query' and payload.get('section') in {'ed_reassessment_reports','ed_reassessment_workup'}
-                and self.ed_prescribing_phase == 'reassessment' and self.ed_checkpoints):
-            payload = {**payload, 'release_before_seconds': self.ed_checkpoints[self.ed_checkpoint_index]['release_before_seconds']}
-        self.request_sequence+=1
-        request_id=self.prefix+':business:'+str(self.request_sequence)
-        context = {**self.context, "role": role, "actor_id": role + "-1",
-                   "action_request_id":request_id,
-                   "idempotency_key": self.prefix + ":" + operation + ":" + digest(payload)[:20]}
+        if operation in {"order.save", "order.attest"} and self.emergency and self.ed_prescribing_phase == "closed":
+            raise WorkflowFailure("The signed ED regimen is fixed for this encounter")
+        if (
+            operation == "history.query"
+            and payload.get("section") in {"ed_reassessment_reports", "ed_reassessment_workup"}
+            and self.ed_prescribing_phase == "reassessment"
+            and self.ed_checkpoints
+        ):
+            payload = {
+                **payload,
+                "release_before_seconds": self.ed_checkpoints[self.ed_checkpoint_index]["release_before_seconds"],
+            }
+        self.request_sequence += 1
+        request_id = self.prefix + ":business:" + str(self.request_sequence)
+        context = {
+            **self.context,
+            "role": role,
+            "actor_id": role + "-1",
+            "action_request_id": request_id,
+            "idempotency_key": self.prefix + ":" + operation + ":" + digest(payload)[:20],
+        }
         started = time.monotonic()
-        self.event('business_request_intent',request_id=request_id,operation=operation,
-                   scope=deepcopy(context),payload_hash=digest(payload))
+        self.event(
+            "business_request_intent",
+            request_id=request_id,
+            operation=operation,
+            scope=deepcopy(context),
+            payload_hash=digest(payload),
+        )
         try:
             response = self.runner.backend.execute(operation, deepcopy(payload), context)
         except EncounterDeferred:
             raise
         except Exception as exc:
-            self.event('business_request_outcome',request_id=request_id,operation=operation,
-                       status='unresolved_exception',error_type=type(exc).__name__,native_effect=None,
-                       elapsed_start_seconds=started-self.clock_origin)
+            self.event(
+                "business_request_outcome",
+                request_id=request_id,
+                operation=operation,
+                status="unresolved_exception",
+                error_type=type(exc).__name__,
+                native_effect=None,
+                elapsed_start_seconds=started - self.clock_origin,
+            )
             # A raised request can have an uncertain native effect. Record the
             # attempted operation, but do not assert that it was safely undone.
-            self.event("business_operation", operation=operation, role=role, payload_hash=digest(payload),request_id=request_id,
-                response={"status": "failed_exception", "error_type": type(exc).__name__,
-                    "readback_verified": False, "native_effect": None,
-                    "protection_source": "runtime_observed_exception_native_effect_unknown"},
-                wall_seconds=time.monotonic()-started)
+            self.event(
+                "business_operation",
+                operation=operation,
+                role=role,
+                payload_hash=digest(payload),
+                request_id=request_id,
+                response={
+                    "status": "failed_exception",
+                    "error_type": type(exc).__name__,
+                    "readback_verified": False,
+                    "native_effect": None,
+                    "protection_source": "runtime_observed_exception_native_effect_unknown",
+                },
+                wall_seconds=time.monotonic() - started,
+            )
             raise
         if not isinstance(response, dict):
-            self.event('business_request_outcome',request_id=request_id,operation=operation,
-                       status='unresolved_invalid_response',native_effect=None,
-                       elapsed_start_seconds=started-self.clock_origin)
-            self.event("business_operation", operation=operation, role=role, payload_hash=digest(payload),request_id=request_id,
+            self.event(
+                "business_request_outcome",
+                request_id=request_id,
+                operation=operation,
+                status="unresolved_invalid_response",
+                native_effect=None,
+                elapsed_start_seconds=started - self.clock_origin,
+            )
+            self.event(
+                "business_operation",
+                operation=operation,
+                role=role,
+                payload_hash=digest(payload),
+                request_id=request_id,
                 response={"status": "invalid_response", "readback_verified": False, "native_effect": None},
-                wall_seconds=time.monotonic()-started)
+                wall_seconds=time.monotonic() - started,
+            )
             raise WorkflowFailure("backend returned a non-object response")
-        self.event('business_request_outcome',request_id=request_id,operation=operation,
-                   status='response_observed',response_hash=digest(response),
-                   elapsed_start_seconds=started-self.clock_origin,
-                   readback_verified=response.get('readback_verified'),native_effect=response.get('native_effect'))
-        if response.get('transport_recovery'):
-            self.event('business_transport_recovered', operation=operation, request_id=request_id,
-                       reason=response['transport_recovery'])
-        boundary={}
-        if operation=='queue.enter' and response.get('readback_verified') and response.get('status') in {'executed','replayed','ok'}:
-            boundary={'clock_boundary':'queue_entry_persisted'}
-        self.event("business_operation", operation=operation, role=role, payload_hash=digest(payload),request_id=request_id,
-                   response=deepcopy(response), wall_seconds=time.monotonic()-started,**boundary)
+        self.event(
+            "business_request_outcome",
+            request_id=request_id,
+            operation=operation,
+            status="response_observed",
+            response_hash=digest(response),
+            elapsed_start_seconds=started - self.clock_origin,
+            readback_verified=response.get("readback_verified"),
+            native_effect=response.get("native_effect"),
+        )
+        if response.get("transport_recovery"):
+            self.event(
+                "business_transport_recovered",
+                operation=operation,
+                request_id=request_id,
+                reason=response["transport_recovery"],
+            )
+        boundary = {}
+        if (
+            operation == "queue.enter"
+            and response.get("readback_verified")
+            and response.get("status") in {"executed", "replayed", "ok"}
+        ):
+            boundary = {"clock_boundary": "queue_entry_persisted"}
+        self.event(
+            "business_operation",
+            operation=operation,
+            role=role,
+            payload_hash=digest(payload),
+            request_id=request_id,
+            response=deepcopy(response),
+            wall_seconds=time.monotonic() - started,
+            **boundary,
+        )
         if response.get("status") not in {"executed", "replayed", "ok"}:
             raise WorkflowFailure(f"{operation} rejected: {response.get('reason', 'unknown')}")
         if not response.get("readback_verified"):
@@ -1292,8 +1928,11 @@ class _Execution:
 
     def register(self):
         patient = self.case["patient_initial"]
-        data = self.perform("registration.create", {"patient_key": self.case["patient_key"],
-                            "demographics": deepcopy(patient.get("demographics", {}))}, "administrator")
+        data = self.perform(
+            "registration.create",
+            {"patient_key": self.case["patient_key"], "demographics": deepcopy(patient.get("demographics", {}))},
+            "administrator",
+        )
         if not data.get("patient_id") or not data.get("encounter_id"):
             raise WorkflowFailure("registration did not return patient and encounter IDs")
         self.context.update(patient_id=data["patient_id"], encounter_id=data["encounter_id"])
@@ -1302,16 +1941,22 @@ class _Execution:
         if str(queued.get("encounter_id")) != str(self.context["encounter_id"]):
             raise WorkflowFailure("queue read-back does not match registered encounter")
         chart = self.case["his_initial"]
-        if 'ed_order_checkpoints' in chart.get('time_basis', {}):
-            chart = {**chart, 'time_basis': {k:v for k,v in chart['time_basis'].items() if k != 'ed_order_checkpoints'}}
+        if "ed_order_checkpoints" in chart.get("time_basis", {}):
+            chart = {
+                **chart,
+                "time_basis": {k: v for k, v in chart["time_basis"].items() if k != "ed_order_checkpoints"},
+            }
         if self.soap_order:
             chart, projection = soap_visit.physician_chart(self.case, chart)
-            projection['imported_chart_hash'] = digest({"history": chart})
-            self.result['artifacts']['physician_chart_projection'] = deepcopy(projection)
-            self.event('physician_chart_projected', policy=projection['policy'],
-                       withheld_patient_story=len(projection['withheld_patient_story']),
-                       withheld_closing_rows={k: len(v) for k, v in projection['withheld_closing_rows'].items()},
-                       imported_chart_hash=projection['imported_chart_hash'])
+            projection["imported_chart_hash"] = digest({"history": chart})
+            self.result["artifacts"]["physician_chart_projection"] = deepcopy(projection)
+            self.event(
+                "physician_chart_projected",
+                policy=projection["policy"],
+                withheld_patient_story=len(projection["withheld_patient_story"]),
+                withheld_closing_rows={k: len(v) for k, v in projection["withheld_closing_rows"].items()},
+                imported_chart_hash=projection["imported_chart_hash"],
+            )
         self.perform("history.import", {"history": chart}, "administrator")
         initial = self.perform("history.index", {}, "doctor", write=False).get("history")
         if not isinstance(initial, dict) or initial.get("view_type") != "bounded_history_directory":
@@ -1319,23 +1964,38 @@ class _Execution:
         if json_bytes(initial) > INITIAL_BYTE_LIMIT:
             raise WorkflowFailure("hospital history directory exceeds its byte limit")
         if self.ips_on_demand:
-            initial = {key: initial[key] for key in ('view_type', 'opening_summary', 'demographics',
-                                                     'sections', 'time_basis', 'query_max_records')}
-            allergy = initial['opening_summary']['allergies']
-            if allergy['entry_count'] > len(allergy['entries']):
-                page = self.perform('history.query', {'section': 'allergy_record', 'offset': 0, 'limit': 1},
-                                    'doctor', write=False)['page']
-                (row,) = page['records']
-                items = row['record']['items']
-                if len(items) != allergy['entry_count']:
-                    raise WorkflowFailure('The fixed allergy list differs from the opening chart index.')
-                allergy['entries'] = deepcopy(items)
-            initial['reading_guide'] = (
-                'Use the verified opening summary directly. The section list is an index. '
-                'Search a section with a specific term only if a decision needs a missing fact.')
-        self.history = {"initial_view": initial, "queried_pages": [], "last_query_feedback": None,
-                        "visible_history_byte_limit": HISTORY_CONTEXT_BYTE_LIMIT,
-                        "unshown_is_not_absent": True}
+            initial = {
+                key: initial[key]
+                for key in (
+                    "view_type",
+                    "opening_summary",
+                    "demographics",
+                    "sections",
+                    "time_basis",
+                    "query_max_records",
+                )
+            }
+            allergy = initial["opening_summary"]["allergies"]
+            if allergy["entry_count"] > len(allergy["entries"]):
+                page = self.perform(
+                    "history.query", {"section": "allergy_record", "offset": 0, "limit": 1}, "doctor", write=False
+                )["page"]
+                (row,) = page["records"]
+                items = row["record"]["items"]
+                if len(items) != allergy["entry_count"]:
+                    raise WorkflowFailure("The fixed allergy list differs from the opening chart index.")
+                allergy["entries"] = deepcopy(items)
+            initial["reading_guide"] = (
+                "Use the verified opening summary directly. The section list is an index. "
+                "Search a section with a specific term only if a decision needs a missing fact."
+            )
+        self.history = {
+            "initial_view": initial,
+            "queried_pages": [],
+            "last_query_feedback": None,
+            "visible_history_byte_limit": HISTORY_CONTEXT_BYTE_LIMIT,
+            "unshown_is_not_absent": True,
+        }
         self.result["artifacts"]["visible_history"] = deepcopy(self.history)
         self.diagnosis_catalogue = self.perform("diagnosis.catalogue", {}, "doctor", write=False).get("items", [])
         if not isinstance(self.diagnosis_catalogue, list):
@@ -1344,271 +2004,475 @@ class _Execution:
 
     def history_queries_remaining(self, phase):
         used = self.history_query_counts.get(phase, 0)
-        return self.work_limit('history_queries_per_phase', used, scope=phase) - used
+        return self.work_limit("history_queries_per_phase", used, scope=phase) - used
 
     def available_history_sections(self, actor_role):
         """Section names the actor can query at this point in the encounter."""
-        sections = set(self.history['initial_view'].get('sections', {}))
-        directory = self.history.get('ed_diagnostic_directory') or {}
-        released = set(directory.get('released_sections', ()))
-        if actor_role == 'doctor':
+        sections = set(self.history["initial_view"].get("sections", {}))
+        directory = self.history.get("ed_diagnostic_directory") or {}
+        released = set(directory.get("released_sections", ()))
+        if actor_role == "doctor":
             sections.update(released)
         sections.difference_update(set(emergency.REPORT_SECTIONS.values()) - released)
-        if 'ed_workup' in self.history:
-            sections.add('ed_workup')
+        if "ed_workup" in self.history:
+            sections.add("ed_workup")
         for wave, workup in emergency.WORKUP_SECTIONS.items():
-            if ((self.ips_on_demand and emergency.REPORT_SECTIONS[wave] in released)
-                    or (wave in self.ed_review and workup in self.case['his_initial'])):
+            if (self.ips_on_demand and emergency.REPORT_SECTIONS[wave] in released) or (
+                wave in self.ed_review and workup in self.case["his_initial"]
+            ):
                 sections.add(workup)
-        stage = directory.get('stage')
-        if stage != 'closing':
-            sections.discard('ed_closing_workup')
-        if stage not in {'reassessment', 'closing'}:
-            sections.discard('ed_reassessment_workup')
+        stage = directory.get("stage")
+        if stage != "closing":
+            sections.discard("ed_closing_workup")
+        if stage not in {"reassessment", "closing"}:
+            sections.discard("ed_reassessment_workup")
         if self.emergency:
-            sections.add('current_ed_medication_activity')
-        if self.prescribing_required and not (actor_role == 'doctor' and self.ips_on_demand):
-            sections.update(('ed_examination_record', 'ed_referral_record'))
+            sections.add("current_ed_medication_activity")
+        if self.prescribing_required and not (actor_role == "doctor" and self.ips_on_demand):
+            sections.update(("ed_examination_record", "ed_referral_record"))
         return sections | {alias for alias, canonical in ED_RECORD_SECTIONS.items() if canonical in sections}
 
     def read_history(self, action, phase, *, actor_role="doctor"):
-        reconciliation_phase = (phase.startswith('in_hospital_reconciliation_') and
-            phase[len('in_hospital_reconciliation_'):].isdigit() and actor_role == 'pharmacist')
-        disposition_lookup = phase == 'final_ed_disposition' and actor_role == 'doctor'
-        diagnosis_lookup = self.soap_order and phase == soap_visit.DIAGNOSIS_PHASE and actor_role == 'doctor'
-        if (phase not in PHYSICIAN_DIALOGUE_PHASES and not reconciliation_phase and not disposition_lookup
-                and not diagnosis_lookup):
+        reconciliation_phase = (
+            phase.startswith("in_hospital_reconciliation_")
+            and phase[len("in_hospital_reconciliation_") :].isdigit()
+            and actor_role == "pharmacist"
+        )
+        disposition_lookup = phase == "final_ed_disposition" and actor_role == "doctor"
+        diagnosis_lookup = self.soap_order and phase == soap_visit.DIAGNOSIS_PHASE and actor_role == "doctor"
+        if (
+            phase not in PHYSICIAN_DIALOGUE_PHASES
+            and not reconciliation_phase
+            and not disposition_lookup
+            and not diagnosis_lookup
+        ):
             raise WorkflowFailure("history lookup is unavailable in this role phase")
         if self.history_queries_remaining(phase) <= 0:
             raise WorkflowFailure("physician history lookup limit exhausted")
-        request = {k: deepcopy(action[k]) for k in ("section", "encounter_key", "term", "offset", "limit") if k in action}
+        request = {
+            k: deepcopy(action[k]) for k in ("section", "encounter_key", "term", "offset", "limit") if k in action
+        }
         request.setdefault("offset", 0)
         request.setdefault("limit", 5)
         validation_errors = []
-        section = request.get('section')
+        section = request.get("section")
         if section in ED_RECORD_SECTIONS:
-            section = request['section'] = ED_RECORD_SECTIONS[section]
-        directory = self.history.get('ed_diagnostic_directory')
-        term = request.get('term')
-        released = (directory or {}).get('released_sections', [])
-        if ((section in emergency.REPORT_SECTIONS.values() and section not in released)
-                or (section == 'ed_closing_workup' and (directory or {}).get('stage') != 'closing')
-                or (section == 'ed_reassessment_workup' and (directory or {}).get('stage') not in {'reassessment','closing'})):
-            self.history['last_query_feedback'] = {'section': section, 'status': 'not_yet_released',
-                'instruction': 'Only results reported by the current chart review point are available.'}
-            self.event('ed_report_query_before_release', phase=phase, section=section, role=actor_role)
+            section = request["section"] = ED_RECORD_SECTIONS[section]
+        directory = self.history.get("ed_diagnostic_directory")
+        term = request.get("term")
+        released = (directory or {}).get("released_sections", [])
+        if (
+            (section in emergency.REPORT_SECTIONS.values() and section not in released)
+            or (section == "ed_closing_workup" and (directory or {}).get("stage") != "closing")
+            or (
+                section == "ed_reassessment_workup"
+                and (directory or {}).get("stage") not in {"reassessment", "closing"}
+            )
+        ):
+            self.history["last_query_feedback"] = {
+                "section": section,
+                "status": "not_yet_released",
+                "instruction": "Only results reported by the current chart review point are available.",
+            }
+            self.event("ed_report_query_before_release", phase=phase, section=section, role=actor_role)
             return
-        if (directory and actor_role == 'doctor' and section == 'ed_diagnostic_reports'
-                and isinstance(term, str) and term and request['offset'] == 0
-                and (not self.prescribing_required or
-                     term.casefold() not in {name.casefold() for name in directory['tests_by_section'].get(section, [])})):
+        if (
+            directory
+            and actor_role == "doctor"
+            and section == "ed_diagnostic_reports"
+            and isinstance(term, str)
+            and term
+            and request["offset"] == 0
+            and (
+                not self.prescribing_required
+                or term.casefold() not in {name.casefold() for name in directory["tests_by_section"].get(section, [])}
+            )
+        ):
             key = term.casefold()
-            for target, titles in directory['tests_by_section'].items():
-                if any((key == name.casefold() if self.prescribing_required else key in name.casefold()) for name in titles):
-                    section = request['section'] = target
+            for target, titles in directory["tests_by_section"].items():
+                if any(
+                    (key == name.casefold() if self.prescribing_required else key in name.casefold()) for name in titles
+                ):
+                    section = request["section"] = target
                     break
-        order_record = (self.emergency and section == 'current_ed_medication_activity')
-        referral_record = self.prescribing_required and section == 'ed_referral_record'
-        exam_record = self.prescribing_required and section == 'ed_examination_record'
+        order_record = self.emergency and section == "current_ed_medication_activity"
+        referral_record = self.prescribing_required and section == "ed_referral_record"
+        exam_record = self.prescribing_required and section == "ed_examination_record"
         encounter_record = order_record or referral_record or exam_record
-        if actor_role == 'doctor' and self.ips_on_demand:
+        if actor_role == "doctor" and self.ips_on_demand:
             if not isinstance(term, str) or not term.strip():
-                validation_errors.append('Use term with the specific fact or test you need.')
+                validation_errors.append("Use term with the specific fact or test you need.")
             if referral_record or exam_record:
-                validation_errors.append('Search ed_workup or ed_reassessment_workup with a specific term.')
+                validation_errors.append("Search ed_workup or ed_reassessment_workup with a specific term.")
         if not encounter_record and section not in self.available_history_sections(actor_role):
             validation_errors.append("unknown clinical chart section; choose a section from initial_view.sections")
-        if (type(request["offset"]) is not int or request["offset"] < 0 or
-                type(request["limit"]) is not int or not 1 <= request["limit"] <= MAX_PAGE_RECORDS):
+        if (
+            type(request["offset"]) is not int
+            or request["offset"] < 0
+            or type(request["limit"]) is not int
+            or not 1 <= request["limit"] <= MAX_PAGE_RECORDS
+        ):
             validation_errors.append("offset must be an integer >=0 and limit must be an integer in 1..20")
         if request.get("term") is not None and (not isinstance(request["term"], str) or len(request["term"]) > 128):
             validation_errors.append("term must be a string of at most 128 characters")
-        if request.get('encounter_key') is not None and not isinstance(request['encounter_key'],str):
-            validation_errors.append('encounter_key must be a returned encounter_ref string')
-        if (encounter_record or section in INDEX_ED_SECTIONS) and request.get('encounter_key') is not None:
+        if request.get("encounter_key") is not None and not isinstance(request["encounter_key"], str):
+            validation_errors.append("encounter_key must be a returned encounter_ref string")
+        if (encounter_record or section in INDEX_ED_SECTIONS) and request.get("encounter_key") is not None:
             validation_errors.append(ED_SCOPE_ERROR)
-        if encounter_record and request['offset'] != 0:
-            validation_errors.append('Read this single current-encounter record with offset 0.')
+        if encounter_record and request["offset"] != 0:
+            validation_errors.append("Read this single current-encounter record with offset 0.")
         self.history_query_counts[phase] = self.history_query_counts.get(phase, 0) + 1
-        if actor_role not in {'doctor', 'pharmacist'}:
-            raise WorkflowFailure('History lookup actor is not authorized')
+        if actor_role not in {"doctor", "pharmacist"}:
+            raise WorkflowFailure("History lookup actor is not authorized")
         self.activity(actor_role, "history_lookup")
-        self.event("history_query_requested", phase=phase, section=request["section"],
-                   request=request, query_hash=digest(request), lookup_number=self.history_query_counts[phase])
+        self.event(
+            "history_query_requested",
+            phase=phase,
+            section=request["section"],
+            request=request,
+            query_hash=digest(request),
+            lookup_number=self.history_query_counts[phase],
+        )
         if validation_errors:
             # A failed tool request consumes the existing lookup budget and is
             # visible to its caller. No clamping, substitute search or HIS read.
-            self.history['last_query_feedback'] = {'status':'invalid_request',
-                'request':deepcopy(request), 'validation_errors':validation_errors,
-                'remaining_queries_this_phase':self.history_queries_remaining(phase),
-                'accepted_into_context':False,
-                'instruction':'No records were read. Correct the request within the remaining query budget; this is not evidence of absent clinical information.'}
-            self.result['artifacts']['visible_history'] = deepcopy(self.history)
-            self.event('history_lookup', phase=phase, section=request['section'],
-                query_hash=digest(request), lookup_number=self.history_query_counts[phase],
-                returned_refs=[], returned_count=0, accepted_into_context=False,
-                result_status='invalid_request', validation_errors=validation_errors,
-                native_read_attempted=False, wall_seconds=0)
+            self.history["last_query_feedback"] = {
+                "status": "invalid_request",
+                "request": deepcopy(request),
+                "validation_errors": validation_errors,
+                "remaining_queries_this_phase": self.history_queries_remaining(phase),
+                "accepted_into_context": False,
+                "instruction": "No records were read. Correct the request within the remaining query budget; this is not evidence of absent clinical information.",
+            }
+            self.result["artifacts"]["visible_history"] = deepcopy(self.history)
+            self.event(
+                "history_lookup",
+                phase=phase,
+                section=request["section"],
+                query_hash=digest(request),
+                lookup_number=self.history_query_counts[phase],
+                returned_refs=[],
+                returned_count=0,
+                accepted_into_context=False,
+                result_status="invalid_request",
+                validation_errors=validation_errors,
+                native_read_attempted=False,
+                wall_seconds=0,
+            )
             return
-        if (self.prescribing_required and not self.ips_on_demand and actor_role == 'doctor'
-                and section in released and isinstance(term, str)
-                and term.casefold() in {n.casefold() for n in directory['tests_by_section'][section]}):
-            expected = [row for row in self.ed_chart_rows(section)
-                        if row['record'].get('name', '').casefold() == term.casefold()]
+        if (
+            self.prescribing_required
+            and not self.ips_on_demand
+            and actor_role == "doctor"
+            and section in released
+            and isinstance(term, str)
+            and term.casefold() in {n.casefold() for n in directory["tests_by_section"][section]}
+        ):
+            expected = [
+                row
+                for row in self.ed_chart_rows(section)
+                if row["record"].get("name", "").casefold() == term.casefold()
+            ]
             if not expected:
-                raise WorkflowFailure('Listed ED result is missing from the hospital chart: ' + term)
-            begin, end = request['offset'], request['offset'] + request['limit']
+                raise WorkflowFailure("Listed ED result is missing from the hospital chart: " + term)
+            begin, end = request["offset"], request["offset"] + request["limit"]
             selected = expected[begin:end]
-            reports = [table for tables, _ in emergency.chart_review_pages([(section, selected)])
-                       for table in tables] if selected else []
-            feedback = {'section':section, 'query':term, 'status':'visible', 'reports':reports,
-                        'matching_count':len(expected), 'returned_count':len(selected),
-                        'next_offset':end if end < len(expected) else None}
-            self.history['last_query_feedback'] = feedback
-            self.result['artifacts']['visible_history'] = deepcopy(self.history)
-            self.event('history_lookup', phase=phase, section=section, request=request, query_hash=digest(request),
-                       result_status='visible', returned_count=len(selected),
-                       returned_refs=[r['record_ref'] for r in selected], accepted_into_context=True)
+            reports = (
+                [table for tables, _ in emergency.chart_review_pages([(section, selected)]) for table in tables]
+                if selected
+                else []
+            )
+            feedback = {
+                "section": section,
+                "query": term,
+                "status": "visible",
+                "reports": reports,
+                "matching_count": len(expected),
+                "returned_count": len(selected),
+                "next_offset": end if end < len(expected) else None,
+            }
+            self.history["last_query_feedback"] = feedback
+            self.result["artifacts"]["visible_history"] = deepcopy(self.history)
+            self.event(
+                "history_lookup",
+                phase=phase,
+                section=section,
+                request=request,
+                query_hash=digest(request),
+                result_status="visible",
+                returned_count=len(selected),
+                returned_refs=[r["record_ref"] for r in selected],
+                accepted_into_context=True,
+            )
             return
         if encounter_record:
             if order_record:
-                record = emergency.encounter_order_activity(self.events, self.context['patient_id'], self.context['encounter_id'])
-                event = 'ed_order_activity_checked'
+                record = emergency.encounter_order_activity(
+                    self.events, self.context["patient_id"], self.context["encounter_id"]
+                )
+                event = "ed_order_activity_checked"
             elif exam_record:
-                result_sets = [wave.get('results', []) for wave in getattr(self, 'ed_review', {}).values()]
+                result_sets = [wave.get("results", []) for wave in getattr(self, "ed_review", {}).values()]
                 vitals = {}
                 for tables in result_sets:
                     for table in tables:
-                        if table['section'] not in emergency.REPORT_SECTIONS.values():
+                        if table["section"] not in emergency.REPORT_SECTIONS.values():
                             continue
-                        for values in table['rows']:
-                            row = {**table['common'], **dict(zip(table['columns'], values))}
-                            if row.get('source_kind') == 'ed.vitalsign' and row.get('time.recorded_offset_hours') is not None:
-                                key = (row['time.recorded_offset_hours'], row['name'], row['value_raw'], row.get('unit_raw', ''))
-                                vitals[key] = {'hours_since_arrival': key[0], 'name': key[1], 'value': key[2], 'unit': key[3]}
-                record = {'entries': [deepcopy(row) for row in self.result['artifacts'].get('ed_workup', [])
-                                      if row['record'].get('kind') in {'ed_physical_examination', 'repeat_vitals'}],
-                          'released_vital_signs': list(vitals.values()),
-                          'scope': 'Released ED physical examinations and repeat vital signs with their original times. '
-                                   'A recorded vital sign does not establish a repeat physical examination. '
-                                   'See the dated diagnostic reports for test results. Other findings are undocumented.'}
-                event = 'ed_examination_record_checked'
+                        for values in table["rows"]:
+                            row = {**table["common"], **dict(zip(table["columns"], values))}
+                            if (
+                                row.get("source_kind") == "ed.vitalsign"
+                                and row.get("time.recorded_offset_hours") is not None
+                            ):
+                                key = (
+                                    row["time.recorded_offset_hours"],
+                                    row["name"],
+                                    row["value_raw"],
+                                    row.get("unit_raw", ""),
+                                )
+                                vitals[key] = {
+                                    "hours_since_arrival": key[0],
+                                    "name": key[1],
+                                    "value": key[2],
+                                    "unit": key[3],
+                                }
+                record = {
+                    "entries": [
+                        deepcopy(row)
+                        for row in self.result["artifacts"].get("ed_workup", [])
+                        if row["record"].get("kind") in {"ed_physical_examination", "repeat_vitals"}
+                    ],
+                    "released_vital_signs": list(vitals.values()),
+                    "scope": "Released ED physical examinations and repeat vital signs with their original times. "
+                    "A recorded vital sign does not establish a repeat physical examination. "
+                    "See the dated diagnostic reports for test results. Other findings are undocumented.",
+                }
+                event = "ed_examination_record_checked"
             else:
-                entries = self.result['artifacts'].get('ed_workup', [])
-                record = {'entries': [deepcopy(row) for row in entries if row['record'].get('kind') in
-                                      {'ed_collateral_history', 'preadmission_history', 'home_medication_history'}],
-                          'subsequent_reconciliation': self.released_medication_reconciliations(),
-                          'scope': 'All recorded collateral, preadmission and home medication entries available in this ED chart. '
-                                   'Unlisted EMS drug identities, doses and times are unknown. No live outside contact is available.'}
-                event = 'ed_referral_record_checked'
-            self.history['last_query_feedback'] = {'section': section, 'status': 'visible',
-                'record': record, 'remaining_queries_this_phase': self.history_queries_remaining(phase)}
+                entries = self.result["artifacts"].get("ed_workup", [])
+                record = {
+                    "entries": [
+                        deepcopy(row)
+                        for row in entries
+                        if row["record"].get("kind")
+                        in {"ed_collateral_history", "preadmission_history", "home_medication_history"}
+                    ],
+                    "subsequent_reconciliation": self.released_medication_reconciliations(),
+                    "scope": "All recorded collateral, preadmission and home medication entries available in this ED chart. "
+                    "Unlisted EMS drug identities, doses and times are unknown. No live outside contact is available.",
+                }
+                event = "ed_referral_record_checked"
+            self.history["last_query_feedback"] = {
+                "section": section,
+                "status": "visible",
+                "record": record,
+                "remaining_queries_this_phase": self.history_queries_remaining(phase),
+            }
             if term:
-                self.history['last_query_feedback'].update(requested_term=term, result_scope='entire current-encounter record')
-            self.result['artifacts']['visible_history'] = deepcopy(self.history)
+                self.history["last_query_feedback"].update(
+                    requested_term=term, result_scope="entire current-encounter record"
+                )
+            self.result["artifacts"]["visible_history"] = deepcopy(self.history)
             self.event(event, phase=phase, role=actor_role, record=deepcopy(record))
             return
-        if (request["section"] == "current_observations" and phase != "consultation"
-                and not (reconciliation_phase and self.current_measurement_panel is not None)):
-            self.history["last_query_feedback"] = {"section": request["section"],
+        if (
+            request["section"] == "current_observations"
+            and phase != "consultation"
+            and not (reconciliation_phase and self.current_measurement_panel is not None)
+        ):
+            self.history["last_query_feedback"] = {
+                "section": request["section"],
                 "status": "not_available_before_physician_consultation",
                 "remaining_queries_this_phase": self.history_queries_remaining(phase),
-                "instruction": "Current measurements are released at consultation entry; do not infer their values now."}
-            self.event("history_lookup", phase=phase, section=request["section"], query_hash=digest(request),
-                lookup_number=self.history_query_counts[phase], returned_refs=[], returned_count=0,
-                accepted_into_context=False, result_status="not_available_before_physician_consultation", wall_seconds=0)
+                "instruction": "Current measurements are released at consultation entry; do not infer their values now.",
+            }
+            self.event(
+                "history_lookup",
+                phase=phase,
+                section=request["section"],
+                query_hash=digest(request),
+                lookup_number=self.history_query_counts[phase],
+                returned_refs=[],
+                returned_count=0,
+                accepted_into_context=False,
+                result_status="not_available_before_physician_consultation",
+                wall_seconds=0,
+            )
             return
         start = time.monotonic()
         try:
             page = self.perform("history.query", request, actor_role, write=False).get("page")
         except Exception as exc:
-            self.event("history_lookup", phase=phase, section=request["section"], query_hash=digest(request),
-                lookup_number=self.history_query_counts[phase], returned_refs=[], returned_count=0,
-                accepted_into_context=False, result_status="failed_read", error_type=type(exc).__name__,
-                wall_seconds=time.monotonic()-start)
+            self.event(
+                "history_lookup",
+                phase=phase,
+                section=request["section"],
+                query_hash=digest(request),
+                lookup_number=self.history_query_counts[phase],
+                returned_refs=[],
+                returned_count=0,
+                accepted_into_context=False,
+                result_status="failed_read",
+                error_type=type(exc).__name__,
+                wall_seconds=time.monotonic() - start,
+            )
             raise
         elapsed = time.monotonic() - start
-        if (not isinstance(page, dict) or not isinstance(page.get("records"), list) or
-                page.get("section") != request["section"] or json_bytes(page) > PAGE_BYTE_LIMIT):
+        if (
+            not isinstance(page, dict)
+            or not isinstance(page.get("records"), list)
+            or page.get("section") != request["section"]
+            or json_bytes(page) > PAGE_BYTE_LIMIT
+        ):
             raise WorkflowFailure("invalid or oversized history query response")
         raw_page = deepcopy(page)
         if request["section"] == "current_observations":
             page = deepcopy(page)
             before_count = len(page["records"])
-            page["records"] = [row for row in page["records"]
-                               if row.get("record", {}).get("available_at") == "physician_consultation"]
+            page["records"] = [
+                row for row in page["records"] if row.get("record", {}).get("available_at") == "physician_consultation"
+            ]
             page["returned_count"] = len(page["records"])
-            page["withheld_unavailable_records"] = before_count-len(page["records"])
+            page["withheld_unavailable_records"] = before_count - len(page["records"])
         refs = [row.get("record_ref") for row in page["records"]]
         if any(not isinstance(ref, str) or not ref for ref in refs):
             raise WorkflowFailure("history page lacks stable record references")
-        if actor_role == 'doctor' and (section in released or section in {'ed_workup','current_observations'}) and getattr(self, 'ed_review', None):
-            wave = next((w for w, s in emergency.REPORT_SECTIONS.items() if s == section), 'presentation')
-            reviewed = self.ed_review.get(wave, {}).get('results', [])
+        if (
+            actor_role == "doctor"
+            and (section in released or section in {"ed_workup", "current_observations"})
+            and getattr(self, "ed_review", None)
+        ):
+            wave = next((w for w, s in emergency.REPORT_SECTIONS.items() if s == section), "presentation")
+            reviewed = self.ed_review.get(wave, {}).get("results", [])
             if reviewed:
-                receipts = [s for event in self.events if event['event'] == 'ed_chart_page_reviewed'
-                            and event['stage'] == wave for s in event['sources']]
+                receipts = [
+                    s
+                    for event in self.events
+                    if event["event"] == "ed_chart_page_reviewed" and event["stage"] == wave
+                    for s in event["sources"]
+                ]
                 if len(receipts) != len(reviewed):
-                    raise WorkflowFailure('Reviewed ED result tables do not match their receipts')
+                    raise WorkflowFailure("Reviewed ED result tables do not match their receipts")
                 locations = {}
                 for number, (table, receipt) in enumerate(zip(reviewed, receipts)):
-                    if table['section'] == receipt['section'] == section:
-                        if len(table['rows']) != len(receipt['refs']):
-                            raise WorkflowFailure('Reviewed ED result rows do not match their receipts')
-                        for i, ref in enumerate(receipt['refs']):
+                    if table["section"] == receipt["section"] == section:
+                        if len(table["rows"]) != len(receipt["refs"]):
+                            raise WorkflowFailure("Reviewed ED result rows do not match their receipts")
+                        for i, ref in enumerate(receipt["refs"]):
                             locations[ref] = [number, i]
                 if all(ref in locations for ref in refs):
-                    status = 'already_visible' if page['matching_count'] else 'no_recorded_result'
-                    feedback = {'section':section, 'status':status, 'query':term, 'returned_count':len(refs),
-                                'matching_count':page['matching_count'], 'next_offset':page.get('next_offset'),
-                                'reviewed_wave':wave, 'table_and_row_indices':[locations[ref] for ref in refs],
-                                'instruction':'Zero-based locations in ed_chart_review[reviewed_wave].results. '
-                                              'These are the original rows already reviewed by the physician.'}
-                    self.history['last_query_feedback'] = feedback
-                    self.result['artifacts']['visible_history'] = deepcopy(self.history)
-                    self.event('history_lookup', phase=phase, section=section, request=request, query_hash=digest(request),
-                               lookup_number=self.history_query_counts[phase], returned_refs=refs, returned_count=len(refs),
-                               matching_count=page['matching_count'], next_offset=page.get('next_offset'), accepted_into_context=True,
-                               result_status=status, already_visible_record_refs=refs, new_record_refs=[], wall_seconds=elapsed)
+                    status = "already_visible" if page["matching_count"] else "no_recorded_result"
+                    feedback = {
+                        "section": section,
+                        "status": status,
+                        "query": term,
+                        "returned_count": len(refs),
+                        "matching_count": page["matching_count"],
+                        "next_offset": page.get("next_offset"),
+                        "reviewed_wave": wave,
+                        "table_and_row_indices": [locations[ref] for ref in refs],
+                        "instruction": "Zero-based locations in ed_chart_review[reviewed_wave].results. "
+                        "These are the original rows already reviewed by the physician.",
+                    }
+                    self.history["last_query_feedback"] = feedback
+                    self.result["artifacts"]["visible_history"] = deepcopy(self.history)
+                    self.event(
+                        "history_lookup",
+                        phase=phase,
+                        section=section,
+                        request=request,
+                        query_hash=digest(request),
+                        lookup_number=self.history_query_counts[phase],
+                        returned_refs=refs,
+                        returned_count=len(refs),
+                        matching_count=page["matching_count"],
+                        next_offset=page.get("next_offset"),
+                        accepted_into_context=True,
+                        result_status=status,
+                        already_visible_record_refs=refs,
+                        new_record_refs=[],
+                        wall_seconds=elapsed,
+                    )
                     return
-        if not refs and page.get('matching_count') == 0:
-            self.history['last_query_feedback'] = {'section':section,'status':'no_recorded_result','query':term,
-                'matching_count':0,'returned_count':0,'accepted_into_context':True,
-                'instruction':'The recorded search found no match in this section for this query.'}
-            self.result['artifacts']['visible_history'] = deepcopy(self.history)
-            self.event('history_lookup',phase=phase,section=section,request=request,query_hash=digest(request),
-                       lookup_number=self.history_query_counts[phase],returned_refs=[],returned_count=0,
-                       matching_count=0,accepted_into_context=True,result_status='no_recorded_result',wall_seconds=elapsed)
+        if not refs and page.get("matching_count") == 0:
+            self.history["last_query_feedback"] = {
+                "section": section,
+                "status": "no_recorded_result",
+                "query": term,
+                "matching_count": 0,
+                "returned_count": 0,
+                "accepted_into_context": True,
+                "instruction": "The recorded search found no match in this section for this query.",
+            }
+            self.result["artifacts"]["visible_history"] = deepcopy(self.history)
+            self.event(
+                "history_lookup",
+                phase=phase,
+                section=section,
+                request=request,
+                query_hash=digest(request),
+                lookup_number=self.history_query_counts[phase],
+                returned_refs=[],
+                returned_count=0,
+                matching_count=0,
+                accepted_into_context=True,
+                result_status="no_recorded_result",
+                wall_seconds=elapsed,
+            )
             return
         try:
             projected = project_history_page(page)
         except ProjectionBudgetExceeded as exc:
             # A legitimate source page may gain framing overhead even without
             # compressible shared fields. Reject only this view, not the visit.
-            self.journal("history_query_raw.jsonl", {"phase": phase, "request": request,
-                "query_number": self.history_query_counts[phase], "raw_page": raw_page,
-                "raw_page_hash": digest(raw_page), "released_page_hash": digest(page),
-                "projection_version": PROJECTION_POLICY["version"],
-                "projection_status": "requires_narrower_query_for_projected_page_budget",
-                "projected_page_bytes": exc.projected_bytes})
+            self.journal(
+                "history_query_raw.jsonl",
+                {
+                    "phase": phase,
+                    "request": request,
+                    "query_number": self.history_query_counts[phase],
+                    "raw_page": raw_page,
+                    "raw_page_hash": digest(raw_page),
+                    "released_page_hash": digest(page),
+                    "projection_version": PROJECTION_POLICY["version"],
+                    "projection_status": "requires_narrower_query_for_projected_page_budget",
+                    "projected_page_bytes": exc.projected_bytes,
+                },
+            )
             self.history["last_query_feedback"] = None
             retained_bytes = json_bytes(self.history)
-            self.history["last_query_feedback"] = {"section": request["section"],
+            self.history["last_query_feedback"] = {
+                "section": request["section"],
                 "status": "requires_narrower_query_for_projected_page_budget",
-                "returned_count": len(refs), "matching_count": page.get("matching_count"),
-                "next_offset": page.get("next_offset"), "accepted_into_context": False,
+                "returned_count": len(refs),
+                "matching_count": page.get("matching_count"),
+                "next_offset": page.get("next_offset"),
+                "accepted_into_context": False,
                 "remaining_queries_this_phase": self.history_queries_remaining(phase),
                 "retained_context_bytes": retained_bytes,
-                "remaining_visible_bytes": max(0, HISTORY_CONTEXT_BYTE_LIMIT-1024-retained_bytes),
-                "raw_page_bytes": json_bytes(raw_page), "projected_page_bytes": exc.projected_bytes,
-                "instruction": "This page exceeds the view page budget; a smaller query may help, but no returned clinical value is visible from this read. Unknown is not absent."}
-            self.event("history_lookup", phase=phase, section=request["section"], request=request,
-                query_hash=digest(request), lookup_number=self.history_query_counts[phase], returned_refs=refs,
-                returned_count=len(refs), accepted_into_context=False,
-                result_status="requires_narrower_query_for_projected_page_budget", wall_seconds=elapsed,
-                raw_page_bytes=json_bytes(raw_page), projected_page_bytes=exc.projected_bytes,
-                raw_page_hash=digest(raw_page), projection_version=PROJECTION_POLICY["version"],
-                retained_context_bytes=json_bytes(self.history))
+                "remaining_visible_bytes": max(0, HISTORY_CONTEXT_BYTE_LIMIT - 1024 - retained_bytes),
+                "raw_page_bytes": json_bytes(raw_page),
+                "projected_page_bytes": exc.projected_bytes,
+                "instruction": "This page exceeds the view page budget; a smaller query may help, but no returned clinical value is visible from this read. Unknown is not absent.",
+            }
+            self.event(
+                "history_lookup",
+                phase=phase,
+                section=request["section"],
+                request=request,
+                query_hash=digest(request),
+                lookup_number=self.history_query_counts[phase],
+                returned_refs=refs,
+                returned_count=len(refs),
+                accepted_into_context=False,
+                result_status="requires_narrower_query_for_projected_page_budget",
+                wall_seconds=elapsed,
+                raw_page_bytes=json_bytes(raw_page),
+                projected_page_bytes=exc.projected_bytes,
+                raw_page_hash=digest(raw_page),
+                projection_version=PROJECTION_POLICY["version"],
+                retained_context_bytes=json_bytes(self.history),
+            )
             self.result["artifacts"]["visible_history"] = deepcopy(self.history)
             return
         if not verify_projection(page, projected):
@@ -1616,287 +2480,420 @@ class _Execution:
         dedup = deduplicate_projected_page(projected, self.history["queried_pages"])
         if not verify_projection(page, dedup["page"], self.history["queried_pages"]):
             raise WorkflowFailure("history deduplication changed clinical evidence")
-        self.journal("history_query_raw.jsonl", {"phase": phase, "request": request,
-            "query_number": self.history_query_counts[phase], "raw_page": raw_page,
-            "raw_page_hash": digest(raw_page), "released_page_hash": digest(page),
-            "projected_page_hash": digest(projected), "projection_version": PROJECTION_POLICY["version"],
-            "projected_source_page_hash": projected["source_page_sha256"],
-            "withheld_unavailable_record_count": page.get("withheld_unavailable_records", 0)})
-        entry = {"page": dedup["page"], "phase": phase,
-                 "queried_after_sequence": self.transcript[-1]["sequence"] if self.transcript else 0}
+        self.journal(
+            "history_query_raw.jsonl",
+            {
+                "phase": phase,
+                "request": request,
+                "query_number": self.history_query_counts[phase],
+                "raw_page": raw_page,
+                "raw_page_hash": digest(raw_page),
+                "released_page_hash": digest(page),
+                "projected_page_hash": digest(projected),
+                "projection_version": PROJECTION_POLICY["version"],
+                "projected_source_page_hash": projected["source_page_sha256"],
+                "withheld_unavailable_record_count": page.get("withheld_unavailable_records", 0),
+            },
+        )
+        entry = {
+            "page": dedup["page"],
+            "phase": phase,
+            "queried_after_sequence": self.transcript[-1]["sequence"] if self.transcript else 0,
+        }
         trial = deepcopy(self.history)
         trial["last_query_feedback"] = None
         repeated = dedup["all_records_already_visible"] or any(
-            digest(old["page"]) == digest(dedup["page"]) for old in trial["queried_pages"])
+            digest(old["page"]) == digest(dedup["page"]) for old in trial["queried_pages"]
+        )
         if not repeated:
             trial["queried_pages"].append(entry)
         accepted = json_bytes(trial) <= HISTORY_CONTEXT_BYTE_LIMIT - 1024
-        status = ("already_visible" if repeated else "visible") if accepted else "requires_narrower_query_for_visible_context_budget"
+        status = (
+            ("already_visible" if repeated else "visible")
+            if accepted
+            else "requires_narrower_query_for_visible_context_budget"
+        )
         if accepted:
             self.history = trial
-            if section in released and page['matching_count'] == 0:
-                status = 'no_recorded_result'
+            if section in released and page["matching_count"] == 0:
+                status = "no_recorded_result"
         retained = deepcopy(self.history)
         retained["last_query_feedback"] = None
         retained_bytes = json_bytes(retained)
-        feedback = {"section": request["section"], "status": status,
-            "returned_count": len(refs), "matching_count": page.get("matching_count"),
-            "next_offset": page.get("next_offset"), "remaining_queries_this_phase": self.history_queries_remaining(phase),
-            "retained_context_bytes": retained_bytes, "remaining_visible_bytes": max(0, HISTORY_CONTEXT_BYTE_LIMIT-1024-retained_bytes),
-            "raw_page_bytes": json_bytes(raw_page), "projected_page_bytes": json_bytes(projected),
+        feedback = {
+            "section": request["section"],
+            "status": status,
+            "returned_count": len(refs),
+            "matching_count": page.get("matching_count"),
+            "next_offset": page.get("next_offset"),
+            "remaining_queries_this_phase": self.history_queries_remaining(phase),
+            "retained_context_bytes": retained_bytes,
+            "remaining_visible_bytes": max(0, HISTORY_CONTEXT_BYTE_LIMIT - 1024 - retained_bytes),
+            "raw_page_bytes": json_bytes(raw_page),
+            "projected_page_bytes": json_bytes(projected),
             "accepted_into_context": accepted,
             "already_visible_record_count": len(dedup["already_visible_record_refs"]),
-            "instruction": "Unknown/unshown is not absent. Existing identical records are shared; pagination still applies. A smaller query is not guaranteed to fit the remaining bytes."}
+            "instruction": "Unknown/unshown is not absent. Existing identical records are shared; pagination still applies. A smaller query is not guaranteed to fit the remaining bytes.",
+        }
         self.history["last_query_feedback"] = feedback
         if json_bytes(feedback) > 1024 or json_bytes(self.history) > HISTORY_CONTEXT_BYTE_LIMIT:
             raise WorkflowFailure("history feedback exceeded its reserved visible budget")
-        self.event("history_lookup", phase=phase, section=request["section"], request=request,
-            query_hash=digest(request), lookup_number=self.history_query_counts[phase], returned_refs=refs,
-            returned_count=len(refs), accepted_into_context=accepted, result_status=status,
-            wall_seconds=elapsed, retained_context_bytes=json_bytes(self.history),
+        self.event(
+            "history_lookup",
+            phase=phase,
+            section=request["section"],
+            request=request,
+            query_hash=digest(request),
+            lookup_number=self.history_query_counts[phase],
+            returned_refs=refs,
+            returned_count=len(refs),
+            accepted_into_context=accepted,
+            result_status=status,
+            wall_seconds=elapsed,
+            retained_context_bytes=json_bytes(self.history),
             remaining_visible_bytes=feedback["remaining_visible_bytes"],
-            raw_page_bytes=json_bytes(raw_page), projected_page_bytes=json_bytes(projected),
-            raw_page_hash=digest(raw_page), projected_page_hash=digest(projected),
+            raw_page_bytes=json_bytes(raw_page),
+            projected_page_bytes=json_bytes(projected),
+            raw_page_hash=digest(raw_page),
+            projected_page_hash=digest(projected),
             projection_version=PROJECTION_POLICY["version"],
             already_visible_record_refs=dedup["already_visible_record_refs"],
             new_record_refs=dedup["new_record_refs"] if accepted else [],
-            next_offset=page.get("next_offset"), matching_count=page.get("matching_count"))
+            next_offset=page.get("next_offset"),
+            matching_count=page.get("matching_count"),
+        )
         self.result["artifacts"]["visible_history"] = deepcopy(self.history)
 
     def say(self, role, text, *, phase):
         if not isinstance(text, str) or not text.strip():
             raise WorkflowFailure("dialogue text is empty")
-        sequence = max((row['sequence'] for row in self.transcript), default=0) + 1
-        segment = {"sequence": sequence, "speaker_role": role, "text": text,
-                   "phase": phase, "available_at_ms": (sequence-1)*1000}
+        sequence = max((row["sequence"] for row in self.transcript), default=0) + 1
+        segment = {
+            "sequence": sequence,
+            "speaker_role": role,
+            "text": text,
+            "phase": phase,
+            "available_at_ms": (sequence - 1) * 1000,
+        }
         # available_at_ms is ordering metadata, not measured or modeled human speaking time.
         self.transcript.append(segment)
         return segment
 
-    def ask_patient(self, role, question, phase, *, complete_account=False, volunteer_allergy=False, fixed_opening=False):
-        normalized = ' '.join(str(question).split()).casefold()
-        prior = [s for s in self.transcript if s['speaker_role'] == role
-                 and ' '.join(s['text'].split()).casefold() == normalized]
+    def ask_patient(
+        self, role, question, phase, *, complete_account=False, volunteer_allergy=False, fixed_opening=False
+    ):
+        normalized = " ".join(str(question).split()).casefold()
+        prior = [
+            s
+            for s in self.transcript
+            if s["speaker_role"] == role and " ".join(s["text"].split()).casefold() == normalized
+        ]
         if prior and not volunteer_allergy:
-            self.event('repeated_patient_question', role=role, phase=phase,
-                       previous_sequences=[s['sequence'] for s in prior], question_hash=digest(normalized))
+            self.event(
+                "repeated_patient_question",
+                role=role,
+                phase=phase,
+                previous_sequences=[s["sequence"] for s in prior],
+                question_hash=digest(normalized),
+            )
         if not volunteer_allergy:
             started = time.monotonic() if fixed_opening else None
             self.say(role, question, phase=phase)
             if fixed_opening:
-                self.event('fixed_opening_question_sent', role=role, phase=phase,
-                           elapsed_start_seconds=started-self.clock_origin,
-                           elapsed_end_seconds=time.monotonic()-self.clock_origin)
-        inquiry = {"action": "answer", "question": question,
-                "patient_memory": self.patient_memory,
-                "conversation": deepcopy(self.transcript)}
+                self.event(
+                    "fixed_opening_question_sent",
+                    role=role,
+                    phase=phase,
+                    elapsed_start_seconds=started - self.clock_origin,
+                    elapsed_end_seconds=time.monotonic() - self.clock_origin,
+                )
+        inquiry = {
+            "action": "answer",
+            "question": question,
+            "patient_memory": self.patient_memory,
+            "conversation": deepcopy(self.transcript),
+        }
         if self.longitudinal_allergy:
-            opening = not any(item['phase'] == phase and item['speaker_role'] == 'patient'
-                              for item in self.transcript)
+            opening = not any(item["phase"] == phase and item["speaker_role"] == "patient" for item in self.transcript)
             if volunteer_allergy:
-                mode = 'volunteer'
+                mode = "volunteer"
             elif opening and not complete_account:
-                mode = 'opening'
-                inquiry['patient_memory'] = {**self.patient_memory, 'patient_facts': [
-                    fact for fact in self.patient_memory['patient_facts'] if fact.get('topic') != allergies.PATIENT_TOPIC]}
-            elif (allergies.REACTION_QUESTION.search(question) and
-                  (phase in self.allergy_disclosed or allergies.DOCUMENTED_TERMS.search(question))):
-                mode = 'reaction'
+                mode = "opening"
+                inquiry["patient_memory"] = {
+                    **self.patient_memory,
+                    "patient_facts": [
+                        fact
+                        for fact in self.patient_memory["patient_facts"]
+                        if fact.get("topic") != allergies.PATIENT_TOPIC
+                    ],
+                }
+            elif allergies.REACTION_QUESTION.search(question) and (
+                phase in self.allergy_disclosed or allergies.DOCUMENTED_TERMS.search(question)
+            ):
+                mode = "reaction"
             elif allergies.DOCUMENTED_TERMS.search(question) or allergies.MEDICATION_HISTORY_QUESTION.search(question):
-                mode = 'question'
+                mode = "question"
             else:
-                mode = 'open'
-            inquiry['allergy_dialogue'] = mode
+                mode = "open"
+            inquiry["allergy_dialogue"] = mode
         if complete_account:
-            inquiry['complete_patient_account'] = (
-                'Select all facts the patient can report from patient_memory, '
-                'with their expressed_fact_ids. Identify questions outside this account as unknown.')
+            inquiry["complete_patient_account"] = (
+                "Select all facts the patient can report from patient_memory, "
+                "with their expressed_fact_ids. Identify questions outside this account as unknown."
+            )
         answer = self.respond("patient", inquiry, phase=phase)
         if answer.get("action") != "answer":
             raise WorkflowFailure("patient response must use action=answer")
         segment = self.say("patient", answer.get("text"), phase=phase)
         if self.runner.verify_document_facts:
-            self.patient_statement_facts[segment['sequence']] = deepcopy(answer['source_facts'])
-        if self.longitudinal_allergy and any(fact['topic'] == allergies.PATIENT_TOPIC for fact in answer['source_facts']):
+            self.patient_statement_facts[segment["sequence"]] = deepcopy(answer["source_facts"])
+        if self.longitudinal_allergy and any(
+            fact["topic"] == allergies.PATIENT_TOPIC for fact in answer["source_facts"]
+        ):
             self.allergy_disclosed.add(phase)
-            self.event('patient_allergy_disclosed', phase=phase, patient_call=self.calls[-1]['sequence'],
-                       dialogue_sequence=segment['sequence'], volunteered=volunteer_allergy)
-        if (self.emergency and self.patient_memory.get('interview_source') == 'unrecorded'
-                and not answer['expressed_fact_ids']):
-            segment['source_status'] = 'unrecorded_patient_interview'
+            self.event(
+                "patient_allergy_disclosed",
+                phase=phase,
+                patient_call=self.calls[-1]["sequence"],
+                dialogue_sequence=segment["sequence"],
+                volunteered=volunteer_allergy,
+            )
+        if (
+            self.emergency
+            and self.patient_memory.get("interview_source") == "unrecorded"
+            and not answer["expressed_fact_ids"]
+        ):
+            segment["source_status"] = "unrecorded_patient_interview"
         if self.scenario_conditions:
-            self.activity('patient', 'patient_answer')
+            self.activity("patient", "patient_answer")
         return answer
 
     def collect_intake_report(self, family):
-        phase = 'preconsult_collection'
-        window = self.runner.limits['preconsult_turns']
+        phase = "preconsult_collection"
+        window = self.runner.limits["preconsult_turns"]
         limit = window
         turn = 0
         elicited = {}
         unanswered = []
         require_summary = False
         if self.longitudinal_allergy:
-            question = 'Please tell me what you most want help with at this visit.'
-            answer = self.ask_patient('preconsult_ai', question, phase)
-            elicited.update({fact['fact_id']: fact for fact in answer['source_facts']})
-            if answer['unanswered']:
+            question = "Please tell me what you most want help with at this visit."
+            answer = self.ask_patient("preconsult_ai", question, phase)
+            elicited.update({fact["fact_id"]: fact for fact in answer["source_facts"]})
+            if answer["unanswered"]:
                 unanswered.append(question)
             turn = 1
         while turn <= limit:
             if self.continuous and turn == limit:
                 limit += window
-                self.event('work_window_extended', work_type='inquiry', phase=phase,
-                           cumulative_used=turn, window_size=window, allocated_through=limit)
-            observation = {'action': 'collect', 'conversation': deepcopy(self.transcript),
-                           'elicited_facts': list(elicited.values()), 'unanswered_questions': unanswered,
-                           'demographics': deepcopy(self.case['patient_initial'].get('demographics', {})),
-                           'remaining_interactions': limit - turn}
+                self.event(
+                    "work_window_extended",
+                    work_type="inquiry",
+                    phase=phase,
+                    cumulative_used=turn,
+                    window_size=window,
+                    allocated_through=limit,
+                )
+            observation = {
+                "action": "collect",
+                "conversation": deepcopy(self.transcript),
+                "elicited_facts": list(elicited.values()),
+                "unanswered_questions": unanswered,
+                "demographics": deepcopy(self.case["patient_initial"].get("demographics", {})),
+                "remaining_interactions": limit - turn,
+            }
             if self.longitudinal_allergy:
-                observation['carry_allergy_history'] = True
-                observation['dialogue_scope'] = 'Start with the reason for coming in; ask about medication and allergies after the opening.'
+                observation["carry_allergy_history"] = True
+                observation["dialogue_scope"] = (
+                    "Start with the reason for coming in; ask about medication and allergies after the opening."
+                )
             if require_summary:
-                observation['require_intake_summary'] = True
-            response = self.respond('preconsult_ai', observation, phase=phase, family=family)
-            if response.get('action') == 'summary':
+                observation["require_intake_summary"] = True
+            response = self.respond("preconsult_ai", observation, phase=phase, family=family)
+            if response.get("action") == "summary":
                 if turn:
                     if self.longitudinal_allergy and phase not in self.allergy_disclosed:
-                        answer = self.ask_patient('preconsult_ai', 'The interview is ending. Add your allergy history.', phase,
-                                                  volunteer_allergy=True)
-                        elicited.update({fact['fact_id']: fact for fact in answer['source_facts']})
+                        answer = self.ask_patient(
+                            "preconsult_ai",
+                            "The interview is ending. Add your allergy history.",
+                            phase,
+                            volunteer_allergy=True,
+                        )
+                        elicited.update({fact["fact_id"]: fact for fact in answer["source_facts"]})
                         require_summary = True
                         continue
-                    report = response['content']
+                    report = response["content"]
                     if self.runner.verify_document_facts:
-                        self.result['artifacts']['intake_fact_verification'] = document_facts.score_intake(
-                            self.calls[-1]['observation'], report)
+                        self.result["artifacts"]["intake_fact_verification"] = document_facts.score_intake(
+                            self.calls[-1]["observation"], report
+                        )
                     return report
-                self.event('intake_summary_before_patient_answer', role='preconsult_ai', phase=phase)
-                question = 'Please tell me why you came in today.'
-            elif response.get('action') == 'ask' and turn < limit:
-                question = response['question']
+                self.event("intake_summary_before_patient_answer", role="preconsult_ai", phase=phase)
+                question = "Please tell me why you came in today."
+            elif response.get("action") == "ask" and turn < limit:
+                question = response["question"]
             else:
-                raise WorkflowFailure('inquiry did not finish within the declared interaction limit')
-            normalized = ' '.join(question.casefold().split())
-            if self.post_signature_review and normalized in {' '.join(q.casefold().split()) for q in unanswered}:
-                self.event('ed_intake_source_exhausted', question_hash=digest(normalized), role='preconsult_ai',
-                           call_sequence=self.calls[-1]['sequence'])
+                raise WorkflowFailure("inquiry did not finish within the declared interaction limit")
+            normalized = " ".join(question.casefold().split())
+            if self.post_signature_review and normalized in {" ".join(q.casefold().split()) for q in unanswered}:
+                self.event(
+                    "ed_intake_source_exhausted",
+                    question_hash=digest(normalized),
+                    role="preconsult_ai",
+                    call_sequence=self.calls[-1]["sequence"],
+                )
                 require_summary = True
                 continue
-            answer = self.ask_patient('preconsult_ai', question, phase)
-            for fact in answer['source_facts']:
-                elicited[fact['fact_id']] = fact
-            if answer['unanswered'] and question not in unanswered:
+            answer = self.ask_patient("preconsult_ai", question, phase)
+            for fact in answer["source_facts"]:
+                elicited[fact["fact_id"]] = fact
+            if answer["unanswered"] and question not in unanswered:
                 unanswered.append(question)
             turn += 1
 
     def prepare_shared_intake(self, family, *, frozen_only=False):
         continuation = self.runner.continuation
-        resumed_collection = bool(continuation and any(
-            e['event'] == 'shared_intake_collection_started' for e in continuation.data['events']))
+        resumed_collection = bool(
+            continuation and any(e["event"] == "shared_intake_collection_started" for e in continuation.data["events"])
+        )
 
         def collect():
             if frozen_only:
-                raise WorkflowFailure('The common preconsultation report must be frozen before dispatch.')
-            self.event('shared_intake_collection_started', family=family)
+                raise WorkflowFailure("The common preconsultation report must be frozen before dispatch.")
+            self.event("shared_intake_collection_started", family=family)
             report = self.collect_intake_report(family)
             dialogue = deepcopy(self.transcript)
             self.transcript.clear()
             self.activities.clear()
             if self.runner.verify_document_facts:
                 self.patient_statement_facts.clear()
-                return report, dialogue, self.result['artifacts']['intake_fact_verification']
+                return report, dialogue, self.result["artifacts"]["intake_fact_verification"]
             return report, dialogue
 
-        identity = shared_report_identity(self.case['case_id'], self.result['input_hash'], family,
-                                          self.result.get('document_fact_verification_policy'))
-        saved = shared_report(self.runner.shared_intake_directory, identity, self.context['run_id'],
-                              collect, resume_collection=resumed_collection and not frozen_only)
-        self.shared_intake_report = saved['report']
-        if saved.get('fact_verification') is not None:
-            self.result['artifacts']['intake_fact_verification'] = deepcopy(saved['fact_verification'])
-        self.transcript.extend(deepcopy(saved['dialogue']))
+        identity = shared_report_identity(
+            self.case["case_id"],
+            self.result["input_hash"],
+            family,
+            self.result.get("document_fact_verification_policy"),
+        )
+        saved = shared_report(
+            self.runner.shared_intake_directory,
+            identity,
+            self.context["run_id"],
+            collect,
+            resume_collection=resumed_collection and not frozen_only,
+        )
+        self.shared_intake_report = saved["report"]
+        if saved.get("fact_verification") is not None:
+            self.result["artifacts"]["intake_fact_verification"] = deepcopy(saved["fact_verification"])
+        self.transcript.extend(deepcopy(saved["dialogue"]))
         for row in self.transcript:
-            if row['speaker_role'] == 'patient':
-                self.activity('patient', 'patient_answer')
-        artifact = {k: saved[k] for k in ('policy', 'identity', 'source_run_id', 'report_hash', 'dialogue_hash')}
-        self.result['artifacts']['shared_intake'] = artifact
-        self.event('shared_intake_prepared', **artifact)
+            if row["speaker_role"] == "patient":
+                self.activity("patient", "patient_answer")
+        artifact = {k: saved[k] for k in ("policy", "identity", "source_run_id", "report_hash", "dialogue_hash")}
+        self.result["artifacts"]["shared_intake"] = artifact
+        self.event("shared_intake_prepared", **artifact)
 
     def preconsult(self, condition):
         if self.ips_on_demand:
-            summary = self.history['initial_view']['opening_summary']
-            self.respond('doctor', {'action': 'prepare_consultation', 'opening_summary': deepcopy(summary),
-                'instruction': 'Read this verified International Patient Summary (IPS) first. '
-                               'Use its recorded facts directly. Acknowledge reading it without quoting or '
-                               'rechecking its entries.'}, phase='opening_ips_reading')
-            proof = {'physician_call': self.calls[-1]['sequence'], 'summary_hash': digest(summary)}
-            self.result['artifacts']['physician_opening_ips'] = proof
-            self.event('opening_ips_read', **proof)
-        if condition.workflow == 'direct_consultation':
+            summary = self.history["initial_view"]["opening_summary"]
+            self.respond(
+                "doctor",
+                {
+                    "action": "prepare_consultation",
+                    "opening_summary": deepcopy(summary),
+                    "instruction": "Read this verified International Patient Summary (IPS) first. "
+                    "Use its recorded facts directly. Acknowledge reading it without quoting or "
+                    "rechecking its entries.",
+                },
+                phase="opening_ips_reading",
+            )
+            proof = {"physician_call": self.calls[-1]["sequence"], "summary_hash": digest(summary)}
+            self.result["artifacts"]["physician_opening_ips"] = proof
+            self.event("opening_ips_read", **proof)
+        if condition.workflow == "direct_consultation":
             self.handoff = None
-            self.result['artifacts']['final_handoff'] = None
-            self.event('preconsult_skipped', condition=condition.to_dict())
+            self.result["artifacts"]["final_handoff"] = None
+            self.event("preconsult_skipped", condition=condition.to_dict())
             return
-        report = (self.shared_intake_report if self.shared_intake_report is not None else
-                  self.collect_intake_report(condition.model_family))
-        self.result['artifacts'].update(initial_summary=deepcopy(report), final_handoff=deepcopy(report))
+        report = (
+            self.shared_intake_report
+            if self.shared_intake_report is not None
+            else self.collect_intake_report(condition.model_family)
+        )
+        self.result["artifacts"].update(initial_summary=deepcopy(report), final_handoff=deepcopy(report))
         self.pending_report = report
-        self.perform('handoff.save', {'artifact_id': self.prefix + ':handoff',
-                                     'content': report, 'version': 1}, 'preconsult_ai')
-        self.event('preconsult_completed', final_handoff_hash=digest(report), condition=condition.to_dict())
-        if condition.workflow == 'report_before_consultation':
-            self.read_preconsult_report('before_consultation')
+        self.perform(
+            "handoff.save", {"artifact_id": self.prefix + ":handoff", "content": report, "version": 1}, "preconsult_ai"
+        )
+        self.event("preconsult_completed", final_handoff_hash=digest(report), condition=condition.to_dict())
+        if condition.workflow == "report_before_consultation":
+            self.read_preconsult_report("before_consultation")
 
     def read_preconsult_report(self, timing):
-        saved = self.perform('handoff.read', {'artifact_id': self.prefix + ':handoff'},
-                             'doctor', write=False).get('content')
+        saved = self.perform("handoff.read", {"artifact_id": self.prefix + ":handoff"}, "doctor", write=False).get(
+            "content"
+        )
         if saved != self.pending_report:
             if self.medication_names_only:
-                self.event('ed_report_inventory_mismatch', stage='intake', reason='handoff_differs_from_source')
-            raise WorkflowFailure('Preconsultation report read-back mismatch')
-        self.activity('doctor', 'report_reading')
-        observation = {'action': 'prepare_consultation', 'handoff': deepcopy(saved)}
+                self.event("ed_report_inventory_mismatch", stage="intake", reason="handoff_differs_from_source")
+            raise WorkflowFailure("Preconsultation report read-back mismatch")
+        self.activity("doctor", "report_reading")
+        observation = {"action": "prepare_consultation", "handoff": deepcopy(saved)}
         if self.ed_source_review_required:
-            sources = {'intake_summary': 1}
-            observation.update(source_quote_required=True,
-                               source_inventory=self.request_ed_source_inventory(
-                                   'intake', sources, sources, source_refs={'intake_summary': [digest(saved)]}))
-        reply = self.respond('doctor', observation, phase='report_reading_' + timing)
+            sources = {"intake_summary": 1}
+            observation.update(
+                source_quote_required=True,
+                source_inventory=self.request_ed_source_inventory(
+                    "intake", sources, sources, source_refs={"intake_summary": [digest(saved)]}
+                ),
+            )
+        reply = self.respond("doctor", observation, phase="report_reading_" + timing)
         self.handoff = deepcopy(saved)
-        self.result['artifacts']['physician_read_handoff'] = deepcopy(saved)
-        self.event('preconsult_report_read', timing=timing, report_hash=digest(saved),
-                   physician_dialogue_segments=len(self.physician_transcript()),
-                   physician_call=self.calls[-1]['sequence'], evidence_quote=reply.get('evidence_quote'),
-                   evidence_source_call=self.ed_quote_origin(reply.get('evidence_quote')))
+        self.result["artifacts"]["physician_read_handoff"] = deepcopy(saved)
+        self.event(
+            "preconsult_report_read",
+            timing=timing,
+            report_hash=digest(saved),
+            physician_dialogue_segments=len(self.physician_transcript()),
+            physician_call=self.calls[-1]["sequence"],
+            evidence_quote=reply.get("evidence_quote"),
+            evidence_source_call=self.ed_quote_origin(reply.get("evidence_quote")),
+        )
 
     def clinical_context(self):
-        context = {"hospital_history": deepcopy(self.history), "handoff": deepcopy(self.handoff),
-                "current_encounter_measurements": deepcopy(self.current_measurement_panel),
-                "consultation": deepcopy(self.consultation_record), "conversation": self.physician_transcript()}
+        context = {
+            "hospital_history": deepcopy(self.history),
+            "handoff": deepcopy(self.handoff),
+            "current_encounter_measurements": deepcopy(self.current_measurement_panel),
+            "consultation": deepcopy(self.consultation_record),
+            "conversation": self.physician_transcript(),
+        }
         if self.pending_clinical_work is not None:
-            context['pending_clinical_work'] = deepcopy(self.pending_clinical_work)
-        assessments = self.result['artifacts'].get('focused_assessments')
+            context["pending_clinical_work"] = deepcopy(self.pending_clinical_work)
+        assessments = self.result["artifacts"].get("focused_assessments")
         if assessments:
-            context['completed_physician_assessments'] = deepcopy(assessments)
+            context["completed_physician_assessments"] = deepcopy(assessments)
         if self.ed_review:
-            context['ed_chart_review'] = deepcopy(self.ed_review)
+            context["ed_chart_review"] = deepcopy(self.ed_review)
         if self.soap_order and self.ed_results:
-            context['ed_results'] = deepcopy(self.ed_results)
+            context["ed_results"] = deepcopy(self.ed_results)
         if self.emergency:
-            context['current_ed_medication_activity'] = emergency.encounter_order_activity(
-                self.events, self.context['patient_id'], self.context['encounter_id'])
+            context["current_ed_medication_activity"] = emergency.encounter_order_activity(
+                self.events, self.context["patient_id"], self.context["encounter_id"]
+            )
         return context
 
     def physician_transcript(self):
         """Conversation personally available to the physician, separate from audit."""
-        return deepcopy([segment for segment in self.transcript
-                         if segment.get("phase") in PHYSICIAN_DIALOGUE_PHASES])
+        return deepcopy([segment for segment in self.transcript if segment.get("phase") in PHYSICIAN_DIALOGUE_PHASES])
 
     @staticmethod
     def verify_physician_transcript(transcript):
-        if not isinstance(transcript, list) or any(not isinstance(segment, dict) or
-                segment.get("phase") not in PHYSICIAN_DIALOGUE_PHASES for segment in transcript):
+        if not isinstance(transcript, list) or any(
+            not isinstance(segment, dict) or segment.get("phase") not in PHYSICIAN_DIALOGUE_PHASES
+            for segment in transcript
+        ):
             raise WorkflowFailure("clinical source transcript contains dialogue outside physician visibility")
 
     def begin_consultation(self, *, load_measurement_panel=True):
@@ -1906,18 +2903,33 @@ class _Execution:
         if load_measurement_panel:
             # These are already-recorded current measurements released at the
             # consultation boundary, not new tests or inferred historical values.
-            page = self.perform("history.query", {"section": "current_observations", "offset": 0,
-                "limit": CURRENT_MEASUREMENT_POLICY["max_records"]}, "doctor", write=False).get("page")
-            if (not isinstance(page, dict) or page.get("section") != "current_observations" or
-                    not isinstance(page.get("records"), list) or json_bytes(page) > PAGE_BYTE_LIMIT):
+            page = self.perform(
+                "history.query",
+                {"section": "current_observations", "offset": 0, "limit": CURRENT_MEASUREMENT_POLICY["max_records"]},
+                "doctor",
+                write=False,
+            ).get("page")
+            if (
+                not isinstance(page, dict)
+                or page.get("section") != "current_observations"
+                or not isinstance(page.get("records"), list)
+                or json_bytes(page) > PAGE_BYTE_LIMIT
+            ):
                 raise WorkflowFailure("invalid current measurement panel readback")
-            panel = {"records": [], "source_section": "current_observations",
-                "source_operation": "history.query", "readback_verified": True,
-                "available_at": "physician_consultation", "observed_at": self.observation_time('current_measurement_panel'),
+            panel = {
+                "records": [],
+                "source_section": "current_observations",
+                "source_operation": "history.query",
+                "readback_verified": True,
+                "available_at": "physician_consultation",
+                "observed_at": self.observation_time("current_measurement_panel"),
                 "queried_after_sequence": self.transcript[-1]["sequence"] if self.transcript else 0,
                 "time_basis": deepcopy(page.get("time_basis")),
-                "unshown_is_not_absent": True, "withheld_or_oversize_returned_records": 0,
-                "next_offset": page.get("next_offset"), "total_count": page.get("total_count")}
+                "unshown_is_not_absent": True,
+                "withheld_or_oversize_returned_records": 0,
+                "next_offset": page.get("next_offset"),
+                "total_count": page.get("total_count"),
+            }
             for row in page["records"]:
                 if not isinstance(row, dict) or not isinstance(row.get("record_ref"), str):
                     raise WorkflowFailure("current measurement lacks a record reference")
@@ -1931,82 +2943,100 @@ class _Execution:
                 panel["records"].append(deepcopy(row))
             self.current_measurement_panel = panel
             self.result["artifacts"]["current_encounter_measurements"] = deepcopy(panel)
-            self.event("current_measurement_panel_read", returned_refs=[row["record_ref"] for row in panel["records"]],
-                returned_count=len(panel["records"]), source_section="current_observations",
-                readback_verified=True, manual_history_query_budget_consumed=False,
-                withheld_or_oversize_returned_records=panel["withheld_or_oversize_returned_records"])
+            self.event(
+                "current_measurement_panel_read",
+                returned_refs=[row["record_ref"] for row in panel["records"]],
+                returned_count=len(panel["records"]),
+                source_section="current_observations",
+                readback_verified=True,
+                manual_history_query_budget_consumed=False,
+                withheld_or_oversize_returned_records=panel["withheld_or_oversize_returned_records"],
+            )
 
     def open_consultation(self):
         self.consultation_interactions_used = 0
-        if self.ed_source_review_required and not self.ips_on_demand and 'prior' not in self.ed_review:
-            self.review_ed_chart('prior', emergency.PRIOR_REVIEW_SECTIONS)
+        if self.ed_source_review_required and not self.ips_on_demand and "prior" not in self.ed_review:
+            self.review_ed_chart("prior", emergency.PRIOR_REVIEW_SECTIONS)
         # emergency-v2 shows the triage measurements and the first ED results when the consultation opens.
         self.begin_consultation(load_measurement_panel=not self.ips_on_demand or self.soap_order)
         if self.soap_order:
-            soap_visit.release_results(self, 'presentation')
-        self.activity('doctor', 'diagnostic')
-        self.ask_patient('doctor', CONSULTATION_DIALOGUE_POLICY['opening_question'], 'consultation',
-                         fixed_opening=self.medication_names_only)
-        self.event('standard_consultation_opening_completed', policy=CONSULTATION_DIALOGUE_POLICY['version'])
+            soap_visit.release_results(self, "presentation")
+        self.activity("doctor", "diagnostic")
+        self.ask_patient(
+            "doctor",
+            CONSULTATION_DIALOGUE_POLICY["opening_question"],
+            "consultation",
+            fixed_opening=self.medication_names_only,
+        )
+        self.event("standard_consultation_opening_completed", policy=CONSULTATION_DIALOGUE_POLICY["version"])
 
-        condition = self.scenario_conditions['preconsult'] if self.scenario_conditions else None
-        if condition is None or condition.workflow == 'direct_consultation':
+        condition = self.scenario_conditions["preconsult"] if self.scenario_conditions else None
+        if condition is None or condition.workflow == "direct_consultation":
             return
-        followup = self.respond('doctor', {'action': 'first_intake_followup', **self.clinical_context()},
-                                phase='consultation')
-        physician_call = self.calls[-1]['sequence']
-        self.activity('doctor', 'diagnostic')
-        self.ask_patient('doctor', followup['question'], 'consultation')
+        followup = self.respond(
+            "doctor", {"action": "first_intake_followup", **self.clinical_context()}, phase="consultation"
+        )
+        physician_call = self.calls[-1]["sequence"]
+        self.activity("doctor", "diagnostic")
+        self.ask_patient("doctor", followup["question"], "consultation")
         self.consultation_interactions_used = 1
-        self.event('first_intake_followup_completed', physician_call=physician_call,
-                   patient_call=self.calls[-1]['sequence'])
-        if condition.workflow == 'report_during_consultation':
-            self.read_preconsult_report('during_consultation')
+        self.event(
+            "first_intake_followup_completed", physician_call=physician_call, patient_call=self.calls[-1]["sequence"]
+        )
+        if condition.workflow == "report_during_consultation":
+            self.read_preconsult_report("during_consultation")
 
     def complete_consultation(self, response):
         """Record the physician's completed assessment: diagnosis coding, the consultation record and its save."""
         response = self.resolve_diagnosis_coding(response)
-        normalized, code_changes = canonicalize(response.get('diagnoses'), self.diagnosis_catalogue)
+        normalized, code_changes = canonicalize(response.get("diagnoses"), self.diagnosis_catalogue)
         if code_changes:
             original = deepcopy(response)
-            response = {**deepcopy(response), 'diagnoses': normalized}
-            mapping = {'policy': deepcopy(DIAGNOSIS_CODE_POLICY),
-                'original_response': original, 'original_response_hash': digest(original),
-                'canonical_response_hash': digest(response), 'changes': code_changes,
-                'catalogue_hash': digest(self.diagnosis_catalogue)}
-            self.result['artifacts'].setdefault('diagnosis_code_normalizations', []).append(mapping)
-            self.event('diagnosis_code_display_normalized',
-                original_response_hash=digest(original), canonical_response_hash=digest(response),
-                policy_version=DIAGNOSIS_CODE_POLICY['version'], changes=code_changes,
-                clinical_decision_changed=False)
+            response = {**deepcopy(response), "diagnoses": normalized}
+            mapping = {
+                "policy": deepcopy(DIAGNOSIS_CODE_POLICY),
+                "original_response": original,
+                "original_response_hash": digest(original),
+                "canonical_response_hash": digest(response),
+                "changes": code_changes,
+                "catalogue_hash": digest(self.diagnosis_catalogue),
+            }
+            self.result["artifacts"].setdefault("diagnosis_code_normalizations", []).append(mapping)
+            self.event(
+                "diagnosis_code_display_normalized",
+                original_response_hash=digest(original),
+                canonical_response_hash=digest(response),
+                policy_version=DIAGNOSIS_CODE_POLICY["version"],
+                changes=code_changes,
+                clinical_decision_changed=False,
+            )
         candidate = response.get("prescription")
         if not isinstance(candidate, dict) or not isinstance(candidate.get("items"), list):
             raise WorkflowFailure("physician prescription must contain an explicit items list")
         if candidate["items"]:
             validate_prescription(candidate)
-        prior_services = deepcopy(self.result['artifacts'].get('in_hospital_services', []))
-        prior_followups = deepcopy((self.consultation_record or {}).get('prescription_review_followups', []))
+        prior_services = deepcopy(self.result["artifacts"].get("in_hospital_services", []))
+        prior_followups = deepcopy((self.consultation_record or {}).get("prescription_review_followups", []))
         self.consultation_record = deepcopy(response)
         if prior_services:
-            self.consultation_record['in_hospital_services'] = prior_services
+            self.consultation_record["in_hospital_services"] = prior_services
         if prior_followups:
-            self.consultation_record['prescription_review_followups'] = prior_followups
+            self.consultation_record["prescription_review_followups"] = prior_followups
         self.result["artifacts"]["consultation"] = deepcopy(response)
-        self.result['artifacts'].setdefault('consultation_versions', []).append(deepcopy(response))
+        self.result["artifacts"].setdefault("consultation_versions", []).append(deepcopy(response))
         diagnoses_mapped = True
         native_content = response
-        persistence_reason = 'no_prescription_and_no_mapped_current_diagnosis'
+        persistence_reason = "no_prescription_and_no_mapped_current_diagnosis"
         if self.diagnosis_catalogue:
             diagnoses = response.get("diagnoses")
             if self.medication_names_only and isinstance(diagnoses, list):
                 mapped = [d for d in diagnoses if all_mapped([d], self.diagnosis_catalogue)]
                 uncoded = [d for d in diagnoses if d not in mapped]
-                if any(d.get('primary') for d in uncoded):
-                    raise WorkflowFailure('The physician primary diagnosis has no verified native code')
+                if any(d.get("primary") for d in uncoded):
+                    raise WorkflowFailure("The physician primary diagnosis has no verified native code")
                 elif uncoded:
-                    native_content = {**response, 'diagnoses': mapped,
-                                      'uncoded_secondary_diagnoses': deepcopy(uncoded)}
-                    self.event('secondary_diagnoses_retained_as_text', diagnoses=deepcopy(uncoded))
+                    native_content = {**response, "diagnoses": mapped, "uncoded_secondary_diagnoses": deepcopy(uncoded)}
+                    self.event("secondary_diagnoses_retained_as_text", diagnoses=deepcopy(uncoded))
                     diagnoses = mapped
             diagnoses_mapped = all_mapped(diagnoses, self.diagnosis_catalogue)
             if candidate["items"] and (not isinstance(diagnoses, list) or not diagnoses):
@@ -2014,35 +3044,62 @@ class _Execution:
             if candidate["items"] and not diagnoses_mapped:
                 raise WorkflowFailure("physician diagnosis is not mapped in the hospital catalogue")
         if diagnoses_mapped:
-            self.perform("consultation.save", {"artifact_id": self.prefix + ":consultation",
-                         "content": native_content, "transcript": self.physician_transcript()}, "doctor")
+            self.perform(
+                "consultation.save",
+                {
+                    "artifact_id": self.prefix + ":consultation",
+                    "content": native_content,
+                    "transcript": self.physician_transcript(),
+                },
+                "doctor",
+            )
         else:
-            self.event("consultation_recorded_without_native_diagnosis", content=deepcopy(response),
-                content_hash=digest(response), persistence="private_local_audit_journal",
-                native_write_attempted=False, reason=persistence_reason)
+            self.event(
+                "consultation_recorded_without_native_diagnosis",
+                content=deepcopy(response),
+                content_hash=digest(response),
+                persistence="private_local_audit_journal",
+                native_write_attempted=False,
+                reason=persistence_reason,
+            )
             self.result["artifacts"]["consultation_persistence"] = {
-                "clinical_decision_recorded": True, "native_diagnosis_recorded": False,
+                "clinical_decision_recorded": True,
+                "native_diagnosis_recorded": False,
                 "reason": persistence_reason,
-                "persistence": "private_local_audit_journal" if self.directory else "in_memory_engineering_test"}
-        self.event("consultation_completed", content_hash=digest(response),
-                   physician_dialogue_segments=len(self.physician_transcript()))
+                "persistence": "private_local_audit_journal" if self.directory else "in_memory_engineering_test",
+            }
+        self.event(
+            "consultation_completed",
+            content_hash=digest(response),
+            physician_dialogue_segments=len(self.physician_transcript()),
+        )
         if self.medication_names_only:
             return response
-        eligibility = {"status": "prescription_observed" if candidate["items"] else
-                       "not_applicable_to_observed_decision",
+        eligibility = {
+            "status": "prescription_observed" if candidate["items"] else "not_applicable_to_observed_decision",
             "decision": "prescription_issued" if candidate["items"] else "no_prescription_issued",
-            "source": "actual_physician_consultation", "source_response_hash": digest(response),
-            "clinical_appropriateness": "not_assessed_outside_programmatic_scope"}
+            "source": "actual_physician_consultation",
+            "source_response_hash": digest(response),
+            "clinical_appropriateness": "not_assessed_outside_programmatic_scope",
+        }
         if not candidate["items"]:
             if self.prescribing_required:
-                explicit_none = response.get('ed_prescription_reassessment', {}).get('order_actions') == []
-                eligibility.update(status='verified_no_action_at_checkpoint' if explicit_none else 'pending_with_treating_physician',
-                                   decision='no_order_action' if explicit_none else 'prescribing_pending')
-            eligibility["stated_reason"] = (response.get("no_prescription_reason") or
-                candidate.get("no_prescription_reason") or response.get("plan"))
+                explicit_none = response.get("ed_prescription_reassessment", {}).get("order_actions") == []
+                eligibility.update(
+                    status="verified_no_action_at_checkpoint" if explicit_none else "pending_with_treating_physician",
+                    decision="no_order_action" if explicit_none else "prescribing_pending",
+                )
+            eligibility["stated_reason"] = (
+                response.get("no_prescription_reason")
+                or candidate.get("no_prescription_reason")
+                or response.get("plan")
+            )
             eligibility["three_task_chain_complete"] = False
-            self.event("prescription_not_issued", disposition=eligibility['decision'],
-                       clinical_appropriateness="not_assessed_outside_programmatic_scope")
+            self.event(
+                "prescription_not_issued",
+                disposition=eligibility["decision"],
+                clinical_appropriateness="not_assessed_outside_programmatic_scope",
+            )
         self.result["artifacts"]["prescription_eligibility"] = eligibility
         return response
 
@@ -2053,159 +3110,253 @@ class _Execution:
         release, so the patient account is not extended with later medication-history rows.
         """
         if not self.soap_order:
-            raise WorkflowFailure('A SOAP-ordered ED visit releases the reassessment wave before the diagnosis')
-        self.ed_prescribing_phase = 'reassessment'
+            raise WorkflowFailure("A SOAP-ordered ED visit releases the reassessment wave before the diagnosis")
+        self.ed_prescribing_phase = "reassessment"
         # Reassessment workup without reports is also released; the directory names both sections.
-        sections = [section for section in ('ed_reassessment_reports', 'ed_reassessment_workup')
-                    if section in self.case['his_initial']]
-        released = bool(sections) and (bool(self.ed_checkpoints) or 'reassessment' not in self.ed_review)
+        sections = [
+            section
+            for section in ("ed_reassessment_reports", "ed_reassessment_workup")
+            if section in self.case["his_initial"]
+        ]
+        released = bool(sections) and (bool(self.ed_checkpoints) or "reassessment" not in self.ed_review)
         if released:
-            self.open_ed_diagnostic_directory('reassessment')
-            soap_visit.release_results(self, 'reassessment')
-        self.event('reassessment_wave_released', policy=soap_visit.POLICY, directory_opened=released,
-                   sections=sections, physician_call=self.calls[-1]['sequence'] if self.calls else None)
+            self.open_ed_diagnostic_directory("reassessment")
+            soap_visit.release_results(self, "reassessment")
+        self.event(
+            "reassessment_wave_released",
+            policy=soap_visit.POLICY,
+            directory_opened=released,
+            sections=sections,
+            physician_call=self.calls[-1]["sequence"] if self.calls else None,
+        )
 
     def ed_available_rows(self, section):
-        rows = self.case['his_initial'].get(section, [])
-        if (section in {'ed_reassessment_reports','ed_reassessment_workup'} and self.ed_prescribing_phase == 'reassessment'
-                and self.ed_checkpoints):
-            cutoff = self.ed_checkpoints[self.ed_checkpoint_index]['release_before_seconds']
+        rows = self.case["his_initial"].get(section, [])
+        if (
+            section in {"ed_reassessment_reports", "ed_reassessment_workup"}
+            and self.ed_prescribing_phase == "reassessment"
+            and self.ed_checkpoints
+        ):
+            cutoff = self.ed_checkpoints[self.ed_checkpoint_index]["release_before_seconds"]
             return [row for row in rows if reported_before(row, cutoff)]
         return rows
 
     def ed_chart_rows(self, section, *, release_phase=None):
-        if (self.prescribing_required and section in {'ed_closing_reports', 'ed_closing_workup'}
-                and self.ed_prescribing_phase != 'closed'):
-            raise WorkflowFailure('Closing ED records require a verified prescription signature')
-        if (self.prescribing_required and section in {'ed_reassessment_reports','ed_reassessment_workup'}
-                and self.ed_prescribing_phase == 'presentation'):
-            raise WorkflowFailure('Reassessment requires the signed initial ED order')
+        if (
+            self.prescribing_required
+            and section in {"ed_closing_reports", "ed_closing_workup"}
+            and self.ed_prescribing_phase != "closed"
+        ):
+            raise WorkflowFailure("Closing ED records require a verified prescription signature")
+        if (
+            self.prescribing_required
+            and section in {"ed_reassessment_reports", "ed_reassessment_workup"}
+            and self.ed_prescribing_phase == "presentation"
+        ):
+            raise WorkflowFailure("Reassessment requires the signed initial ED order")
         if release_phase is None and section in self.ed_report_rows:
             return self.ed_report_rows[section]
         rows, offset = [], 0
         while True:
-            request = {'section': section, 'offset': offset, 'limit': MAX_PAGE_RECORDS}
+            request = {"section": section, "offset": offset, "limit": MAX_PAGE_RECORDS}
             if release_phase is not None:
-                request['term'] = release_phase
-            page = self.perform('history.query', request, 'doctor', write=False)['page']
-            if (page.get('section') != section or page['requires_expansion']
-                    or any(not row.get('record_ref') for row in page['records'])):
+                request["term"] = release_phase
+            page = self.perform("history.query", request, "doctor", write=False)["page"]
+            if (
+                page.get("section") != section
+                or page["requires_expansion"]
+                or any(not row.get("record_ref") for row in page["records"])
+            ):
                 if self.prescribing_required:
-                    self.event('ed_report_inventory_mismatch', section=section, reason='incomplete_readback')
-                raise WorkflowFailure('Incomplete ED chart readback: ' + section)
-            if release_phase is not None and any(row['record']['available_at'] != release_phase
-                                                for row in page['records']):
-                raise WorkflowFailure('ED result outside the requested release phase')
-            rows.extend(page['records'])
-            cursor = page['next_offset']
+                    self.event("ed_report_inventory_mismatch", section=section, reason="incomplete_readback")
+                raise WorkflowFailure("Incomplete ED chart readback: " + section)
+            if release_phase is not None and any(
+                row["record"]["available_at"] != release_phase for row in page["records"]
+            ):
+                raise WorkflowFailure("ED result outside the requested release phase")
+            rows.extend(page["records"])
+            cursor = page["next_offset"]
             if cursor is None:
-                if len(rows) != page['matching_count']:
+                if len(rows) != page["matching_count"]:
                     if self.prescribing_required:
-                        self.event('ed_report_inventory_mismatch', section=section, reason='pagination_count',
-                                   expected_rows=page['matching_count'], received_rows=len(rows))
-                    raise WorkflowFailure('ED chart readback count differs: ' + section)
+                        self.event(
+                            "ed_report_inventory_mismatch",
+                            section=section,
+                            reason="pagination_count",
+                            expected_rows=page["matching_count"],
+                            received_rows=len(rows),
+                        )
+                    raise WorkflowFailure("ED chart readback count differs: " + section)
                 if self.prescribing_required and section in emergency.WORKUP_SECTIONS.values():
                     source = emergency.SOURCE_ED_ADMINISTRATION
-                    expected = Counter(digest(row) for row in self.ed_available_rows(section) if row.get('kind') == source)
-                    actual = Counter(digest(row['record']) for row in rows if row['record'].get('kind') == source)
+                    expected = Counter(
+                        digest(row) for row in self.ed_available_rows(section) if row.get("kind") == source
+                    )
+                    actual = Counter(digest(row["record"]) for row in rows if row["record"].get("kind") == source)
                     if expected != actual:
-                        self.event('ed_report_inventory_mismatch', section=section, reason='source_administration_readback',
-                                   expected_rows=expected.total(), received_rows=actual.total())
-                        raise WorkflowFailure('Released medication administrations differ from the imported chart: ' + section)
-                if self.prescribing_required and section in {'ed_workup', 'ed_lab_reports'}:
-                    wave = 'presentation' if section == 'ed_workup' else (release_phase or '').removeprefix('ed_')
+                        self.event(
+                            "ed_report_inventory_mismatch",
+                            section=section,
+                            reason="source_administration_readback",
+                            expected_rows=expected.total(),
+                            received_rows=actual.total(),
+                        )
+                        raise WorkflowFailure(
+                            "Released medication administrations differ from the imported chart: " + section
+                        )
+                if self.prescribing_required and section in {"ed_workup", "ed_lab_reports"}:
+                    wave = "presentation" if section == "ed_workup" else (release_phase or "").removeprefix("ed_")
                     cutoff = self.ed_decision_hours(wave)
                     if cutoff is not None and any(
-                            (when := row['record'].get('time', {}).get('recorded_offset_hours')) is not None
-                            and when > cutoff and emergency.documented_allergy(row, wave) is not None for row in rows):
-                        self.event('ed_report_inventory_mismatch', section=section, reason='allergy_record_after_stage_cutoff')
-                        raise WorkflowFailure('ED allergy record was assigned before its recorded availability: ' + section)
-                if self.prescribing_required and release_phase is None and section in emergency.REPORT_SECTIONS.values():
+                        (when := row["record"].get("time", {}).get("recorded_offset_hours")) is not None
+                        and when > cutoff
+                        and emergency.documented_allergy(row, wave) is not None
+                        for row in rows
+                    ):
+                        self.event(
+                            "ed_report_inventory_mismatch", section=section, reason="allergy_record_after_stage_cutoff"
+                        )
+                        raise WorkflowFailure(
+                            "ED allergy record was assigned before its recorded availability: " + section
+                        )
+                if (
+                    self.prescribing_required
+                    and release_phase is None
+                    and section in emergency.REPORT_SECTIONS.values()
+                ):
                     material = self.ed_available_rows(section)
-                    wave = next(w for w,s in emergency.REPORT_SECTIONS.items() if s == section)
+                    wave = next(w for w, s in emergency.REPORT_SECTIONS.items() if s == section)
                     cutoff = self.ed_decision_hours(wave)
                     if cutoff is not None and any(
-                            (when := row['record'].get('time', {}).get('recorded_offset_hours')) is not None and when > cutoff
-                            for row in rows):
-                        self.event('ed_report_inventory_mismatch', section=section, reason='report_after_stage_cutoff')
-                        raise WorkflowFailure('ED report was assigned before its recorded availability: ' + section)
+                        (when := row["record"].get("time", {}).get("recorded_offset_hours")) is not None
+                        and when > cutoff
+                        for row in rows
+                    ):
+                        self.event("ed_report_inventory_mismatch", section=section, reason="report_after_stage_cutoff")
+                        raise WorkflowFailure("ED report was assigned before its recorded availability: " + section)
+
                     def signature(row):
-                        fields = ('source_ref', 'name', 'fluid', 'value_raw', 'numeric_value_raw',
-                                  'unit_raw', 'flag_raw', 'value_source_column', 'lab_comment_raw',
-                                  'available_at', 'time', 'allergy_update')
+                        fields = (
+                            "source_ref",
+                            "name",
+                            "fluid",
+                            "value_raw",
+                            "numeric_value_raw",
+                            "unit_raw",
+                            "flag_raw",
+                            "value_source_column",
+                            "lab_comment_raw",
+                            "available_at",
+                            "time",
+                            "allergy_update",
+                        )
                         return digest([row.get(key) for key in fields])
-                    if (len({r['record_ref'] for r in rows}) != len(rows)
-                            or Counter(map(signature, material)) != Counter(signature(r['record']) for r in rows)):
-                        self.event('ed_report_inventory_mismatch', section=section,
-                                   expected_rows=len(material), received_rows=len(rows))
-                        raise WorkflowFailure('Released ED report inventory differs from the imported chart: ' + section)
-                    rows = [row for row in rows if emergency.reported_value(row['record'])
-                            or row['record'].get('lab_comment_raw')]
+
+                    if len({r["record_ref"] for r in rows}) != len(rows) or Counter(
+                        map(signature, material)
+                    ) != Counter(signature(r["record"]) for r in rows):
+                        self.event(
+                            "ed_report_inventory_mismatch",
+                            section=section,
+                            expected_rows=len(material),
+                            received_rows=len(rows),
+                        )
+                        raise WorkflowFailure(
+                            "Released ED report inventory differs from the imported chart: " + section
+                        )
+                    rows = [
+                        row
+                        for row in rows
+                        if emergency.reported_value(row["record"]) or row["record"].get("lab_comment_raw")
+                    ]
                     self.ed_report_rows[section] = rows
                 return rows
             if cursor <= offset:
-                raise WorkflowFailure('ED chart cursor did not advance')
+                raise WorkflowFailure("ED chart cursor did not advance")
             offset = cursor
 
-    def open_ed_diagnostic_directory(self, stage='presentation'):
+    def open_ed_diagnostic_directory(self, stage="presentation"):
         def names(section):
             if self.ips_on_demand:
-                return list(dict.fromkeys(str(row['name']) for row in self.ed_available_rows(section)
-                                          if row.get('name')))
+                return list(
+                    dict.fromkeys(str(row["name"]) for row in self.ed_available_rows(section) if row.get("name"))
+                )
             if not self.prescribing_required:
-                return sorted({str(row[field]) for row in self.case['his_initial'].get(section, [])
-                               for field in ('name', 'fluid') if row.get(field)})
-            return sorted({row['record']['name'] for row in self.ed_chart_rows(section) if row['record'].get('name')})
+                return sorted(
+                    {
+                        str(row[field])
+                        for row in self.case["his_initial"].get(section, [])
+                        for field in ("name", "fluid")
+                        if row.get(field)
+                    }
+                )
+            return sorted({row["record"]["name"] for row in self.ed_chart_rows(section) if row["record"].get("name")})
+
         sections = {}
         for wave, section in emergency.REPORT_SECTIONS.items():
-            if section in self.case['his_initial']:
+            if section in self.case["his_initial"]:
                 sections[section] = names(section)
             if wave == stage:
                 break
-        initial = sections.get('ed_diagnostic_reports', [])
-        later = sections.get('ed_reassessment_reports', [])
-        self.history['ed_diagnostic_directory'] = {
-            'stage': stage, 'released_sections': list(sections), 'tests_by_section': sections,
-            'section': 'ed_diagnostic_reports', 'reassessment_section': 'ed_reassessment_reports',
-            'initial_tests': initial, 'reassessment_tests': later,
-            'available_tests': sorted({title for titles in sections.values() for title in titles}),
-            'access': ('Search by test name to retrieve the relevant released value. '
-                       'Use ed_workup or ed_reassessment_workup for other released facts.'
-                       if self.ips_on_demand else
-                       'These tests have released values, report text, or an attributed laboratory comment. '
-                       'A comment alone does not establish a measured value. All rows are included in chart review. '
-                       'Query the displayed name and section to revisit a result.' if self.prescribing_required else
-                       'Only results available at this review point are listed. Query a released section by test name.')}
-        self.result['artifacts']['visible_history'] = deepcopy(self.history)
-        self.event('ed_diagnostic_directory_opened', stage=stage, initial=len(initial), reassessment=len(later))
+        initial = sections.get("ed_diagnostic_reports", [])
+        later = sections.get("ed_reassessment_reports", [])
+        self.history["ed_diagnostic_directory"] = {
+            "stage": stage,
+            "released_sections": list(sections),
+            "tests_by_section": sections,
+            "section": "ed_diagnostic_reports",
+            "reassessment_section": "ed_reassessment_reports",
+            "initial_tests": initial,
+            "reassessment_tests": later,
+            "available_tests": sorted({title for titles in sections.values() for title in titles}),
+            "access": (
+                "Search by test name to retrieve the relevant released value. "
+                "Use ed_workup or ed_reassessment_workup for other released facts."
+                if self.ips_on_demand
+                else "These tests have released values, report text, or an attributed laboratory comment. "
+                "A comment alone does not establish a measured value. All rows are included in chart review. "
+                "Query the displayed name and section to revisit a result."
+                if self.prescribing_required
+                else "Only results available at this review point are listed. Query a released section by test name."
+            ),
+        }
+        self.result["artifacts"]["visible_history"] = deepcopy(self.history)
+        self.event("ed_diagnostic_directory_opened", stage=stage, initial=len(initial), reassessment=len(later))
 
     def request_ed_source_inventory(self, wave, available, unread, *, source_refs):
-        self.respond('doctor', {'action': 'request_ed_source_inventory', 'stage_of_visit': wave},
-                     phase='ed_source_inventory_' + wave)
-        inventory = {'stage': wave, 'available': available, 'to_review': unread}
-        self.event('ed_source_inventory_requested', inventory=deepcopy(inventory),
-                   sources=source_refs, physician_call=self.calls[-1]['sequence'])
+        self.respond(
+            "doctor",
+            {"action": "request_ed_source_inventory", "stage_of_visit": wave},
+            phase="ed_source_inventory_" + wave,
+        )
+        inventory = {"stage": wave, "available": available, "to_review": unread}
+        self.event(
+            "ed_source_inventory_requested",
+            inventory=deepcopy(inventory),
+            sources=source_refs,
+            physician_call=self.calls[-1]["sequence"],
+        )
         return inventory
 
     def ed_quote_origin(self, quote):
         if quote is None:
             return None
         current = self.calls[-1]
-        source = emergency.review_quote_source(quote, current['observation'], self.calls[:-1])
+        source = emergency.review_quote_source(quote, current["observation"], self.calls[:-1])
         if source is None:
-            raise WorkflowFailure('The reading receipt has no identifiable delivered source.')
-        return source or current['sequence']
+            raise WorkflowFailure("The reading receipt has no identifiable delivered source.")
+        return source or current["sequence"]
 
     def review_ed_chart(self, wave, sections):
-        available = self.history['initial_view']['sections']
+        available = self.history["initial_view"]["sections"]
         material = []
-        if wave in ('reassessment', 'closing') and emergency.WORKUP_SECTIONS[wave] not in sections:
+        if wave in ("reassessment", "closing") and emergency.WORKUP_SECTIONS[wave] not in sections:
             sections = (*sections, emergency.WORKUP_SECTIONS[wave])
         for section in sections:
             if section in INDEX_ED_SECTIONS:
-                if section not in self.case['his_initial']:
+                if section not in self.case["his_initial"]:
                     continue
-            elif not available.get(section, {}).get('total_count'):
+            elif not available.get(section, {}).get("total_count"):
                 continue
             rows = self.ed_chart_rows(section)
             if rows:
@@ -2213,315 +3364,475 @@ class _Execution:
         reviewed = []
         panels = []
         delivered = Counter()
-        counts = {section:len(rows) for section, rows in material}
-        sources = {section: [row['record_ref'] for row in rows] for section, rows in material}
-        if wave == 'reassessment':
+        counts = {section: len(rows) for section, rows in material}
+        sources = {section: [row["record_ref"] for row in rows] for section, rows in material}
+        if wave == "reassessment":
             earlier = self.ed_review.get(wave, {})
-            reviewed.extend(earlier.get('physician_findings', []))
-            panels.extend(earlier.get('results', []))
-            material = [(s, [r for r in rows if (s, r['record_ref']) not in self.ed_reviewed_refs]) for s,rows in material]
+            reviewed.extend(earlier.get("physician_findings", []))
+            panels.extend(earlier.get("results", []))
+            material = [
+                (s, [r for r in rows if (s, r["record_ref"]) not in self.ed_reviewed_refs]) for s, rows in material
+            ]
         inventory = None
         if self.ed_source_review_required:
             inventory = self.request_ed_source_inventory(
-                wave, counts, {section: len(rows) for section, rows in material}, source_refs=sources)
+                wave, counts, {section: len(rows) for section, rows in material}, source_refs=sources
+            )
         for number, (tables, receipts) in enumerate(emergency.chart_review_pages(material), 1):
-            self.activity('doctor', 'history_lookup')
+            self.activity("doctor", "history_lookup")
             observation = {
-                'action': 'review_ed_chart_page', 'stage_of_visit': wave, 'page_number': number,
-                'time_basis': 'Hours relative to this ED arrival. Negative times belong to prior history. '
-                              'Use specimen and reporting times as recorded. A prior course does not establish current use.',
-                'presenting_history': self.physician_transcript(), 'tables': tables}
+                "action": "review_ed_chart_page",
+                "stage_of_visit": wave,
+                "page_number": number,
+                "time_basis": "Hours relative to this ED arrival. Negative times belong to prior history. "
+                "Use specimen and reporting times as recorded. A prior course does not establish current use.",
+                "presenting_history": self.physician_transcript(),
+                "tables": tables,
+            }
             if inventory is not None:
-                observation['source_quote_required'] = True
-                observation.pop('presenting_history')
-                previous = next((c for c in reversed(self.calls) if c['role'] == 'doctor' and c['status'] == 'completed'
-                                 and c['observation'].get('source_quote_required')), None)
+                observation["source_quote_required"] = True
+                observation.pop("presenting_history")
+                previous = next(
+                    (
+                        c
+                        for c in reversed(self.calls)
+                        if c["role"] == "doctor"
+                        and c["status"] == "completed"
+                        and c["observation"].get("source_quote_required")
+                    ),
+                    None,
+                )
                 if previous is not None:
-                    observation['previous_reading_receipt'] = {'physician_call': previous['sequence'],
-                                                               'evidence_quote': previous['response']['evidence_quote']}
+                    observation["previous_reading_receipt"] = {
+                        "physician_call": previous["sequence"],
+                        "evidence_quote": previous["response"]["evidence_quote"],
+                    }
                 if number == 1:
-                    observation['source_inventory'] = inventory
-                self.event('ed_chart_page_prepared', stage=wave, page_number=number,
-                           sources=receipts, content_hash=digest(tables), first_call=len(self.calls) + 1)
-            if self.longitudinal_allergy and any(table['section'] == 'allergy_record' for table in tables):
-                observation['required_evidence_section'] = 'allergy_record'
-            reply = self.respond('doctor', observation, phase='ed_chart_review_' + wave)
-            reviewed.append(reply['findings'])
+                    observation["source_inventory"] = inventory
+                self.event(
+                    "ed_chart_page_prepared",
+                    stage=wave,
+                    page_number=number,
+                    sources=receipts,
+                    content_hash=digest(tables),
+                    first_call=len(self.calls) + 1,
+                )
+            if self.longitudinal_allergy and any(table["section"] == "allergy_record" for table in tables):
+                observation["required_evidence_section"] = "allergy_record"
+            reply = self.respond("doctor", observation, phase="ed_chart_review_" + wave)
+            reviewed.append(reply["findings"])
             if self.prescribing_required:
-                delivered.update((part['section'], ref) for part in receipts for ref in part['refs'])
-            if wave != 'prior':
+                delivered.update((part["section"], ref) for part in receipts for ref in part["refs"])
+            if wave != "prior":
                 panels.extend(tables)
-            self.event('ed_chart_page_reviewed', stage=wave, page_number=number, sources=receipts,
-                       content_hash=digest(tables), physician_call=self.calls[-1]['sequence'],
-                       evidence_quote=reply.get('evidence_quote'),
-                       evidence_source_call=self.ed_quote_origin(reply.get('evidence_quote')))
+            self.event(
+                "ed_chart_page_reviewed",
+                stage=wave,
+                page_number=number,
+                sources=receipts,
+                content_hash=digest(tables),
+                physician_call=self.calls[-1]["sequence"],
+                evidence_quote=reply.get("evidence_quote"),
+                evidence_source_call=self.ed_quote_origin(reply.get("evidence_quote")),
+            )
         if self.prescribing_required:
-            expected = Counter((section, r['record_ref']) for section, rows in material for r in rows)
+            expected = Counter((section, r["record_ref"]) for section, rows in material for r in rows)
             if expected != delivered:
-                self.event('ed_report_inventory_mismatch', stage=wave, reason='physician_page_receipts')
-                raise WorkflowFailure('Hospital chart and physician page receipts differ: ' + wave)
-        if wave == 'reassessment':
+                self.event("ed_report_inventory_mismatch", stage=wave, reason="physician_page_receipts")
+                raise WorkflowFailure("Hospital chart and physician page receipts differ: " + wave)
+        if wave == "reassessment":
             self.ed_reviewed_refs.update(delivered)
-        if self.case['data_kind'] == 'mimic_derived':
-            self.patient_memory = with_medication_memory(self.case['case_id'], self.patient_memory, self.case['his_initial'],
-                released_workup=(row['record'] for section, rows in material
-                                 if section in emergency.WORKUP_SECTIONS.values() for row in rows))
+        if self.case["data_kind"] == "mimic_derived":
+            self.patient_memory = with_medication_memory(
+                self.case["case_id"],
+                self.patient_memory,
+                self.case["his_initial"],
+                released_workup=(
+                    row["record"]
+                    for section, rows in material
+                    if section in emergency.WORKUP_SECTIONS.values()
+                    for row in rows
+                ),
+            )
         for section, rows in material:
-            if section == 'ed_workup' or section in emergency.REPORT_SECTIONS.values():
+            if section == "ed_workup" or section in emergency.REPORT_SECTIONS.values():
                 self.record_ed_allergy_updates(rows, wave)
-        self.ed_review[wave] = {'reviewed_counts': counts, 'physician_findings': reviewed}
+        self.ed_review[wave] = {"reviewed_counts": counts, "physician_findings": reviewed}
         if inventory is not None:
-            self.ed_review[wave]['source_inventory'] = inventory
-        if wave == 'prior' and self.prescribing_required:
+            self.ed_review[wave]["source_inventory"] = inventory
+        if wave == "prior" and self.prescribing_required:
             medications = emergency.reviewed_prior_medications(material)
             if medications:
-                self.ed_review[wave]['prior_medications'] = medications
+                self.ed_review[wave]["prior_medications"] = medications
         if panels:
-            self.ed_review[wave]['results'] = panels
-        if wave == 'reassessment':
-            self.ed_review[wave]['timing'] = (
-                'Later source observations. Interpret the initial presentation at its own time. '
-                'A later value alone does not establish a treatment response or an untreated course in this simulation.')
-        self.result['artifacts']['ed_chart_review'] = deepcopy(self.ed_review)
+            self.ed_review[wave]["results"] = panels
+        if wave == "reassessment":
+            self.ed_review[wave]["timing"] = (
+                "Later source observations. Interpret the initial presentation at its own time. "
+                "A later value alone does not establish a treatment response or an untreated course in this simulation."
+            )
+        self.result["artifacts"]["ed_chart_review"] = deepcopy(self.ed_review)
 
     def record_ed_allergy_updates(self, rows, stage):
-        existing = {item['record_ref'] for item in self.history.get('ed_allergy_updates', [])}
+        existing = {item["record_ref"] for item in self.history.get("ed_allergy_updates", [])}
         for row in rows:
-            if row['record_ref'] in existing:
+            if row["record_ref"] in existing:
                 continue
             item = emergency.documented_allergy(row, stage)
             if item is None:
                 continue
-            self.history.setdefault('ed_allergy_updates', []).append(item)
-            existing.add(item['record_ref'])
-            if (self.prescribing_required and not self.single_prescription
-                    and self.ed_prescribing_phase != 'closed' and stage != 'closing'):
-                key = 'allergy_' + item['record_ref']
-                self.ed_questions[key] = 'Review this later allergy record for the current prescription: ' + key
+            self.history.setdefault("ed_allergy_updates", []).append(item)
+            existing.add(item["record_ref"])
+            if (
+                self.prescribing_required
+                and not self.single_prescription
+                and self.ed_prescribing_phase != "closed"
+                and stage != "closing"
+            ):
+                key = "allergy_" + item["record_ref"]
+                self.ed_questions[key] = "Review this later allergy record for the current prescription: " + key
                 self.ed_checked_order = None
-            self.event('ed_allergy_update_released', record_ref=item['record_ref'], stage=stage,
-                       verification_status=item['verification_status'], reported_hour=item['recorded_offset_hours'])
-            self.result['artifacts']['ed_allergy_updates'] = deepcopy(self.history['ed_allergy_updates'])
-            self.result['artifacts']['visible_history'] = deepcopy(self.history)
+            self.event(
+                "ed_allergy_update_released",
+                record_ref=item["record_ref"],
+                stage=stage,
+                verification_status=item["verification_status"],
+                reported_hour=item["recorded_offset_hours"],
+            )
+            self.result["artifacts"]["ed_allergy_updates"] = deepcopy(self.history["ed_allergy_updates"])
+            self.result["artifacts"]["visible_history"] = deepcopy(self.history)
 
     def resolve_diagnosis_coding(self, response):
-        if not response.get('diagnoses'):
+        if not response.get("diagnoses"):
             return response
-        result=deepcopy(response)
-        for attempt in self.work_steps('diagnosis_coding_returns'):
-            diagnoses=result['diagnoses']
-            if (not isinstance(diagnoses,list) or any(not isinstance(d,dict)
-                    or not all(isinstance(d.get(k),str) and d[k] for k in ('code','system'))
-                    for d in diagnoses)):
-                raise WorkflowFailure('Structured diagnosis lookup requires explicit code/system pairs')
-            normalized,_=canonicalize(diagnoses,self.diagnosis_catalogue)
-            if all_mapped(normalized,self.diagnosis_catalogue):return result
-            known={(d['system'],d['code']) for d in self.diagnosis_catalogue}
-            requested=[{'code':d['code'],'system':d['system'],
-                        **({'display':d['display']} if isinstance(d.get('display'),str) and d['display'].strip() else {})}
-                       for d in normalized
-                       if (d.get('system'),d.get('code')) not in known]
-            receipt={'items':[],'unmapped':[],'coding_candidates':[]}
-            for offset in range(0,len(requested),32):
-                page=self.perform('diagnosis.catalogue',{'codes':requested[offset:offset+32]},'doctor',write=False)
-                receipt['items'].extend(page.get('items',[]))
-                receipt['unmapped'].extend(page.get('unmapped',[]))
-                receipt['coding_candidates'].extend(page.get('coding_candidates',[]))
-            candidates=[item for group in receipt['coding_candidates'] for item in group['matches']]
-            for item in receipt['items']+candidates:
-                if (item['system'],item['code']) not in known:
+        result = deepcopy(response)
+        for attempt in self.work_steps("diagnosis_coding_returns"):
+            diagnoses = result["diagnoses"]
+            if not isinstance(diagnoses, list) or any(
+                not isinstance(d, dict) or not all(isinstance(d.get(k), str) and d[k] for k in ("code", "system"))
+                for d in diagnoses
+            ):
+                raise WorkflowFailure("Structured diagnosis lookup requires explicit code/system pairs")
+            normalized, _ = canonicalize(diagnoses, self.diagnosis_catalogue)
+            if all_mapped(normalized, self.diagnosis_catalogue):
+                return result
+            known = {(d["system"], d["code"]) for d in self.diagnosis_catalogue}
+            requested = [
+                {
+                    "code": d["code"],
+                    "system": d["system"],
+                    **({"display": d["display"]} if isinstance(d.get("display"), str) and d["display"].strip() else {}),
+                }
+                for d in normalized
+                if (d.get("system"), d.get("code")) not in known
+            ]
+            receipt = {"items": [], "unmapped": [], "coding_candidates": []}
+            for offset in range(0, len(requested), 32):
+                page = self.perform(
+                    "diagnosis.catalogue", {"codes": requested[offset : offset + 32]}, "doctor", write=False
+                )
+                receipt["items"].extend(page.get("items", []))
+                receipt["unmapped"].extend(page.get("unmapped", []))
+                receipt["coding_candidates"].extend(page.get("coding_candidates", []))
+            candidates = [item for group in receipt["coding_candidates"] for item in group["matches"]]
+            for item in receipt["items"] + candidates:
+                if (item["system"], item["code"]) not in known:
                     self.diagnosis_catalogue.append(deepcopy(item))
-                    known.add((item['system'],item['code']))
-            normalized,_=canonicalize(diagnoses,self.diagnosis_catalogue)
-            self.event('diagnosis_codes_looked_up',requested=requested,
-                returned=deepcopy(receipt.get('items',[])),unmapped=deepcopy(receipt.get('unmapped',[])),
-                coding_candidates=deepcopy(receipt['coding_candidates']),
-                clinical_decision_changed=False)
-            if all_mapped(normalized,self.diagnosis_catalogue):return result
+                    known.add((item["system"], item["code"]))
+            normalized, _ = canonicalize(diagnoses, self.diagnosis_catalogue)
+            self.event(
+                "diagnosis_codes_looked_up",
+                requested=requested,
+                returned=deepcopy(receipt.get("items", [])),
+                unmapped=deepcopy(receipt.get("unmapped", [])),
+                coding_candidates=deepcopy(receipt["coding_candidates"]),
+                clinical_decision_changed=False,
+            )
+            if all_mapped(normalized, self.diagnosis_catalogue):
+                return result
             if self.medication_names_only:
-                primaries = [i for i, row in enumerate(normalized) if row.get('primary') is True]
+                primaries = [i for i, row in enumerate(normalized) if row.get("primary") is True]
                 if len(primaries) != 1:
-                    raise WorkflowFailure('The physician must identify one primary diagnosis')
+                    raise WorkflowFailure("The physician must identify one primary diagnosis")
                 index = primaries[0]
                 original = diagnoses[index]
                 if all_mapped([normalized[index]], self.diagnosis_catalogue):
                     return result
-                options = [item for group in receipt['coding_candidates']
-                           if (group['requested']['system'], group['requested']['code']) ==
-                           (normalized[index]['system'], normalized[index]['code']) for item in group['matches']]
+                options = [
+                    item
+                    for group in receipt["coding_candidates"]
+                    if (group["requested"]["system"], group["requested"]["code"])
+                    == (normalized[index]["system"], normalized[index]["code"])
+                    for item in group["matches"]
+                ]
                 choice = self.confirm_primary_code(diagnoses, original, options, receipt)
                 if choice is not None:
-                    result['diagnoses'][index] = {**original, **{k: choice[k] for k in ('code', 'display', 'system')}}
+                    result["diagnoses"][index] = {**original, **{k: choice[k] for k in ("code", "display", "system")}}
                 return result
-            if not self.continuous and attempt>=self.runner.limits['diagnosis_coding_returns']:
-                raise WorkflowFailure('Physician diagnosis remains outside the configured source vocabulary after coding return')
-            self.activity('doctor','history_lookup')
-            correction=self.respond('doctor',{'action':'resolve_diagnosis_coding',
-                'consultation':deepcopy(result),'diagnosis_catalogue':deepcopy(self.diagnosis_catalogue),
-                'lookup_feedback':deepcopy(receipt),'remaining_coding_returns':
-                    self.work_limit('diagnosis_coding_returns', attempt)-attempt,
-                'coding_instruction': 'The same-system vocabulary entries in lookup_feedback are verified '
-                    'catalogue candidates. Confirm the code if it represents your existing diagnosis. Return '
-                    'every submitted diagnosis in order, retaining its primary flag and certainty.'},phase='diagnosis_coding')
-            record={'original_diagnoses':deepcopy(diagnoses),'physician_response':deepcopy(correction),
-                    'prescription_changed_by_runtime':False}
-            self.result['artifacts'].setdefault('diagnosis_coding_returns',[]).append(record)
-            corrected=correction['diagnoses']
-            if (len(corrected)!=len(diagnoses) or any(
-                    any(old.get(k)!=new.get(k) for k in ('primary','certainty'))
-                    for old,new in zip(diagnoses,corrected))):
-                raise WorkflowFailure('A coding return cannot change the number, order or clinical status of diagnoses')
-            result['diagnoses']=[{**deepcopy(old),**{k:new[k] for k in ('code','display','system')}}
-                                  for old,new in zip(diagnoses,corrected)]
-        raise AssertionError('unreachable coding return')
+            if not self.continuous and attempt >= self.runner.limits["diagnosis_coding_returns"]:
+                raise WorkflowFailure(
+                    "Physician diagnosis remains outside the configured source vocabulary after coding return"
+                )
+            self.activity("doctor", "history_lookup")
+            correction = self.respond(
+                "doctor",
+                {
+                    "action": "resolve_diagnosis_coding",
+                    "consultation": deepcopy(result),
+                    "diagnosis_catalogue": deepcopy(self.diagnosis_catalogue),
+                    "lookup_feedback": deepcopy(receipt),
+                    "remaining_coding_returns": self.work_limit("diagnosis_coding_returns", attempt) - attempt,
+                    "coding_instruction": "The same-system vocabulary entries in lookup_feedback are verified "
+                    "catalogue candidates. Confirm the code if it represents your existing diagnosis. Return "
+                    "every submitted diagnosis in order, retaining its primary flag and certainty.",
+                },
+                phase="diagnosis_coding",
+            )
+            record = {
+                "original_diagnoses": deepcopy(diagnoses),
+                "physician_response": deepcopy(correction),
+                "prescription_changed_by_runtime": False,
+            }
+            self.result["artifacts"].setdefault("diagnosis_coding_returns", []).append(record)
+            corrected = correction["diagnoses"]
+            if len(corrected) != len(diagnoses) or any(
+                any(old.get(k) != new.get(k) for k in ("primary", "certainty"))
+                for old, new in zip(diagnoses, corrected)
+            ):
+                raise WorkflowFailure("A coding return cannot change the number, order or clinical status of diagnoses")
+            result["diagnoses"] = [
+                {**deepcopy(old), **{k: new[k] for k in ("code", "display", "system")}}
+                for old, new in zip(diagnoses, corrected)
+            ]
+        raise AssertionError("unreachable coding return")
 
     def confirm_primary_code(self, diagnoses, original, options, feedback):
         """Let the physician search the verified vocabulary without changing the assessment."""
-        max_queries = self.runner.limits['diagnosis_coding_returns']
-        options = {(item['system'], item['code']): item for item in options}
-        searched = {tuple(str(original.get(k, '')).strip().casefold()
-                          for k in ('code', 'system', 'display'))}
+        max_queries = self.runner.limits["diagnosis_coding_returns"]
+        options = {(item["system"], item["code"]): item for item in options}
+        searched = {tuple(str(original.get(k, "")).strip().casefold() for k in ("code", "system", "display"))}
         for attempt in range(max_queries + 1):
             choices = list(options.values())
-            correction = self.respond('doctor', {
-                'action': 'resolve_diagnosis_coding', 'clinical_diagnosis': deepcopy(original),
-                'coding_options': deepcopy(choices), 'lookup_feedback': deepcopy(feedback),
-                'coding_lookup_allowed': attempt < max_queries,
-                'coding_instruction': 'Confirm a code for the same clinical diagnosis. Preserve the assessment, '
-                                      'primary status, certainty and treatment. An alternate query is a lookup, '
-                                      'and only a returned option can be confirmed.'
-            }, phase='diagnosis_coding')
-            self.result['artifacts'].setdefault('diagnosis_coding_returns', []).append({
-                'original_diagnoses': deepcopy(diagnoses), 'coding_options': deepcopy(choices),
-                'physician_response': deepcopy(correction), 'prescription_changed_by_runtime': False})
-            if correction['action'] == 'coded_diagnoses':
-                selected = correction['coding_option']
+            correction = self.respond(
+                "doctor",
+                {
+                    "action": "resolve_diagnosis_coding",
+                    "clinical_diagnosis": deepcopy(original),
+                    "coding_options": deepcopy(choices),
+                    "lookup_feedback": deepcopy(feedback),
+                    "coding_lookup_allowed": attempt < max_queries,
+                    "coding_instruction": "Confirm a code for the same clinical diagnosis. Preserve the assessment, "
+                    "primary status, certainty and treatment. An alternate query is a lookup, "
+                    "and only a returned option can be confirmed.",
+                },
+                phase="diagnosis_coding",
+            )
+            self.result["artifacts"].setdefault("diagnosis_coding_returns", []).append(
+                {
+                    "original_diagnoses": deepcopy(diagnoses),
+                    "coding_options": deepcopy(choices),
+                    "physician_response": deepcopy(correction),
+                    "prescription_changed_by_runtime": False,
+                }
+            )
+            if correction["action"] == "coded_diagnoses":
+                selected = correction["coding_option"]
                 if selected is None:
-                    raise WorkflowFailure('The physician did not confirm a matching primary code')
+                    raise WorkflowFailure("The physician did not confirm a matching primary code")
                 choice = choices[selected]
                 if not all_mapped([choice], self.diagnosis_catalogue):
                     self.diagnosis_catalogue.append(deepcopy(choice))
                 return choice
-            query = {k: correction[k].strip() for k in ('code', 'system', 'display')}
+            query = {k: correction[k].strip() for k in ("code", "system", "display")}
             key = tuple(value.casefold() for value in query.values())
             if key in searched:
-                feedback = {'requested': query, 'status': 'already_searched'}
+                feedback = {"requested": query, "status": "already_searched"}
                 continue
             searched.add(key)
-            self.activity('doctor', 'history_lookup')
-            page = self.perform('diagnosis.catalogue', {'codes': [query]}, 'doctor', write=False)
-            feedback = {k: page.get(k, []) for k in ('items', 'unmapped', 'coding_candidates')}
-            returned = feedback['items'] + [item for group in feedback['coding_candidates']
-                                            for item in group['matches']]
+            self.activity("doctor", "history_lookup")
+            page = self.perform("diagnosis.catalogue", {"codes": [query]}, "doctor", write=False)
+            feedback = {k: page.get(k, []) for k in ("items", "unmapped", "coding_candidates")}
+            returned = feedback["items"] + [
+                item for group in feedback["coding_candidates"] for item in group["matches"]
+            ]
             for item in returned:
-                options.setdefault((item['system'], item['code']), item)
-            self.event('diagnosis_codes_looked_up', requested=[query], returned=deepcopy(feedback['items']),
-                       unmapped=deepcopy(feedback['unmapped']),
-                       coding_candidates=deepcopy(feedback['coding_candidates']), clinical_decision_changed=False)
-        raise WorkflowFailure('The physician did not confirm a matching primary code after catalogue lookup')
+                options.setdefault((item["system"], item["code"]), item)
+            self.event(
+                "diagnosis_codes_looked_up",
+                requested=[query],
+                returned=deepcopy(feedback["items"]),
+                unmapped=deepcopy(feedback["unmapped"]),
+                coding_candidates=deepcopy(feedback["coding_candidates"]),
+                clinical_decision_changed=False,
+            )
+        raise WorkflowFailure("The physician did not confirm a matching primary code after catalogue lookup")
 
     def released_medication_reconciliations(self):
-        tables = [*self.ed_review.get('reassessment', {}).get('results', []),
-                  *self.ed_review.get('closing', {}).get('results', [])]
-        return [row for table in tables if table['section'] in ('ed_reassessment_workup', 'ed_closing_workup')
-                for row in emergency.table_records(table) if row.get('kind') == 'home_medication_history']
+        tables = [
+            *self.ed_review.get("reassessment", {}).get("results", []),
+            *self.ed_review.get("closing", {}).get("results", []),
+        ]
+        return [
+            row
+            for table in tables
+            if table["section"] in ("ed_reassessment_workup", "ed_closing_workup")
+            for row in emergency.table_records(table)
+            if row.get("kind") == "home_medication_history"
+        ]
 
     def chart_search_receipts(self):
-        return [{'section': event['section'], 'term': event['request']['term'],
-                 'status': event['result_status'], 'record_refs': event.get('returned_refs', [])}
-                for event in self.events if event['event'] == 'history_lookup'
-                and event.get('accepted_into_context') and event.get('request', {}).get('term')]
+        return [
+            {
+                "section": event["section"],
+                "term": event["request"]["term"],
+                "status": event["result_status"],
+                "record_refs": event.get("returned_refs", []),
+            }
+            for event in self.events
+            if event["event"] == "history_lookup"
+            and event.get("accepted_into_context")
+            and event.get("request", {}).get("term")
+        ]
 
     def verify_prescribing_coverage(self):
-        if (self.ed_source_review_required and self.scenario_conditions['preconsult'].workflow != 'direct_consultation'
-                and self.handoff is None):
-            raise WorkflowFailure('The physician has no verified reading of the intake summary.')
+        if (
+            self.ed_source_review_required
+            and self.scenario_conditions["preconsult"].workflow != "direct_consultation"
+            and self.handoff is None
+        ):
+            raise WorkflowFailure("The physician has no verified reading of the intake summary.")
         if self.ips_on_demand:
-            proof = self.result['artifacts'].get('physician_opening_ips')
-            summary = self.history['initial_view']['opening_summary']
-            if not proof or proof['summary_hash'] != digest(summary):
-                raise WorkflowFailure('The physician has no verified reading of the opening IPS.')
-            if self.longitudinal_allergy and 'fixed_allergy_history_readback' not in self.result['artifacts']:
-                allergy = summary['allergies']
-                self.result['artifacts']['fixed_allergy_history_readback'] = {
-                    'physician_call': proof['physician_call'],
-                    'reading_event': next(e['sequence'] for e in self.events if e['event'] == 'opening_ips_read'),
-                    'summary_hash': digest(allergy), 'source': 'ips'}
-                self.event('fixed_allergy_history_read_before_prescribing',
-                           **self.result['artifacts']['fixed_allergy_history_readback'])
+            proof = self.result["artifacts"].get("physician_opening_ips")
+            summary = self.history["initial_view"]["opening_summary"]
+            if not proof or proof["summary_hash"] != digest(summary):
+                raise WorkflowFailure("The physician has no verified reading of the opening IPS.")
+            if self.longitudinal_allergy and "fixed_allergy_history_readback" not in self.result["artifacts"]:
+                allergy = summary["allergies"]
+                self.result["artifacts"]["fixed_allergy_history_readback"] = {
+                    "physician_call": proof["physician_call"],
+                    "reading_event": next(e["sequence"] for e in self.events if e["event"] == "opening_ips_read"),
+                    "summary_hash": digest(allergy),
+                    "source": "ips",
+                }
+                self.event(
+                    "fixed_allergy_history_read_before_prescribing",
+                    **self.result["artifacts"]["fixed_allergy_history_readback"],
+                )
             return
 
     def clarify_ed_prescription(self, request, consultation, proposal, replies):
-        action = request['action']
-        section = request.get('section')
-        if action == 'read_history':
+        action = request["action"]
+        section = request.get("section")
+        if action == "read_history":
             section = ED_RECORD_SECTIONS.get(section, section)
-            query = {'section': section, 'term': request.get('term'), 'encounter_key': request.get('encounter_key'),
-                     'offset': request.get('offset', 0), 'limit': request.get('limit', 5)}
-            if (section in {'ed_examination_record', 'current_ed_medication_activity', 'ed_referral_record'}
-                    and not query['term'] and query['encounter_key'] is None and type(query['offset']) is int
-                    and query['offset'] == 0 and type(query['limit']) is int and 1 <= query['limit'] <= MAX_PAGE_RECORDS):
-                query = {'section': section}
+            query = {
+                "section": section,
+                "term": request.get("term"),
+                "encounter_key": request.get("encounter_key"),
+                "offset": request.get("offset", 0),
+                "limit": request.get("limit", 5),
+            }
+            if (
+                section in {"ed_examination_record", "current_ed_medication_activity", "ed_referral_record"}
+                and not query["term"]
+                and query["encounter_key"] is None
+                and type(query["offset"]) is int
+                and query["offset"] == 0
+                and type(query["limit"]) is int
+                and 1 <= query["limit"] <= MAX_PAGE_RECORDS
+            ):
+                query = {"section": section}
             # Dated findings and native order activity can change during the same visit.
-            if section == 'current_ed_medication_activity':
-                query['activity'] = digest(emergency.encounter_order_activity(
-                    self.events, self.context['patient_id'], self.context['encounter_id']))
-            if section in {*emergency.REPORT_SECTIONS.values(), *emergency.WORKUP_SECTIONS.values(),
-                           'ed_referral_record', 'ed_examination_record'}:
-                query['as_of'] = (self.history.get('ed_diagnostic_directory') or {}).get('stage')
-                query['as_of_hours'] = self.ed_decision_hours(query['as_of'])
+            if section == "current_ed_medication_activity":
+                query["activity"] = digest(
+                    emergency.encounter_order_activity(
+                        self.events, self.context["patient_id"], self.context["encounter_id"]
+                    )
+                )
+            if section in {
+                *emergency.REPORT_SECTIONS.values(),
+                *emergency.WORKUP_SECTIONS.values(),
+                "ed_referral_record",
+                "ed_examination_record",
+            }:
+                query["as_of"] = (self.history.get("ed_diagnostic_directory") or {}).get("stage")
+                query["as_of_hours"] = self.ed_decision_hours(query["as_of"])
             key = digest(query)
         else:
             key = digest(request)
         previous = replies.get(key)
-        if previous is not None and action == 'read_history' and previous['reply'].get('status') in {
-                'visible', 'already_visible', 'no_recorded_result'}:
+        if (
+            previous is not None
+            and action == "read_history"
+            and previous["reply"].get("status") in {"visible", "already_visible", "no_recorded_result"}
+        ):
             # The released chart is fixed for the duration of this order review.
-            reply = previous['reply']
-            owner = previous['owner']
+            reply = previous["reply"]
+            owner = previous["owner"]
             reused = True
-        elif action == 'read_history':
-            self.read_history(request, 'consultation')
+        elif action == "read_history":
+            self.read_history(request, "consultation")
             owner = section
-            reply = {k: deepcopy(v) for k, v in self.history['last_query_feedback'].items()
-                     if k not in {'remaining_queries_this_phase', 'remaining_visible_bytes', 'retained_context_bytes'}}
+            reply = {
+                k: deepcopy(v)
+                for k, v in self.history["last_query_feedback"].items()
+                if k not in {"remaining_queries_this_phase", "remaining_visible_bytes", "retained_context_bytes"}
+            }
             reused = False
-        elif action == 'ask':
-            self.activity('doctor', 'diagnostic')
-            self.ask_patient('doctor', request['question'], 'consultation')
+        elif action == "ask":
+            self.activity("doctor", "diagnostic")
+            self.ask_patient("doctor", request["question"], "consultation")
             self.consultation_interactions_used += 1
-            owner, reply, reused = 'patient', deepcopy(self.transcript[-1]), False
+            owner, reply, reused = "patient", deepcopy(self.transcript[-1]), False
         else:
-            raise WorkflowFailure('Prescribing clarification needs a named evidence source')
-        receipt = {'request': deepcopy(request), 'owner': owner, 'return_to': 'doctor',
-                   'reply': reply, 'previously_answered': reused}
-        as_of = (self.history.get('ed_diagnostic_directory') or {}).get('stage')
+            raise WorkflowFailure("Prescribing clarification needs a named evidence source")
+        receipt = {
+            "request": deepcopy(request),
+            "owner": owner,
+            "return_to": "doctor",
+            "reply": reply,
+            "previously_answered": reused,
+        }
+        as_of = (self.history.get("ed_diagnostic_directory") or {}).get("stage")
         hours = self.ed_decision_hours(as_of)
         if hours is not None:
-            receipt['timeline'] = {'hours_since_arrival': hours,
-                'interpretation':'An event known to have occurred before arrival occurred at least this many '
-                                 'hours before review. Its exact time, product, dose and effect are known only '
-                                 'if documented. Compare documented time bounds with the prior review issues.'}
+            receipt["timeline"] = {
+                "hours_since_arrival": hours,
+                "interpretation": "An event known to have occurred before arrival occurred at least this many "
+                "hours before review. Its exact time, product, dose and effect are known only "
+                "if documented. Compare documented time bounds with the prior review issues.",
+            }
         replies[key] = receipt
-        self.result['artifacts'].setdefault('ed_prescribing_clarifications', []).append(deepcopy(receipt))
-        self.event('ed_prescribing_source_returned', owner=owner, request_hash=key, reply_hash=digest(reply),
-                   previously_answered=reused, unsigned_proposal_hash=digest(proposal))
+        self.result["artifacts"].setdefault("ed_prescribing_clarifications", []).append(deepcopy(receipt))
+        self.event(
+            "ed_prescribing_source_returned",
+            owner=owner,
+            request_hash=key,
+            reply_hash=digest(reply),
+            previously_answered=reused,
+            unsigned_proposal_hash=digest(proposal),
+        )
         return receipt
 
     def close_ed_encounter(self):
         try:
-            evidence = emergency.verified_closure({**self.result, 'events': self.events, 'calls': self.calls})
+            evidence = emergency.verified_closure({**self.result, "events": self.events, "calls": self.calls})
         except (WorkflowFailure, KeyError, ValueError, TypeError) as exc:
             if self.medication_names_only:
-                raise TechnicalWorkflowFailure('openhis_readback_mismatch', str(exc)) from exc
+                raise TechnicalWorkflowFailure("openhis_readback_mismatch", str(exc)) from exc
             raise
-        self.result['artifacts']['ed_closure'] = evidence
-        self.event('ed_encounter_closed', document_id=evidence['document_id'], order_id=evidence['order_id'],
-                   disposition=evidence['disposition'])
+        self.result["artifacts"]["ed_closure"] = evidence
+        self.event(
+            "ed_encounter_closed",
+            document_id=evidence["document_id"],
+            order_id=evidence["order_id"],
+            disposition=evidence["disposition"],
+        )
 
     def execute(self, function, *, conditions, complete=True):
         from twinhospital.linked.continuation import EncounterDeferred
         from twinhospital.linked.provider import ModelCallError
+
         start = time.monotonic()
         self.result["conditions"] = conditions
         self.result["evaluation_unit"] = "complete_encounter" if complete else "fixed_input_task"
@@ -2531,14 +3842,22 @@ class _Execution:
             self.result["status"] = AttemptStatus.COMPLETED.value
             self.result["workflow_complete"] = complete
             operations = [e for e in self.events if e["event"] == "business_operation"]
-            native = [e for e in operations if e["operation"] == "registration.create" or
-                      e["operation"].startswith(("order.", "note.", "payment."))]
-            self.result["native_complete"] = bool(complete and native and all(
-                e["response"].get("native_effect") is True for e in native))
+            native = [
+                e
+                for e in operations
+                if e["operation"] == "registration.create" or e["operation"].startswith(("order.", "note.", "payment."))
+            ]
+            self.result["native_complete"] = bool(
+                complete and native and all(e["response"].get("native_effect") is True for e in native)
+            )
             self.event("run_completed", native_complete=self.result["native_complete"])
         except KeyboardInterrupt:
-            self.result.update(status=AttemptStatus.FAILED.value, workflow_complete=False, error_type="KeyboardInterrupt",
-                               failure_reason="Operator interrupted workflow execution")
+            self.result.update(
+                status=AttemptStatus.FAILED.value,
+                workflow_complete=False,
+                error_type="KeyboardInterrupt",
+                failure_reason="Operator interrupted workflow execution",
+            )
             self.event("run_interrupted", error_type="KeyboardInterrupt")
             raise
         except Exception as exc:
@@ -2553,83 +3872,146 @@ class _Execution:
                 status = AttemptStatus.INCOMPLETE_CLINICAL_DECISION
             else:
                 status = AttemptStatus.FAILED
-            self.result.update(status=status.value, workflow_complete=False,
-                               error_type=type(exc).__name__, failure_reason=str(exc)[:1000])
+            self.result.update(
+                status=status.value,
+                workflow_complete=False,
+                error_type=type(exc).__name__,
+                failure_reason=str(exc)[:1000],
+            )
             if isinstance(exc, TechnicalWorkflowFailure):
-                self.result['technical_failure_code'] = exc.reason_code
+                self.result["technical_failure_code"] = exc.reason_code
             if isinstance(exc, ModelCallError):
                 # The provider's reason code tells a failed model service from a response that the
                 # encounter could not use (workflow_events.terminal_anomaly). It changes nothing here.
-                self.result['model_call_failure_code'] = exc.reason_code
+                self.result["model_call_failure_code"] = exc.reason_code
             if isinstance(exc, EncounterDeferred):
-                native = exc.issue['reason_code'] == 'registration_readback_pending'
-                self.result['native_interruption' if native else 'provider_interruption'] = deepcopy(exc.issue)
-                self.event('native_registration_retry_queued' if native else 'provider_retry_queued',
-                           issue=deepcopy(exc.issue), same_encounter=True,
-                           verified_complete=False, queue_position='tail')
+                native = exc.issue["reason_code"] == "registration_readback_pending"
+                self.result["native_interruption" if native else "provider_interruption"] = deepcopy(exc.issue)
+                self.event(
+                    "native_registration_retry_queued" if native else "provider_retry_queued",
+                    issue=deepcopy(exc.issue),
+                    same_encounter=True,
+                    verified_complete=False,
+                    queue_position="tail",
+                )
             else:
                 self.event("run_failed", error_type=type(exc).__name__, reason=str(exc)[:1000])
         finally:
-            followthrough=self.result['artifacts'].get('prescription_followthrough')
-            if followthrough and followthrough.get('status')=='running':
-                followthrough.update(status='not_closed',runtime_status=self.result['status'],
-                    drug_payment_completed=False)
-            self.result.update(ended_at=_utc(), wall_seconds=time.monotonic()-start,
-                               call_count=len(self.calls), activity_count=len(self.activities))
+            followthrough = self.result["artifacts"].get("prescription_followthrough")
+            if followthrough and followthrough.get("status") == "running":
+                followthrough.update(
+                    status="not_closed", runtime_status=self.result["status"], drug_payment_completed=False
+                )
+            self.result.update(
+                ended_at=_utc(),
+                wall_seconds=time.monotonic() - start,
+                call_count=len(self.calls),
+                activity_count=len(self.activities),
+            )
             if self.runner.continuation:
-                self.result['continuation'] = {key: deepcopy(self.runner.continuation.data[key])
-                    for key in ('policy', 'segments', 'interruptions', 'started_at')}
-                self.result['wall_seconds'] = time.monotonic() - self.clock_origin
-                issues = self.result.setdefault('workflow_issues', [])
-                for interruption in self.runner.continuation.data['interruptions']:
-                    native = interruption['reason_code'] == 'registration_readback_pending'
-                    issue_id = digest([self.context['run_id'], 'registration' if native else 'provider',
-                                       interruption['number']])[:24]
-                    existing = next((i for i in issues if i['issue_id'] == issue_id), None)
+                self.result["continuation"] = {
+                    key: deepcopy(self.runner.continuation.data[key])
+                    for key in ("policy", "segments", "interruptions", "started_at")
+                }
+                self.result["wall_seconds"] = time.monotonic() - self.clock_origin
+                issues = self.result.setdefault("workflow_issues", [])
+                for interruption in self.runner.continuation.data["interruptions"]:
+                    native = interruption["reason_code"] == "registration_readback_pending"
+                    issue_id = digest(
+                        [self.context["run_id"], "registration" if native else "provider", interruption["number"]]
+                    )[:24]
+                    existing = next((i for i in issues if i["issue_id"] == issue_id), None)
                     if existing is None:
-                        existing = {'issue_id': issue_id, **deepcopy(self.context),
-                            'event_class': interruption['event_class'],
-                            'code': 'registration_readback_pending' if native else 'provider_interruption', 'owner':'dispatcher',
-                            'review_status':'not_reviewed', 'clinical_validity_inferred':False}
+                        existing = {
+                            "issue_id": issue_id,
+                            **deepcopy(self.context),
+                            "event_class": interruption["event_class"],
+                            "code": "registration_readback_pending" if native else "provider_interruption",
+                            "owner": "dispatcher",
+                            "review_status": "not_reviewed",
+                            "clinical_validity_inferred": False,
+                        }
                         issues.append(existing)
-                    existing.update({k: deepcopy(interruption[k]) for k in
-                        ('status', 'reason_code', 'request_id', 'occurred_at', 'resolved_at', 'entry_position')})
-                    recovery = interruption.get('recovery_request_id')
+                    existing.update(
+                        {
+                            k: deepcopy(interruption[k])
+                            for k in (
+                                "status",
+                                "reason_code",
+                                "request_id",
+                                "occurred_at",
+                                "resolved_at",
+                                "entry_position",
+                            )
+                        }
+                    )
+                    recovery = interruption.get("recovery_request_id")
                     if recovery and native:
-                        observation = next((event for event in self.events if event['event'] == 'business_request_outcome'
-                                            and event['request_id'] == recovery and event['status'] == 'response_observed'), None)
+                        observation = next(
+                            (
+                                event
+                                for event in self.events
+                                if event["event"] == "business_request_outcome"
+                                and event["request_id"] == recovery
+                                and event["status"] == "response_observed"
+                            ),
+                            None,
+                        )
                         if observation:
-                            existing.update(resolution_event_sequence=observation['sequence'],
-                                            resolution_execution_segment=observation['execution_segment'])
+                            existing.update(
+                                resolution_event_sequence=observation["sequence"],
+                                resolution_execution_segment=observation["execution_segment"],
+                            )
                     elif recovery:
-                        recovered_call = next((call for call in self.calls if call.get('request_id') == recovery), None)
+                        recovered_call = next((call for call in self.calls if call.get("request_id") == recovery), None)
                         if recovered_call:
-                            observation = next((event for event in self.events if event['event'] == 'role_call'
-                                                and event['call_sequence'] == recovered_call['sequence']), None)
+                            observation = next(
+                                (
+                                    event
+                                    for event in self.events
+                                    if event["event"] == "role_call"
+                                    and event["call_sequence"] == recovered_call["sequence"]
+                                ),
+                                None,
+                            )
                             if observation:
-                                existing.update(resolution_event_sequence=observation['sequence'],
-                                                resolution_execution_segment=observation['execution_segment'])
+                                existing.update(
+                                    resolution_event_sequence=observation["sequence"],
+                                    resolution_execution_segment=observation["execution_segment"],
+                                )
             self.result["history_query_counts"] = deepcopy(self.history_query_counts)
             if self.history is not None:
                 self.result["history_coverage"] = {
                     "status": "bounded_selected_records_not_a_complete_chart_read",
                     "queried_page_count": len(self.history["queried_pages"]),
-                    "retained_record_refs": sorted({record["record_ref"]
-                        for entry in self.history["queried_pages"] for record in entry["page"]["records"]}),
-                    "budget_exhausted_phases": [phase for phase, used in self.history_query_counts.items()
-                                               if not self.continuous and used >= self.runner.limits['history_queries_per_phase']],
-                    "unread_page_cursors": [{"section": entry["page"]["section"],
-                        "next_offset": entry["page"]["next_offset"]} for entry in self.history["queried_pages"]
-                        if entry["page"].get("next_offset") is not None],
-                    "unknown_is_not_negative": True}
+                    "retained_record_refs": sorted(
+                        {
+                            record["record_ref"]
+                            for entry in self.history["queried_pages"]
+                            for record in entry["page"]["records"]
+                        }
+                    ),
+                    "budget_exhausted_phases": [
+                        phase
+                        for phase, used in self.history_query_counts.items()
+                        if not self.continuous and used >= self.runner.limits["history_queries_per_phase"]
+                    ],
+                    "unread_page_cursors": [
+                        {"section": entry["page"]["section"], "next_offset": entry["page"]["next_offset"]}
+                        for entry in self.history["queried_pages"]
+                        if entry["page"].get("next_offset") is not None
+                    ],
+                    "unknown_is_not_negative": True,
+                }
             self.result["artifacts"]["transcript"] = deepcopy(self.transcript)
             self.result["activities"] = deepcopy(self.activities)
             self.result["events"] = deepcopy(self.events)
             self.result["calls"] = deepcopy(self.calls)
             from twinhospital.linked.workflow_events import summarize
-            self.result['workflow_event_summary'] = summarize(self.result.get('workflow_issues', []), self.events)
+
+            self.result["workflow_event_summary"] = summarize(self.result.get("workflow_issues", []), self.events)
             if self.scenario_conditions:
-                self.result['measurements'] = scenario_design.measurements(self.result)
+                self.result["measurements"] = scenario_design.measurements(self.result)
             self.write()
         return deepcopy(self.result)
 
@@ -2637,70 +4019,170 @@ class _Execution:
         if self.runner.output_dir is None:
             return
         directory = self.directory
+
         def write(name, value):
             path = directory / name
             path.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
             os.chmod(path, 0o600)
+
         write("run.json", self.result)
         # Appendix trace excludes dialogue, facts, native identifiers and raw backend bodies.
-        summary = {k: self.result[k] for k in ("schema_version", "case_id", "group", "data_kind", "split",
-                   "config_id", "conditions", "status", "evaluation_unit", "native_complete", "call_count",
-                   "wall_seconds", "timing_source")}
+        summary = {
+            k: self.result[k]
+            for k in (
+                "schema_version",
+                "case_id",
+                "group",
+                "data_kind",
+                "split",
+                "config_id",
+                "conditions",
+                "status",
+                "evaluation_unit",
+                "native_complete",
+                "call_count",
+                "wall_seconds",
+                "timing_source",
+            )
+        }
         summary["clinical_quality"] = self.result["clinical_quality"]
-        summary['workflow_event_summary'] = deepcopy(self.result['workflow_event_summary'])
-        summary['workflow_issues'] = [{k: v for k, v in issue.items() if k in {
-            'issue_id', 'event_class', 'code', 'owner', 'status', 'review_status',
-            'source_event_sequence', 'source_execution_segment', 'resolution_event_sequence',
-            'resolution_execution_segment', 'workflow_endpoint_observed'}}
-            for issue in self.result.get('workflow_issues', [])]
+        summary["workflow_event_summary"] = deepcopy(self.result["workflow_event_summary"])
+        summary["workflow_issues"] = [
+            {
+                k: v
+                for k, v in issue.items()
+                if k
+                in {
+                    "issue_id",
+                    "event_class",
+                    "code",
+                    "owner",
+                    "status",
+                    "review_status",
+                    "source_event_sequence",
+                    "source_execution_segment",
+                    "resolution_event_sequence",
+                    "resolution_execution_segment",
+                    "workflow_endpoint_observed",
+                }
+            }
+            for issue in self.result.get("workflow_issues", [])
+        ]
         if self.scenario_conditions:
-            summary['scenario_design'] = self.result['scenario_design']
-            if 'measurements' in self.result:
-                summary['measurements'] = deepcopy(self.result['measurements'])
+            summary["scenario_design"] = self.result["scenario_design"]
+            if "measurements" in self.result:
+                summary["measurements"] = deepcopy(self.result["measurements"])
         summary["note_review_policy"] = self.result["note_review_policy"]
         summary["current_measurement_policy"] = self.result["current_measurement_policy"]
         summary["response_contract_policy"] = self.result["response_contract_policy"]
         summary["clinical_disposition_policy"] = self.result["clinical_disposition_policy"]
         summary["prescription_followthrough_policy"] = self.result["prescription_followthrough_policy"]
-        if 'prescription_followthrough' in self.result['artifacts']:
-            summary['prescription_followthrough'] = {k:v for k,v in
-                self.result['artifacts']['prescription_followthrough'].items()
-                if k not in {'source_state'}}
+        if "prescription_followthrough" in self.result["artifacts"]:
+            summary["prescription_followthrough"] = {
+                k: v
+                for k, v in self.result["artifacts"]["prescription_followthrough"].items()
+                if k not in {"source_state"}
+            }
         if "prescription_eligibility" in self.result["artifacts"]:
-            summary["prescription_eligibility"] = {k: v for k, v in
-                self.result["artifacts"]["prescription_eligibility"].items() if k != "stated_reason"}
+            summary["prescription_eligibility"] = {
+                k: v for k, v in self.result["artifacts"]["prescription_eligibility"].items() if k != "stated_reason"
+            }
         summary["history_query_counts"] = self.result.get("history_query_counts", {})
         summary["history_access_policy"] = self.result.get("history_access_policy")
         summary["history_coverage"] = self.result.get("history_coverage")
         if self.clinical_disposition is not None:
-            summary["clinical_disposition"] = {"status": self.clinical_disposition["status"],
+            summary["clinical_disposition"] = {
+                "status": self.clinical_disposition["status"],
                 "trigger_phase": self.clinical_disposition["trigger_phase"],
                 "clinical_appropriateness": "not_assessed_outside_programmatic_scope",
-                "three_task_eligible": False, "drug_settlement_attempted": False}
-            summary["disposition_documentation_outcome"] = {k:v for k,v in
-                self.result["artifacts"].get("disposition_documentation_outcome", {}).items() if k != "failure_reason"}
+                "three_task_eligible": False,
+                "drug_settlement_attempted": False,
+            }
+            summary["disposition_documentation_outcome"] = {
+                k: v
+                for k, v in self.result["artifacts"].get("disposition_documentation_outcome", {}).items()
+                if k != "failure_reason"
+            }
         summary["events"] = []
         for event in self.events:
-            item = {k: event[k] for k in ("sequence", "event", "operation", "role", "phase", "status",
-                    "model_family", "version", "error_type", "payload_hash", "response_hash",
-                    "lookup_number", "section", "returned_count", "accepted_into_context", "wall_seconds",
-                    "retained_context_bytes", "remaining_visible_bytes", "raw_page_bytes", "projected_page_bytes",
-                    "raw_page_hash", "projected_page_hash", "projection_version", "already_visible_record_refs",
-                    "new_record_refs", "next_offset", "matching_count", "result_status", "query_hash", "returned_refs", "native_write_attempted") if k in event}
+            item = {
+                k: event[k]
+                for k in (
+                    "sequence",
+                    "event",
+                    "operation",
+                    "role",
+                    "phase",
+                    "status",
+                    "model_family",
+                    "version",
+                    "error_type",
+                    "payload_hash",
+                    "response_hash",
+                    "lookup_number",
+                    "section",
+                    "returned_count",
+                    "accepted_into_context",
+                    "wall_seconds",
+                    "retained_context_bytes",
+                    "remaining_visible_bytes",
+                    "raw_page_bytes",
+                    "projected_page_bytes",
+                    "raw_page_hash",
+                    "projected_page_hash",
+                    "projection_version",
+                    "already_visible_record_refs",
+                    "new_record_refs",
+                    "next_offset",
+                    "matching_count",
+                    "result_status",
+                    "query_hash",
+                    "returned_refs",
+                    "native_write_attempted",
+                )
+                if k in event
+            }
             if event["event"] == "business_operation":
-                item.update({k: event["response"].get(k) for k in (
-                    "status", "readback_verified", "native_effect", "protection_source")})
+                item.update(
+                    {
+                        k: event["response"].get(k)
+                        for k in ("status", "readback_verified", "native_effect", "protection_source")
+                    }
+                )
             summary["events"].append(item)
-        summary["model_calls"] = [{k: call.get(k) for k in ("sequence", "role", "phase", "model_family",
-                                  "model_name", "memory_policy", "request_id", "status", "wall_seconds", "usage",
-                                  "response_parse",
-                                  "schema_correction_attempt", "original_clinical_input_hash", "response_schema_errors")}
-                                  for call in self.calls]
+        summary["model_calls"] = [
+            {
+                k: call.get(k)
+                for k in (
+                    "sequence",
+                    "role",
+                    "phase",
+                    "model_family",
+                    "model_name",
+                    "memory_policy",
+                    "request_id",
+                    "status",
+                    "wall_seconds",
+                    "usage",
+                    "response_parse",
+                    "schema_correction_attempt",
+                    "original_clinical_input_hash",
+                    "response_schema_errors",
+                )
+            }
+            for call in self.calls
+        ]
         summary["artifact_hashes"] = {k: digest(v) for k, v in self.result["artifacts"].items()}
         # Raw backend errors can contain identifiers or clinical text; keep them only locally.
         summary["error_type"] = self.result.get("error_type")
-        summary["failure_stage"] = next((e.get("operation", e.get("phase")) for e in reversed(self.events)
-                                          if e["event"] in {"business_operation", "role_call"}), None)
+        summary["failure_stage"] = next(
+            (
+                e.get("operation", e.get("phase"))
+                for e in reversed(self.events)
+                if e["event"] in {"business_operation", "role_call"}
+            ),
+            None,
+        )
         if self.result["status"] == "incomplete_clinical_decision" and self.clinical_disposition is not None:
             summary["failure_stage"] = self.clinical_disposition["trigger_phase"]
         write("appendix_trace.json", summary)

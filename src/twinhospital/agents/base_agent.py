@@ -9,7 +9,7 @@ from twinhospital.linked.json_boundary import parse_json_response
 from twinhospital.linked.emergency import DESIGN_V3, SOAP_DESIGNS
 from twinhospital.linked.response_contracts import assert_response_visible, role_actions
 
-MEMORY_POLICY = 'explicit_visible_state_per_turn'
+MEMORY_POLICY = "explicit_visible_state_per_turn"
 
 ENCOUNTER_INSTRUCTIONS = (
     "You perform the duties of one isolated role in the simulated clinical encounter specified in the request. "
@@ -131,6 +131,7 @@ SOAP_NOTE_ORDER = (
 
 class BaseAgent:
     """A CAMEL session for one role in one workflow."""
+
     role: str
     instructions: str
     # Text added to the system prompt of a session in the named design.
@@ -153,12 +154,16 @@ class BaseAgent:
         role = cls.role
         prompt = ENCOUNTER_INSTRUCTIONS + f"Your only role is {role}. Allowed request actions: "
         prompt += ", ".join(role_actions(role, design)) + ". "
-        prompt += ("Perform only the current observation.action using its required_response. "
-                   "The other allowed actions are capabilities, not later steps to wait for. ")
-        prompt += ("If schema_correction is present, correct only your response contract using the same clinical "
-                   "evidence. Preserve any clinical uncertainty or decision; never invent missing facts, approve "
-                   "an unsafe action or reuse an old draft as a newly generated note merely to pass formatting. ")
-        return prompt + cls.instructions + cls.design_instructions.get(design, '')
+        prompt += (
+            "Perform only the current observation.action using its required_response. "
+            "The other allowed actions are capabilities, not later steps to wait for. "
+        )
+        prompt += (
+            "If schema_correction is present, correct only your response contract using the same clinical "
+            "evidence. Preserve any clinical uncertainty or decision; never invent missing facts, approve "
+            "an unsafe action or reuse an old draft as a newly generated note merely to pass formatting. "
+        )
+        return prompt + cls.instructions + cls.design_instructions.get(design, "")
 
     def respond(self, observation):
         from camel.messages import BaseMessage
@@ -171,41 +176,48 @@ class BaseAgent:
         backend.last_usage = None
         backend.last_finish_reason = None
         assert_visible(observation)
-        if observation.get('data_kind', self._data_kind) != self._data_kind:
-            raise ValueError('case data provenance changed within a run')
+        if observation.get("data_kind", self._data_kind) != self._data_kind:
+            raise ValueError("case data provenance changed within a run")
         # Each turn receives the complete state visible to this role.
         self._chat.reset()
         try:
-            response = self._chat.step(BaseMessage.make_user_message(
-                role_name='workflow',
-                content=json.dumps(observation, ensure_ascii=False, separators=(',', ':'), allow_nan=False),
-            ))
+            response = self._chat.step(
+                BaseMessage.make_user_message(
+                    role_name="workflow",
+                    content=json.dumps(observation, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+                )
+            )
         finally:
             self.last_request_id = backend.last_request_id
             self.last_usage = deepcopy(backend.last_usage)
         if not response.msgs:
-            raise ValueError('CAMEL returned no assistant message')
+            raise ValueError("CAMEL returned no assistant message")
 
         text = response.msg.content
         if self._parsing is not None:
             try:
                 value, self.last_parse_metadata = parse_json_response(
-                    text, finish_reason=backend.last_finish_reason, policy=self._parsing,
+                    text,
+                    finish_reason=backend.last_finish_reason,
+                    policy=self._parsing,
                 )
             except Exception as exc:
-                self.last_parse_metadata = deepcopy(getattr(exc, 'parse_metadata', None))
+                self.last_parse_metadata = deepcopy(getattr(exc, "parse_metadata", None))
                 raise
             finally:
                 if self._evidence_dir is not None and self.last_request_id and self.last_parse_metadata:
                     from twinhospital.linked.provider import private_json
-                    private_json(Path(self._evidence_dir) / 'response_parsing' / (self.last_request_id + '.json'),
-                                 {'request_id': self.last_request_id, 'response_parse': self.last_parse_metadata})
+
+                    private_json(
+                        Path(self._evidence_dir) / "response_parsing" / (self.last_request_id + ".json"),
+                        {"request_id": self.last_request_id, "response_parse": self.last_parse_metadata},
+                    )
         else:
             text = text.strip()
-            if text.startswith('```') and text.endswith('```'):
-                text = '\n'.join(text.splitlines()[1:-1])
+            if text.startswith("```") and text.endswith("```"):
+                text = "\n".join(text.splitlines()[1:-1])
             value = json.loads(text)
             if not isinstance(value, dict):
-                raise ValueError('model response must be a JSON object')
+                raise ValueError("model response must be a JSON object")
         assert_response_visible(value)
         return value

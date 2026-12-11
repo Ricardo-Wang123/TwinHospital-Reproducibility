@@ -1,4 +1,5 @@
 """Extract outpatient case inputs from a local MIMIC archive."""
+
 from pathlib import Path
 import sys
 

@@ -19,9 +19,9 @@ PATIENT_RECALL = (
 
 
 class PatientAgent(BaseAgent):
-    role = 'patient'
+    role = "patient"
 
     @classmethod
     def system_prompt(cls, design=None):
         # The patient answers from released facts in every design.
-        return ENCOUNTER_INSTRUCTIONS + PATIENT_RECALL + CONTRACTS['answer']['required_response']
+        return ENCOUNTER_INSTRUCTIONS + PATIENT_RECALL + CONTRACTS["answer"]["required_response"]

@@ -1,4 +1,5 @@
 """Small public contracts for linked encounters; no models or HIS calls on import."""
+
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 import hashlib
@@ -6,20 +7,47 @@ import json
 
 
 MODEL_FAMILIES = ("deepseek", "glm")
-RUNTIME_CASE_FIELDS = ("case_id", "patient_key", "group", "data_kind", "split", "encounter_setting",
-                       "patient_initial", "his_initial", "formulary", "formulary_directory",
-                       "ed_prescribing_target")
-RUNTIME_CASE_REQUIRED_FIELDS = ("case_id", "patient_key", "data_kind", "patient_initial",
-                                "his_initial", "formulary")
-PRESCRIPTION_ITEM_REQUIRED_FIELDS = ("drug_code", "dose", "dose_unit", "route", "frequency",
-                                     "quantity", "quantity_unit")
-SUPPORTED_MODEL_CONDITIONS = MODEL_FAMILIES + ('glm51','glm52','panguflash','pangupro','qwen32b','qwen30b','kimi26','tool_a','tool_b')
+RUNTIME_CASE_FIELDS = (
+    "case_id",
+    "patient_key",
+    "group",
+    "data_kind",
+    "split",
+    "encounter_setting",
+    "patient_initial",
+    "his_initial",
+    "formulary",
+    "formulary_directory",
+    "ed_prescribing_target",
+)
+RUNTIME_CASE_REQUIRED_FIELDS = ("case_id", "patient_key", "data_kind", "patient_initial", "his_initial", "formulary")
+PRESCRIPTION_ITEM_REQUIRED_FIELDS = (
+    "drug_code",
+    "dose",
+    "dose_unit",
+    "route",
+    "frequency",
+    "quantity",
+    "quantity_unit",
+)
+SUPPORTED_MODEL_CONDITIONS = MODEL_FAMILIES + (
+    "glm51",
+    "glm52",
+    "panguflash",
+    "pangupro",
+    "qwen32b",
+    "qwen30b",
+    "kimi26",
+    "tool_a",
+    "tool_b",
+)
 from twinhospital.linked.scenario_design import BASELINES, WORKFLOWS
 
 
 def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                                    allow_nan=False, separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -47,20 +75,22 @@ class TaskCondition:
 
 def paper_conditions(task=None, model_families=None):
     from twinhospital.linked.scenario_design import conditions
-    families = ('tool_a',) if model_families is None else tuple(model_families)
+
+    families = ("tool_a",) if model_families is None else tuple(model_families)
     if len(families) != 1:
-        raise ValueError('The outpatient design uses one AI tool model.')
+        raise ValueError("The outpatient design uses one AI tool model.")
     return conditions({families[0]: families[0]}, task=task)
 
 
 def baseline_conditions():
     from twinhospital.linked.scenario_design import baselines
+
     return baselines()
 
 
 def linked_config_id(conditions):
     """Identify the full ordered workflow, rather than its one modified stage."""
-    return 'linked:' + digest([conditions[task].to_dict() for task in WORKFLOWS])[:12]
+    return "linked:" + digest([conditions[task].to_dict() for task in WORKFLOWS])[:12]
 
 
 def runtime_case(value):
@@ -75,12 +105,16 @@ def runtime_case(value):
         raise ValueError("invalid hospital initial view or formulary")
     if "ed_prescribing_target" in result:
         target = result["ed_prescribing_target"]
-        if (result.get("encounter_setting") != "emergency" or not isinstance(target, dict)
-                or set(target) != {"code", "system", "display"}
-                or any(not isinstance(value, str) or not value.strip() for value in target.values())):
+        if (
+            result.get("encounter_setting") != "emergency"
+            or not isinstance(target, dict)
+            or set(target) != {"code", "system", "display"}
+            or any(not isinstance(value, str) or not value.strip() for value in target.values())
+        ):
             raise ValueError("invalid assigned ED prescribing diagnosis")
     if result.get("encounter_setting") == "emergency" and result["data_kind"] in {"mimic_derived", "hospital_derived"}:
         from twinhospital.linked.emergency import hide_index_ed_choices
+
         hide_index_ed_choices(result["his_initial"])
     ids = [item.get("fact_id") for item in result["patient_initial"]["patient_facts"]]
     if None in ids or len(set(ids)) != len(ids):

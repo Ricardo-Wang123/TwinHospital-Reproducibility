@@ -1,4 +1,5 @@
 """Run one ED encounter under its assigned consultation, prescribing and note conditions."""
+
 from twinhospital.linked import soap_visit
 
 

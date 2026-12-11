@@ -4,6 +4,7 @@ These cases test engineering and workflow behavior. Programmatic checks cover
 declared fields, source links and business states; unrestricted clinical
 appropriateness is not assessed.
 """
+
 from __future__ import annotations
 
 from copy import deepcopy
@@ -15,8 +16,20 @@ from twinhospital.linked.mimic_fhir import CASE_VERSION as FHIR_CASE_VERSION, in
 GROUPS = ("type2_diabetes", "heart_failure", "copd", "pneumonia", "uti")
 VERSION = "twinhospital.linked.case/1"
 READABLE_CASE_VERSIONS = {VERSION, FHIR_CASE_VERSION}
-RUNTIME_KEYS = ("schema_version", "case_id", "patient_key", "group", "data_kind",
-                "split", "patient_initial", "his_initial", "formulary", "encounter_setting", "formulary_directory")
+RUNTIME_KEYS = (
+    "schema_version",
+    "case_id",
+    "patient_key",
+    "group",
+    "data_kind",
+    "split",
+    "patient_initial",
+    "his_initial",
+    "formulary",
+    "encounter_setting",
+    "formulary_directory",
+)
+
 
 def runtime_visible_case(case):
     """Separate actor inputs from assessment/source provenance at the boundary."""
@@ -42,8 +55,11 @@ def validate_case(case):
             raise ValueError("The FHIR history contract requires a version 2 case and a history Bundle")
         resources = indexed(history["fhir_history"])
         anchor = resources.get(history.get("fhir_anchor"), {})
-        if (anchor.get("resourceType") != "Encounter" or anchor.get("status") != "finished"
-                or not anchor.get("period", {}).get("end")):
+        if (
+            anchor.get("resourceType") != "Encounter"
+            or anchor.get("status") != "finished"
+            or not anchor.get("period", {}).get("end")
+        ):
             raise ValueError("The initial history requires a completed anchor encounter")
     facts = case["patient_initial"].get("patient_facts", [])
     if not isinstance(facts, list) or len({x.get("fact_id") for x in facts}) != len(facts):

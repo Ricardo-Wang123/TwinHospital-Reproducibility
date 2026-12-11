@@ -1,4 +1,5 @@
 """Locations in an editable TwinHospital checkout."""
+
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent

@@ -1,4 +1,5 @@
 """Blocking acquisition for shared filesystems that may return EAGAIN."""
+
 import fcntl
 import time
 

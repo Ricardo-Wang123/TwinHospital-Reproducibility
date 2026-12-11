@@ -1,4 +1,5 @@
 """Build the OpenHIS diagnosis catalogue from the MIMIC diagnosis dictionary."""
+
 from pathlib import Path
 import sys
 

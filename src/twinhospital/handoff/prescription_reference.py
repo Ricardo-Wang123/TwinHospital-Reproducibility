@@ -1,4 +1,5 @@
 """Compare distinct signed drug names with a physician's required and alternative drugs."""
+
 from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
@@ -6,13 +7,13 @@ from itertools import product
 import re
 
 
-SCORING_RULE = 'lowercase-and-one-of-v1'
-OPERATORS = re.compile(r'(\bor\b|\band\b|[()])', re.I)
+SCORING_RULE = "lowercase-and-one-of-v1"
+OPERATORS = re.compile(r"(\bor\b|\band\b|[()])", re.I)
 
 
 def name_key(name):
     if not isinstance(name, str) or not name.strip():
-        raise ValueError('Expected a nonempty medication name')
+        raise ValueError("Expected a nonempty medication name")
     return name.strip().lower()
 
 
@@ -20,14 +21,18 @@ def agreement(signed, target):
     """Recall, precision and discrepancy category of a signed set against the chosen reference set."""
     missing, extra = target - signed, signed - target
     category = {
-        (False, False): 'exact', (True, False): 'omission_only',
-        (False, True): 'addition_only', (True, True): 'omission_and_addition',
+        (False, False): "exact",
+        (True, False): "omission_only",
+        (False, True): "addition_only",
+        (True, True): "omission_and_addition",
     }[bool(missing), bool(extra)]
     return {
-        'recall': len(signed & target) / len(target) if target else None,
-        'precision': len(signed & target) / len(signed) if signed else None,
-        'category': category,
-        'matched': sorted(signed & target), 'missing': sorted(missing), 'extra': sorted(extra),
+        "recall": len(signed & target) / len(target) if target else None,
+        "precision": len(signed & target) / len(signed) if signed else None,
+        "category": category,
+        "matched": sorted(signed & target),
+        "missing": sorted(missing),
+        "extra": sorted(extra),
     }
 
 
@@ -42,8 +47,9 @@ def closest_union(groups, signed):
     groups_with = Counter(member for group in groups for member in frozenset().union(*group))
     choices = []
     for group in groups:
-        isolated = [option for option in group
-                    if not option & signed and all(groups_with[member] == 1 for member in option)]
+        isolated = [
+            option for option in group if not option & signed and all(groups_with[member] == 1 for member in option)
+        ]
         smallest = min(isolated, key=lambda option: (len(option), sorted(option)), default=None)
         choices.append([option for option in group if option not in isolated or option == smallest])
     candidates = {frozenset().union(*selection) for selection in product(*choices)}
@@ -65,15 +71,15 @@ def expression_tokens(chunk, catalogue):
             pos += 1
             continue
         for end in range(len(parts), pos, -1):
-            literal = ''.join(parts[pos:end]).strip()
+            literal = "".join(parts[pos:end]).strip()
             if literal in catalogue:
-                yield 'drug', literal
+                yield "drug", literal
                 pos = end
                 break
         else:
             token = parts[pos].strip()
-            if token not in ('and', 'or', '(', ')'):
-                raise ValueError(f'Medication name outside the shared catalogue: {token!r}')
+            if token not in ("and", "or", "(", ")"):
+                raise ValueError(f"Medication name outside the shared catalogue: {token!r}")
             yield token, token
             pos += 1
 
@@ -90,26 +96,29 @@ class PrescriptionReference:
     @classmethod
     def from_expression(cls, text, catalogue):
         if not isinstance(text, str) or not text.strip():
-            raise ValueError('Empty physician medication expression')
+            raise ValueError("Empty physician medication expression")
         groups = []
-        for chunk in re.split(r'[、\r\n]+', text.strip()):
+        for chunk in re.split(r"[、\r\n]+", text.strip()):
             if not chunk.strip():
                 continue
             clauses = [[]]
             for kind, value in expression_tokens(chunk, catalogue):
-                if kind == 'and':
+                if kind == "and":
                     clauses.append([])
                 else:
                     clauses[-1].append((kind, value))
             for clause in clauses:
-                if clause[:1] == [('(', '(')] and clause[-1:] == [(')', ')')]:
+                if clause[:1] == [("(", "(")] and clause[-1:] == [(")", ")")]:
                     clause = clause[1:-1]
-                if (len(clause) % 2 != 1 or any(k != 'drug' for k, _ in clause[::2])
-                        or any(k != 'or' for k, _ in clause[1::2])):
-                    raise ValueError('Use a and (b or c), with one drug on each side of or')
+                if (
+                    len(clause) % 2 != 1
+                    or any(k != "drug" for k, _ in clause[::2])
+                    or any(k != "or" for k, _ in clause[1::2])
+                ):
+                    raise ValueError("Use a and (b or c), with one drug on each side of or")
                 groups.append(tuple(sorted({name for _, name in clause[::2]})))
         if not groups:
-            raise ValueError('Empty physician medication expression')
+            raise ValueError("Empty physician medication expression")
         return cls(tuple(dict.fromkeys(groups)))
 
     @property
@@ -126,18 +135,17 @@ class PrescriptionReference:
             # Disjoint groups can resolve their ties independently.
             choices.append(options if any(frequency[n] > 1 for n in options) else options[:1])
         candidates = (frozenset(selection) for selection in product(*choices))
-        return min(candidates, key=lambda target: (
-            len(signed ^ target), -len(signed & target), tuple(sorted(target))))
+        return min(candidates, key=lambda target: (len(signed ^ target), -len(signed & target), tuple(sorted(target))))
 
     def compare(self, observed, *, allow_empty=False):
         if (not allow_empty and not observed) or len(set(observed)) != len(observed):
-            raise ValueError('Distinct, nonempty signed catalogue names are required')
+            raise ValueError("Distinct, nonempty signed catalogue names are required")
         signed = {name_key(n) for n in observed}
         target = self.closest_set(signed)
         return {
             **agreement(signed, target),
-            'reference_groups': [list(group) for group in self.groups],
-            'compared_reference_names': sorted(target),
+            "reference_groups": [list(group) for group in self.groups],
+            "compared_reference_names": sorted(target),
         }
 
     def compare_identities(self, observed, identity, *, allow_empty=False):
@@ -148,7 +156,7 @@ class PrescriptionReference:
         sets: each takes one alternative per group, as in compare, and unites their identities.
         """
         if (not allow_empty and not observed) or len(set(observed)) != len(observed):
-            raise ValueError('Distinct, nonempty signed catalogue names are required')
+            raise ValueError("Distinct, nonempty signed catalogue names are required")
         # Equal alternatives within a group are one choice. Groups stay separate even when equal, because two
         # groups may pick different alternatives.
         groups = tuple(tuple(sorted({identity(name) for name in group}, key=sorted)) for group in self.groups)
@@ -156,6 +164,6 @@ class PrescriptionReference:
         target = closest_union(groups, signed)
         return {
             **agreement(signed, target),
-            'reference_groups': [[sorted(option) for option in group] for group in groups],
-            'compared_reference': sorted(target),
+            "reference_groups": [[sorted(option) for option in group] for group in groups],
+            "compared_reference": sorted(target),
         }

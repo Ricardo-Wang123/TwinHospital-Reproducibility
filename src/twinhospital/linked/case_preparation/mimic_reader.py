@@ -32,9 +32,7 @@ class MimicSourceError(ValueError):
 
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?\Z")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
-_CORE_TABLES = (
-    "patients", "admissions", "diagnoses_icd", "d_icd_diagnoses", "prescriptions"
-)
+_CORE_TABLES = ("patients", "admissions", "diagnoses_icd", "d_icd_diagnoses", "prescriptions")
 _OPTIONAL_NOT_EXTRACTED = ("pharmacy", "emar", "emar_detail", "omr")
 
 
@@ -54,13 +52,9 @@ def validate_selections(selections) -> list[dict[str, str]]:
         for field in ("subject_id", "hadm_id", "group"):
             value = selection.get(field)
             if not isinstance(value, str) or not value or value != value.strip():
-                raise MimicSourceError(
-                    f"selection {number}: {field} must be a non-empty, trimmed string"
-                )
+                raise MimicSourceError(f"selection {number}: {field} must be a non-empty, trimmed string")
         if selection["subject_id"] in subjects:
-            raise MimicSourceError(
-                f"selection {number}: duplicate patient; select each patient only once"
-            )
+            raise MimicSourceError(f"selection {number}: duplicate patient; select each patient only once")
         if selection["hadm_id"] in admissions:
             raise MimicSourceError(f"selection {number}: duplicate source admission")
         subjects.add(selection["subject_id"])
@@ -175,7 +169,9 @@ def inspect_source(path) -> dict:
         for table in sorted(source.entries):
             relative_path = source._entry(table)
             parts = Path(relative_path).parts
-            module = next((part for part in reversed(parts[:-1]) if part in {"hosp", "icu", "ed", "note"}), "unspecified")
+            module = next(
+                (part for part in reversed(parts[:-1]) if part in {"hosp", "icu", "ed", "note"}), "unspecified"
+            )
             tables[table] = {
                 "module": module,
                 "relative_path": relative_path,
@@ -268,14 +264,20 @@ def extract_seeds(path, selections, include_labs=False, *, skip_invalid_history=
             if anchor is None:
                 raise MimicSourceError(f"selection {selection_number[subject]}: anchor admission not found")
             if anchor["hospital_expire_flag"] == "1" or anchor["deathtime"]:
-                raise MimicSourceError(f"selection {selection_number[subject]}: anchor records death; cannot seed a later visit")
+                raise MimicSourceError(
+                    f"selection {selection_number[subject]}: anchor records death; cannot seed a later visit"
+                )
             anchor_start, cutoff = parsed_times[anchor["hadm_id"]]
             dod = patient_rows[subject].get("dod", "")
             if dod and _date(dod, "patients", "dod", selection_number[subject]) <= cutoff.date():
-                raise MimicSourceError(f"selection {selection_number[subject]}: recorded death is not after anchor discharge")
-            history = [r for r in admission_rows[subject]
-                       if parsed_times[r["hadm_id"]][0] <= anchor_start
-                       and parsed_times[r["hadm_id"]][1] <= cutoff]
+                raise MimicSourceError(
+                    f"selection {selection_number[subject]}: recorded death is not after anchor discharge"
+                )
+            history = [
+                r
+                for r in admission_rows[subject]
+                if parsed_times[r["hadm_id"]][0] <= anchor_start and parsed_times[r["hadm_id"]][1] <= cutoff
+            ]
             history.sort(key=lambda r: parsed_times[r["hadm_id"]])
             eligible_pairs.update((subject, row["hadm_id"]) for row in history)
             cutoffs[subject] = cutoff
@@ -283,15 +285,25 @@ def extract_seeds(path, selections, include_labs=False, *, skip_invalid_history=
             for table in _OPTIONAL_NOT_EXTRACTED:
                 table_coverage[table] = {"status": "omitted", "rows": None, "reason": "not_extracted_in_this_pass"}
             for table in ("labevents", "d_labitems"):
-                table_coverage[table] = _loaded() if include_labs else {"status": "omitted", "rows": None, "reason": "include_labs_false"}
+                table_coverage[table] = (
+                    _loaded() if include_labs else {"status": "omitted", "rows": None, "reason": "include_labs_false"}
+                )
             table_coverage["patients"]["rows"] = 1
-            table_coverage["admissions"].update(rows=len(history), excluded_outside_history=len(admission_rows[subject]) - len(history))
+            table_coverage["admissions"].update(
+                rows=len(history), excluded_outside_history=len(admission_rows[subject]) - len(history)
+            )
             seed = {
-                "patient": patient_rows[subject], "anchor_admission": anchor,
-                "admissions": history, "diagnoses": [], "prescriptions": [], "labs": [],
-                "diagnosis_dictionary": [], "lab_dictionary": [],
+                "patient": patient_rows[subject],
+                "anchor_admission": anchor,
+                "admissions": history,
+                "diagnoses": [],
+                "prescriptions": [],
+                "labs": [],
+                "diagnosis_dictionary": [],
+                "lab_dictionary": [],
                 "coverage": {
-                    "mode": "historical_seed", "cutoff": anchor["dischtime"],
+                    "mode": "historical_seed",
+                    "cutoff": anchor["dischtime"],
                     "tables": table_coverage,
                     "assumptions": [
                         "New simulation occurs after anchor discharge; not an admission-arrival replay.",
@@ -338,7 +350,9 @@ def extract_seeds(path, selections, include_labs=False, *, skip_invalid_history=
         for seed in seeds:
             codes = list(dict.fromkeys((r["icd_code"], r["icd_version"]) for r in seed["diagnoses"]))
             seed["diagnosis_dictionary"] = [row for key in codes for row in diagnoses_by_code[key]]
-            seed["coverage"]["tables"]["d_icd_diagnoses"]["unresolved_code_count"] = sum(not diagnoses_by_code[key] for key in codes)
+            seed["coverage"]["tables"]["d_icd_diagnoses"]["unresolved_code_count"] = sum(
+                not diagnoses_by_code[key] for key in codes
+            )
 
         for number, row in source.rows("prescriptions", ("subject_id", "hadm_id", "starttime")):
             if not eligible(row, "prescriptions", number):
@@ -394,10 +408,16 @@ def extract_seeds(path, selections, include_labs=False, *, skip_invalid_history=
             for seed in seeds:
                 items = list(dict.fromkeys(row["itemid"] for row in seed["labs"]))
                 seed["lab_dictionary"] = [row for item in items for row in lab_by_item[item]]
-                seed["coverage"]["tables"]["d_labitems"]["unresolved_item_count"] = sum(not lab_by_item[item] for item in items)
+                seed["coverage"]["tables"]["d_labitems"]["unresolved_item_count"] = sum(
+                    not lab_by_item[item] for item in items
+                )
 
         for seed in seeds:
-            for table, key in (("diagnoses_icd", "diagnoses"), ("d_icd_diagnoses", "diagnosis_dictionary"), ("prescriptions", "prescriptions")):
+            for table, key in (
+                ("diagnoses_icd", "diagnoses"),
+                ("d_icd_diagnoses", "diagnosis_dictionary"),
+                ("prescriptions", "prescriptions"),
+            ):
                 seed["coverage"]["tables"][table]["rows"] = len(seed[key])
             if include_labs:
                 seed["coverage"]["tables"]["labevents"]["rows"] = len(seed["labs"])

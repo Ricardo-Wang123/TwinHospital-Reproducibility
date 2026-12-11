@@ -17,8 +17,11 @@ from twinhospital.visibility import assert_visible
 
 
 GROUPS = {
-    "type2_diabetes": "2 型糖尿病", "heart_failure": "心力衰竭", "copd": "慢性阻塞性肺疾病",
-    "pneumonia": "肺炎", "uti": "尿路感染",
+    "type2_diabetes": "2 型糖尿病",
+    "heart_failure": "心力衰竭",
+    "copd": "慢性阻塞性肺疾病",
+    "pneumonia": "肺炎",
+    "uti": "尿路感染",
 }
 HISTORY = {
     "encounter_headers": "既往就诊",
@@ -63,7 +66,7 @@ def page(title, content, relative=""):
         '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<title>{esc(title)}</title><link rel="stylesheet" href="{relative}病例样式.css">'
-        f'<main><header><p>TwinHospital　急诊处方标注</p><h1>{esc(title)}</h1></header>{content}</main></html>'
+        f"<main><header><p>TwinHospital　急诊处方标注</p><h1>{esc(title)}</h1></header>{content}</main></html>"
     )
 
 
@@ -73,14 +76,15 @@ def table(headers, rows, *, sources=None):
     heading = "".join(f'<th scope="col">{esc(col)}</th>' for col in headers)
     cells = ["".join(f"<td>{esc(col)}</td>" for col in row) for row in rows]
     if sources is not None:
-        cells = [values + "<td>" + source_details(source) + "</td>"
-                 for values, source in zip(cells, sources, strict=True)]
+        cells = [
+            values + "<td>" + source_details(source) + "</td>" for values, source in zip(cells, sources, strict=True)
+        ]
     body = "".join(f"<tr>{row}</tr>" for row in cells)
     return f'<div class="table"><table><thead><tr>{heading}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
 def details(title, content, *, opened=False):
-    return f'<details{" open" if opened else ""}><summary>{esc(title)}</summary>{content}</details>'
+    return f"<details{' open' if opened else ''}><summary>{esc(title)}</summary>{content}</details>"
 
 
 def source_text(value, path=""):
@@ -89,8 +93,15 @@ def source_text(value, path=""):
         fields = (
             source_text(item, f"{path}.{key}" if path else key)
             for key, item in value.items()
-            if key not in {"record_id", "source_ref", "source_refs", "encounter_ref",
-                           "source_encounter_ref", "dictionary_source_ref"}
+            if key
+            not in {
+                "record_id",
+                "source_ref",
+                "source_refs",
+                "encounter_ref",
+                "source_encounter_ref",
+                "dictionary_source_ref",
+            }
         )
         return "\n".join(item for item in fields if item)
     if isinstance(value, list):
@@ -129,15 +140,30 @@ def chart_records(history, section, cutoff=None):
 
 
 def item_text(row):
-    name = present(row.get("display"), row.get("name"), row.get("drug_name_raw"), row.get("drug_name"),
-                   row.get("medication"), row.get("test_name"), row.get("source_setting"), row.get("setting"))
+    name = present(
+        row.get("display"),
+        row.get("name"),
+        row.get("drug_name_raw"),
+        row.get("drug_name"),
+        row.get("medication"),
+        row.get("test_name"),
+        row.get("source_setting"),
+        row.get("setting"),
+    )
     measurement = present(row.get("value_raw"), row.get("value"))
     unit = present(row.get("unit_raw"), row.get("unit"))
     result = " ".join(str(part) for part in (measurement, unit) if part != "—")
     regimen = row.get("regimen_raw") or {}
-    dosing = " ".join(str(v) for v in (row.get("dose", regimen.get("dose_val_rx")),
-          row.get("dose_unit", regimen.get("dose_unit_rx")), row.get("route", regimen.get("route")),
-          row.get("frequency", regimen.get("frequency"))) if v not in (None, ""))
+    dosing = " ".join(
+        str(v)
+        for v in (
+            row.get("dose", regimen.get("dose_val_rx")),
+            row.get("dose_unit", regimen.get("dose_unit_rx")),
+            row.get("route", regimen.get("route")),
+            row.get("frequency", regimen.get("frequency")),
+        )
+        if v not in (None, "")
+    )
     diagnoses = ", ".join(item["display"] for item in row.get("diagnoses", []) if item.get("display"))
     observations = ", ".join(
         " ".join(str(v) for v in (item.get("name"), item.get("value"), item.get("unit")) if v is not None and v != "")
@@ -185,27 +211,37 @@ def clinical_page(case, *, allergy_source_status=None, workbook_available=False)
     complaints = triage_reasons(c)
     if not complaints:
         raise ValueError(f"No recorded ED chief complaint for {case_id}")
-    patient = [fact for fact in c["patient_initial"]["patient_facts"]
-               if not is_triage_reason(fact) and fact.get("status") != "unknown"]
+    patient = [
+        fact
+        for fact in c["patient_initial"]["patient_facts"]
+        if not is_triage_reason(fact) and fact.get("status") != "unknown"
+    ]
     assert_visible(patient)
-    flags, = chart_records(history, "allergy_record")
+    (flags,) = chart_records(history, "allergy_record")
     drugs = view["current_use_record"]
     age = present(personal.get("age"))
     documented_allergies = flags.get("items", [])
-    allergy_status = {"none_known": "无已知过敏", "allergy_reported": "有已知过敏",
-                      "unknown": "未记录过敏史"}.get(flags.get("status"), flags.get("status"))
+    allergy_status = {"none_known": "无已知过敏", "allergy_reported": "有已知过敏", "unknown": "未记录过敏史"}.get(
+        flags.get("status"), flags.get("status")
+    )
     target = c.get("ed_prescribing_target")
     if target:
         diagnosis = f"{target['display']} ({target['system']} {target['code']})"
-        intros = table(("本次指定主病", "主病分类", "年龄", "记录性别", "开方资料截止"), [
-            (diagnosis, label, age, present(personal.get("sex")), relative_time(cutoff / 3600)),
-        ])
+        intros = table(
+            ("本次指定主病", "主病分类", "年龄", "记录性别", "开方资料截止"),
+            [
+                (diagnosis, label, age, present(personal.get("sex")), relative_time(cutoff / 3600)),
+            ],
+        )
     else:
-        intros = table(("主病分类", "年龄", "记录性别", "开方资料截止"), [
-            (label, age, present(personal.get("sex")), relative_time(cutoff / 3600)),
-        ])
+        intros = table(
+            ("主病分类", "年龄", "记录性别", "开方资料截止"),
+            [
+                (label, age, present(personal.get("sex")), relative_time(cutoff / 3600)),
+            ],
+        )
     workbook = '<a href="../医生标注.xlsx">标注表与药品目录</a>' if workbook_available else ""
-    content = '<nav><a href="../从这里打开.html">病例索引</a>' + workbook + '</nav>'
+    content = '<nav><a href="../从这里打开.html">病例索引</a>' + workbook + "</nav>"
     content += intros + f'<p class="scope">{esc(SOURCE_SCOPE)}</p>'
     content += source_details(personal, "年龄及记录性别的来源")
     content += '<h2>分诊主诉</h2><p class="lead">' + esc(" / ".join(complaints)) + "</p>"
@@ -216,11 +252,17 @@ def clinical_page(case, *, allergy_source_status=None, workbook_available=False)
     if problems:
         content += "<h2>开诊病史摘要</h2><p>" + esc(" · ".join(problems)) + "</p>"
     content += source_details(chart_records(history, "problem_list")[0], "核对历史问题")
-    allergens = [(present(row.get("name"), row.get("substance"), row.get("display")),
-                  present(row.get("reaction")), present(row.get("source_kind"))) for row in documented_allergies]
-    content += f'<h2>过敏史</h2><p>{esc(present(allergy_status))} · {esc(present(flags.get("source_kind")))}</p>'
+    allergens = [
+        (
+            present(row.get("name"), row.get("substance"), row.get("display")),
+            present(row.get("reaction")),
+            present(row.get("source_kind")),
+        )
+        for row in documented_allergies
+    ]
+    content += f"<h2>过敏史</h2><p>{esc(present(allergy_status))} · {esc(present(flags.get('source_kind')))}</p>"
     if allergy_source_status == "simulation_default_source_missing":
-        content += "<p class=\"scope\">原始资料缺少明确记录。本场景按无已知过敏提供给医生。</p>"
+        content += '<p class="scope">原始资料缺少明确记录。本场景按无已知过敏提供给医生。</p>'
     if allergens:
         content += table(("过敏原", "反应", "来源"), allergens)
     content += source_details(flags, "核对过敏史来源字段")
@@ -233,17 +275,28 @@ def clinical_page(case, *, allergy_source_status=None, workbook_available=False)
         content += f"<p>开诊时{esc(medication_label)}。既往用药与本次核对见下方。</p>"
     content += source_details(chart_records(history, "current_use_record")[0], "核对开诊用药来源字段")
     content += "<h2>本次急诊</h2>"
-    available = {section: chart_records(history, section, cutoff if section.startswith("ed_reassessment") else None)
-                 for section in ED_SECTIONS if section in chart}
+    available = {
+        section: chart_records(history, section, cutoff if section.startswith("ed_reassessment") else None)
+        for section in ED_SECTIONS
+        if section in chart
+    }
     counts = {section: len(rows) for section, rows in available.items()}
     for section, records in available.items():
         if records:
-            content += details(f"{ED_SECTIONS[section]}（{len(records)}）", record_table(records),
-                               opened=section in {"current_observations", "ed_diagnostic_reports", "ed_reassessment_reports"})
+            content += details(
+                f"{ED_SECTIONS[section]}（{len(records)}）",
+                record_table(records),
+                opened=section in {"current_observations", "ed_diagnostic_reports", "ed_reassessment_reports"},
+            )
     content += "<h2>既往记录</h2>"
     prior_visits = chart_records(history, "encounter_headers")
-    visits = {row["encounter_ref"]: " 至 ".join(relative_time(row.get(field)) for field in
-              ("admission_offset_hours", "discharge_offset_hours")) for row in prior_visits if row.get("encounter_ref")}
+    visits = {
+        row["encounter_ref"]: " 至 ".join(
+            relative_time(row.get(field)) for field in ("admission_offset_hours", "discharge_offset_hours")
+        )
+        for row in prior_visits
+        if row.get("encounter_ref")
+    }
     if not prior_visits and not view["sections"].get("diagnoses", {}).get("total_count"):
         content += "<p>现有资料中无既往就诊或诊断记录。</p>"
     for section in PRIOR_REVIEW_SECTIONS:
@@ -251,8 +304,10 @@ def clinical_page(case, *, allergy_source_status=None, workbook_available=False)
             continue
         records = prior_visits if section == "encounter_headers" else chart_records(history, section)
         counts[section] = len(records)
-        content += details(f"{HISTORY[section]}（{len(records)}）",
-                           record_table(records, visits=visits if section != "encounter_headers" else None))
+        content += details(
+            f"{HISTORY[section]}（{len(records)}）",
+            record_table(records, visits=visits if section != "encounter_headers" else None),
+        )
     return (case_id, label, page(case_id, content, "../"), counts)
 
 
@@ -288,19 +343,35 @@ def build(cohort, output, sheet_inputs, *, workbook_available=False):
         if case.get("formulary_directory") != directory.descriptor:
             raise ValueError("Case and clinician medication directory differ.")
         case_id, label, document, counts = clinical_page(
-            case, allergy_source_status=allergy_sources.get(case["case_id"], {}).get("source_status"),
-            workbook_available=workbook_available)
-        if (case_id != entry["case_id"] or case_id in verify or case["group"] != entry["group"]
-                or label != GROUPS[entry["group"]]):
+            case,
+            allergy_source_status=allergy_sources.get(case["case_id"], {}).get("source_status"),
+            workbook_available=workbook_available,
+        )
+        if (
+            case_id != entry["case_id"]
+            or case_id in verify
+            or case["group"] != entry["group"]
+            or label != GROUPS[entry["group"]]
+        ):
             raise ValueError("Case identity differs from the frozen manifest")
         (output / "病例" / f"{case_id}.html").write_text(document, encoding="utf-8")
         rows.append([case_id, label])
         verify[case_id] = counts
-    products = sorted(directory.products.values(),
-                      key=lambda product: (product["name"].casefold(), product["drug_code"]))
-    formulary = [[p["drug_code"], p["name"], p.get("display_name_zh"), p.get("ingredient"), p.get("strength"),
-                  p.get("dosage_form"), ", ".join(p.get("allowed_routes") or ([p["route"]] if p.get("route") else []))]
-                 for p in products]
+    products = sorted(
+        directory.products.values(), key=lambda product: (product["name"].casefold(), product["drug_code"])
+    )
+    formulary = [
+        [
+            p["drug_code"],
+            p["name"],
+            p.get("display_name_zh"),
+            p.get("ingredient"),
+            p.get("strength"),
+            p.get("dosage_form"),
+            ", ".join(p.get("allowed_routes") or ([p["route"]] if p.get("route") else [])),
+        ]
+        for p in products
+    ]
     titles = Counter(label for _, label in rows)
     lead = " · ".join(f"{label} {count} 例" for label, count in titles.items())
     index = '<nav><a href="医生标注.xlsx">打开标注表与院内药品目录</a></nav>' if workbook_available else ""
@@ -310,8 +381,13 @@ def build(cohort, output, sheet_inputs, *, workbook_available=False):
         '<a href="https://physionet.org/about/faqs/#download-and-reuse">PhysioNet 数据使用说明</a></p>'
     )
     for label in titles:
-        links = '<nav>' + "".join(f'<a href="病例/{esc(case_id)}.html">{esc(case_id)}</a>'
-                                  for case_id, group in rows if group == label) + '</nav>'
+        links = (
+            "<nav>"
+            + "".join(
+                f'<a href="病例/{esc(case_id)}.html">{esc(case_id)}</a>' for case_id, group in rows if group == label
+            )
+            + "</nav>"
+        )
         index += details(label, links, opened=True)
     (output / "从这里打开.html").write_text(page(f"{len(rows)} 例病例索引", index), encoding="utf-8")
     (output / "病例样式.css").write_text(CSS, encoding="utf-8")

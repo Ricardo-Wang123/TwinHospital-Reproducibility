@@ -22,6 +22,7 @@ Usage, from simulator/:
 RUNS are run.json files or folders searched for run.json and *.run.json. Output from MIMIC runs is
 MIMIC-derived: keep it in the authorized environment.
 """
+
 from __future__ import annotations
 
 from twinhospital.paths import CONFIG_DIR
@@ -44,126 +45,314 @@ from twinhospital.linked.scenario_design import BASELINES, WORKFLOWS
 # instead. Short rows of chart tables are read as result rows, not word by word, and reading a note draft is
 # documentation. v1.1 read an emergency-v2 note once, by its sections, and classified the emergency-v2 keys below;
 # v1 counted the note twice and the keys' prose as chart reading.
-VERSION = 'timeline_reconstruction_v1.3'
-TIMING_SOURCE = 'reconstructed_from_trace'
-HUMAN_ROLES = ('doctor', 'patient', 'pharmacist')
-AI_ROLES = frozenset({'preconsult_ai', 'rx_ai', 'scribe'})
+VERSION = "timeline_reconstruction_v1.3"
+TIMING_SOURCE = "reconstructed_from_trace"
+HUMAN_ROLES = ("doctor", "patient", "pharmacist")
+AI_ROLES = frozenset({"preconsult_ai", "rx_ai", "scribe"})
 # The physician waits for these tools' answers before the next step.
-WAITED_AI_ROLES = frozenset({'rx_ai', 'scribe'})
-LOOKUP_ACTIONS = frozenset({'read_history', 'search_formulary'})
-PRESCRIBING_ACTIONS = frozenset({'propose_medication_names', 'sign_medication_names'})
-DICTATION_ACTIONS = frozenset({'write_brief', 'dictate_addendum'})
+WAITED_AI_ROLES = frozenset({"rx_ai", "scribe"})
+LOOKUP_ACTIONS = frozenset({"read_history", "search_formulary"})
+PRESCRIBING_ACTIONS = frozenset({"propose_medication_names", "sign_medication_names"})
+DICTATION_ACTIONS = frozenset({"write_brief", "dictate_addendum"})
 
 # Observation keys, by what a person does with them.
-PROTOCOL_KEYS = frozenset({
-    'action', 'allergy_dialogue', 'allowed_decisions', 'allowed_problem_ids', 'allowed_response_actions', 'allowed_source_scope',
-    'current_episode', 'current_note_identity', 'data_kind', 'decision_instruction', 'diagnosis_coding_scope',
-    'diagnosis_scope',
-    'documentation_fact_instruction', 'ed_chart_as_of', 'ed_chart_interpretation', 'ed_clock_interpretation',
-    'ed_order_scope', 'ed_prescribing_task', 'encounter_setting', 'evidence_use', 'fixed_allergy_history',
-    'input_mode', 'instruction',
-    'interview_scope', 'ips_on_demand', 'is_final_prefix', 'output_limits', 'prescribing_scope',
-    'previous_review_index',
-    'question_recipients', 'remaining_history_queries', 'remaining_interactions', 'remaining_note_revisions',
-    'repeat_review', 'required_response', 'response_contract_version', 'review_context_policy',
-    'review_followup', 'scenario_design', 'schema_correction', 'simulation_scope', 'soa_note_template',
-    'source_quote_required',
-    'stage_of_visit', 'version', 'version_id',
-    'work_continuation'})
+PROTOCOL_KEYS = frozenset(
+    {
+        "action",
+        "allergy_dialogue",
+        "allowed_decisions",
+        "allowed_problem_ids",
+        "allowed_response_actions",
+        "allowed_source_scope",
+        "current_episode",
+        "current_note_identity",
+        "data_kind",
+        "decision_instruction",
+        "diagnosis_coding_scope",
+        "diagnosis_scope",
+        "documentation_fact_instruction",
+        "ed_chart_as_of",
+        "ed_chart_interpretation",
+        "ed_clock_interpretation",
+        "ed_order_scope",
+        "ed_prescribing_task",
+        "encounter_setting",
+        "evidence_use",
+        "fixed_allergy_history",
+        "input_mode",
+        "instruction",
+        "interview_scope",
+        "ips_on_demand",
+        "is_final_prefix",
+        "output_limits",
+        "prescribing_scope",
+        "previous_review_index",
+        "question_recipients",
+        "remaining_history_queries",
+        "remaining_interactions",
+        "remaining_note_revisions",
+        "repeat_review",
+        "required_response",
+        "response_contract_version",
+        "review_context_policy",
+        "review_followup",
+        "scenario_design",
+        "schema_correction",
+        "simulation_scope",
+        "soa_note_template",
+        "source_quote_required",
+        "stage_of_visit",
+        "version",
+        "version_id",
+        "work_continuation",
+    }
+)
 # Pick lists and search indexes stand in for a hospital system's search box; using them is a look-up.
-INTERFACE_KEYS = frozenset({
-    'available_chart_sections', 'available_medication_names', 'catalogue_lookup', 'catalogue_page_feedback',
-    'chart_search_receipts',
-    'diagnosis_catalogue', 'documentation_facts', 'formulary_search', 'medication_name_search_results',
-    'medication_rationale_sources', 'source_inventory'})
-DIALOGUE_KEYS = frozenset({'conversation', 'transcript', 'question'})
-PROSE_KEYS = frozenset({
-    'answered_requests', 'clinical_addendum', 'clinical_brief', 'content', 'handoff', 'medication_name_advice',
-    'note_draft', 'pharmacist_return', 'physician_initial_medication_names', 'physician_initial_medications',
-    'prescribing_clarifications', 'previous_draft', 'prior_signed_disposition',
-    'prior_signed_medication_rationales', 'prior_signed_reason', 'returned_medication_names', 'revision_request',
-    'signed_disposition', 'signed_medication_names', 'signed_medication_rationales', 'signed_physician_reason'})
+INTERFACE_KEYS = frozenset(
+    {
+        "available_chart_sections",
+        "available_medication_names",
+        "catalogue_lookup",
+        "catalogue_page_feedback",
+        "chart_search_receipts",
+        "diagnosis_catalogue",
+        "documentation_facts",
+        "formulary_search",
+        "medication_name_search_results",
+        "medication_rationale_sources",
+        "source_inventory",
+    }
+)
+DIALOGUE_KEYS = frozenset({"conversation", "transcript", "question"})
+PROSE_KEYS = frozenset(
+    {
+        "answered_requests",
+        "clinical_addendum",
+        "clinical_brief",
+        "content",
+        "handoff",
+        "medication_name_advice",
+        "note_draft",
+        "pharmacist_return",
+        "physician_initial_medication_names",
+        "physician_initial_medications",
+        "prescribing_clarifications",
+        "previous_draft",
+        "prior_signed_disposition",
+        "prior_signed_medication_rationales",
+        "prior_signed_reason",
+        "returned_medication_names",
+        "revision_request",
+        "signed_disposition",
+        "signed_medication_names",
+        "signed_medication_rationales",
+        "signed_physician_reason",
+    }
+)
 # Prose keys that hold a note draft, with the action that shows it: the draft under review (finalize_note), the
 # draft a rejection returned for rewriting (document), and the emergency-v1 draft in view at the disposition.
 # Reading a draft is time in the note, which audit logs and the scribe trials count as documentation. The intake
 # report and other prose are record review.
-DRAFT_KEYS = frozenset({('finalize_note', 'content'), ('document', 'previous_draft'),
-                        ('decide_ed_disposition', 'note_draft')})
-CHART_KEYS = frozenset({
-    'clinical_context', 'consultation', 'current_ed_medication_activity', 'current_encounter_measurements',
-    'demographics', 'ed_results', 'elicited_facts', 'hospital_history', 'opening_summary', 'patient_memory',
-    'prescribing_record', 'primary_binding_confirmation', 'recorded_problems', 'triage_record',
-    'unanswered_questions'})
+DRAFT_KEYS = frozenset(
+    {("finalize_note", "content"), ("document", "previous_draft"), ("decide_ed_disposition", "note_draft")}
+)
+CHART_KEYS = frozenset(
+    {
+        "clinical_context",
+        "consultation",
+        "current_ed_medication_activity",
+        "current_encounter_measurements",
+        "demographics",
+        "ed_results",
+        "elicited_facts",
+        "hospital_history",
+        "opening_summary",
+        "patient_memory",
+        "prescribing_record",
+        "primary_binding_confirmation",
+        "recorded_problems",
+        "triage_record",
+        "unanswered_questions",
+    }
+)
 
 # Fields inside a record that carry readable content, and fields that never do.
-CONTENT_FIELDS = frozenset({
-    'assessment', 'basis', 'comment', 'description', 'display', 'excerpt', 'finding', 'flag_raw', 'label',
-    'lab_comment_raw', 'risk_flags', 'statement', 'unanswered_questions', 'unresolved',
-    'name', 'plan', 'prod_strength', 'question', 'reason', 'record_label', 'recorded_reasons', 'summary', 'text',
-    'title', 'unit',
-    'unit_raw',
-    'value', 'value_raw'})
-NUMERIC_FIELDS = frozenset({'value', 'value_raw'})
-METADATA_FIELDS = frozenset({
-    'action', 'as_of_offset_hours', 'available_at', 'available_at_ms', 'certainty', 'code', 'content_hash',
-    'decision', 'detail_section', 'entry_count', 'evidence_id', 'expanded_record_count', 'fact_id', 'format',
-    'id', 'loinc', 'next_offset', 'offset', 'page_size', 'phase', 'primary', 'problem_id', 'query',
-    'query_section', 'record_id', 'record_ref', 'scope', 'section', 'sequence', 'shape_description', 'source',
-    'source_kind', 'source_locator', 'source_ref', 'speaker_role', 'status', 'system', 'template', 'time',
-    'time_origin', 'topic', 'total', 'total_count', 'unexpanded_count', 'version', 'view', 'view_type',
-    'available_at', 'event_offset_hours', 'event_time_known', 'history_offset_origin', 'kind', 'observed_at',
-    'queried_after_sequence', 'recorded_offset_hours', 'source_operation', 'source_section', 'stage', 'term',
-    # Reading guidance that the chart view gives the model, not chart content.
-    'access', 'age_status', 'attribution', 'clinical_interpretation', 'derived_time_rule', 'origin', 'instruction',
-    'interpretation', 'local_raw_verification', 'meaning',
-    'reading_guide', 'record_defaults_apply_to', 'time_basis', 'time.basis'})
+CONTENT_FIELDS = frozenset(
+    {
+        "assessment",
+        "basis",
+        "comment",
+        "description",
+        "display",
+        "excerpt",
+        "finding",
+        "flag_raw",
+        "label",
+        "lab_comment_raw",
+        "risk_flags",
+        "statement",
+        "unanswered_questions",
+        "unresolved",
+        "name",
+        "plan",
+        "prod_strength",
+        "question",
+        "reason",
+        "record_label",
+        "recorded_reasons",
+        "summary",
+        "text",
+        "title",
+        "unit",
+        "unit_raw",
+        "value",
+        "value_raw",
+    }
+)
+NUMERIC_FIELDS = frozenset({"value", "value_raw"})
+METADATA_FIELDS = frozenset(
+    {
+        "action",
+        "as_of_offset_hours",
+        "available_at",
+        "available_at_ms",
+        "certainty",
+        "code",
+        "content_hash",
+        "decision",
+        "detail_section",
+        "entry_count",
+        "evidence_id",
+        "expanded_record_count",
+        "fact_id",
+        "format",
+        "id",
+        "loinc",
+        "next_offset",
+        "offset",
+        "page_size",
+        "phase",
+        "primary",
+        "problem_id",
+        "query",
+        "query_section",
+        "record_id",
+        "record_ref",
+        "scope",
+        "section",
+        "sequence",
+        "shape_description",
+        "source",
+        "source_kind",
+        "source_locator",
+        "source_ref",
+        "speaker_role",
+        "status",
+        "system",
+        "template",
+        "time",
+        "time_origin",
+        "topic",
+        "total",
+        "total_count",
+        "unexpanded_count",
+        "version",
+        "view",
+        "view_type",
+        "available_at",
+        "event_offset_hours",
+        "event_time_known",
+        "history_offset_origin",
+        "kind",
+        "observed_at",
+        "queried_after_sequence",
+        "recorded_offset_hours",
+        "source_operation",
+        "source_section",
+        "stage",
+        "term",
+        # Reading guidance that the chart view gives the model, not chart content.
+        "access",
+        "age_status",
+        "attribution",
+        "clinical_interpretation",
+        "derived_time_rule",
+        "origin",
+        "instruction",
+        "interpretation",
+        "local_raw_verification",
+        "meaning",
+        "reading_guide",
+        "record_defaults_apply_to",
+        "time_basis",
+        "time.basis",
+    }
+)
 # Containers whose contents qualify a record's time rather than state a finding.
-METADATA_CONTAINERS = frozenset({'time', 'time_basis'})
+METADATA_CONTAINERS = frozenset({"time", "time_basis"})
 # Lists of names under these suffixes are content: drug names, test names, report names.
-NAME_LIST_SUFFIXES = ('names', 'tests', 'reports')
+NAME_LIST_SUFFIXES = ("names", "tests", "reports")
 # Every field of a note's sections is content, whatever its heading.
-CONTENT_CONTAINERS = frozenset({'sections'})
+CONTENT_CONTAINERS = frozenset({"sections"})
 
-IDENTIFIER = re.compile(r'https?://\S+|\b[A-Za-z]{0,6}[-_]?[0-9a-f]{10,}\b')
+IDENTIFIER = re.compile(r"https?://\S+|\b[A-Za-z]{0,6}[-_]?[0-9a-f]{10,}\b")
 WORD = re.compile(r"[A-Za-z0-9]+(?:['./\-][A-Za-z0-9]+)*")
-KINDS = ('dialogue', 'reading_prose', 'reading_draft', 'reading_chart', 'reading_rows', 'writing', 'dictation',
-         'editing', 'pull', 'lookup', 'entry', 'decision')
+KINDS = (
+    "dialogue",
+    "reading_prose",
+    "reading_draft",
+    "reading_chart",
+    "reading_rows",
+    "writing",
+    "dictation",
+    "editing",
+    "pull",
+    "lookup",
+    "entry",
+    "decision",
+)
 # A unit of a chart table record with at most this many words is a result row, read at a glance: a laboratory
 # value, one vital sign, a medication line. A longer unit is a narrative finding or comment, such as an
 # examination or ECG excerpt, and is read word by word.
 RESULT_ROW_WORDS = 12
 # Templates pull vital signs, examination findings and results from the chart into the Objective section
 # (soap_visit.render_note and its OBJECTIVE headings; emergency-v1 notes use the same four NOTE_HEADINGS as text).
-TEMPLATE_SECTIONS = frozenset({'Objective'})
+TEMPLATE_SECTIONS = frozenset({"Objective"})
 # A chart table shows a record's fields in its own order: emergency.chart_review_pages sorts them and moves the
 # fields that all rows share into common, so a laboratory row may read "mmol/L Lactate 2.1". A template pulls a
 # result in clinical order whatever the order of the columns. The fields that hold each part, by preference
 # (chart._OBS, handoff/ed_workup.py), are matched by the last part of a dotted field name.
-CLINICAL_ORDER = (('name', 'display', 'label', 'test'), ('value_raw', 'value', 'numeric_value_raw'),
-                  ('unit_raw', 'unit'), ('flag_raw', 'flag'))
-REFERENCE_RANGE = ('ref_range_lower', 'ref_range_upper')
+CLINICAL_ORDER = (
+    ("name", "display", "label", "test"),
+    ("value_raw", "value", "numeric_value_raw"),
+    ("unit_raw", "unit"),
+    ("flag_raw", "flag"),
+)
+REFERENCE_RANGE = ("ref_range_lower", "ref_range_upper")
 HEADINGS = {heading.casefold(): heading for heading in NOTE_HEADINGS}
-START = ''  # pairs with the first word of a text; WORD never matches an empty string
+START = ""  # pairs with the first word of a text; WORD never matches an empty string
 # The ED audit-log categories, by the kinds of physician work they hold. Audit logs count all time in a note,
 # reading a draft included, as documentation (Iscoe et al. 2024).
-AUDIT_LOG = {'documentation': ('reading_draft', 'writing', 'editing', 'pull'),
-             'record_review': ('reading_chart', 'reading_prose', 'reading_rows', 'lookup'),
-             'order_entry': ('entry',)}
-AUDIT_LOG_MEDIAN_MINUTES = {'documentation': 3.72, 'record_review': 1.05, 'order_entry': 0.60}
-AUDIT_LOG_SOURCE = 'Iscoe et al. 2024, JAMA Netw Open 7(8):e2427389; attending EHR time per encounter'
+AUDIT_LOG = {
+    "documentation": ("reading_draft", "writing", "editing", "pull"),
+    "record_review": ("reading_chart", "reading_prose", "reading_rows", "lookup"),
+    "order_entry": ("entry",),
+}
+AUDIT_LOG_MEDIAN_MINUTES = {"documentation": 3.72, "record_review": 1.05, "order_entry": 0.60}
+AUDIT_LOG_SOURCE = "Iscoe et al. 2024, JAMA Netw Open 7(8):e2427389; attending EHR time per encounter"
 # Documentation two ways, reported side by side: the audit-log category, which calibration uses, and the
 # physician's whole documentation effort, which adds dictation and is never calibrated. A brief or addendum
 # dictated to a tool is physician time that no audit log sees.
-DOCUMENTATION_MEASURES = ('documentation', 'documentation_with_dictation')
+DOCUMENTATION_MEASURES = ("documentation", "documentation_with_dictation")
 
 
 def count_words(text):
-    return len(WORD.findall(IDENTIFIER.sub(' ', text)))
+    return len(WORD.findall(IDENTIFIER.sub(" ", text)))
 
 
 def _tokens(text):
     """The words count_words counts, casefolded."""
-    return [word.casefold() for word in WORD.findall(IDENTIFIER.sub(' ', text))]
+    return [word.casefold() for word in WORD.findall(IDENTIFIER.sub(" ", text))]
 
 
 def bigrams(text):
@@ -189,7 +378,7 @@ def copy_rule(kind, items, *sources, template=()):
         new, total = new_words(text, *sources, *((template,) if section in TEMPLATE_SECTIONS else ()))
         typed += new
         pulls += total > 0 and 2 * (total - new) >= total
-    return Counter({kind: typed, 'pull': pulls})
+    return Counter({kind: typed, "pull": pulls})
 
 
 def _free_text(texts):
@@ -198,7 +387,7 @@ def _free_text(texts):
 
 
 def _normal(text):
-    return ' '.join(text.split()).casefold()
+    return " ".join(text.split()).casefold()
 
 
 def _readable(key, item, unknown, content=False):
@@ -211,12 +400,14 @@ def _readable(key, item, unknown, content=False):
     if not isinstance(item, str) or not item.strip():
         return None
     # Chart tables flatten nested fields with dots, e.g. time.recorded_offset_hours.
-    last = (key or '').rsplit('.', 1)[-1]
-    if key in METADATA_FIELDS or (last != key and (last in METADATA_FIELDS or key.split('.')[0] in METADATA_CONTAINERS)):
+    last = (key or "").rsplit(".", 1)[-1]
+    if key in METADATA_FIELDS or (
+        last != key and (last in METADATA_FIELDS or key.split(".")[0] in METADATA_CONTAINERS)
+    ):
         return None
-    if content or key in CONTENT_FIELDS or last in CONTENT_FIELDS or (key or '').endswith(NAME_LIST_SUFFIXES):
+    if content or key in CONTENT_FIELDS or last in CONTENT_FIELDS or (key or "").endswith(NAME_LIST_SUFFIXES):
         return item.strip()
-    if not (' ' in item.strip() and len(WORD.findall(item)) >= 2):
+    if not (" " in item.strip() and len(WORD.findall(item)) >= 2):
         return None
     unknown.add(key)
     return item.strip()
@@ -253,11 +444,11 @@ def _units(value, unknown, key=None, content=False, table=False):
     elif isinstance(value, dict):
         if key in METADATA_CONTAINERS and not content:
             return
-        if 'sections' in value and isinstance(value.get('text'), str):
+        if "sections" in value and isinstance(value.get("text"), str):
             # An emergency-v2 note holds its sections and their rendering as text (soap_visit.render_note). It is
             # read, written or edited once, by its sections.
-            value = {field: item for field, item in value.items() if field != 'text'}
-        if {'common', 'columns', 'rows'} <= set(value):
+            value = {field: item for field, item in value.items() if field != "text"}
+        if {"common", "columns", "rows"} <= set(value):
             # A chart table: one record per row, each with the fields the rows share.
             for record in table_records(value):
                 yield from _units(record, unknown, key, content, True)
@@ -266,16 +457,17 @@ def _units(value, unknown, key=None, content=False, table=False):
         row = []
         for field, item in value.items():
             if isinstance(item, (dict, list)):
-                yield from _units(item, unknown, field, inner or (field in CONTENT_CONTAINERS and _all_text(item)),
-                                  table)
+                yield from _units(
+                    item, unknown, field, inner or (field in CONTENT_CONTAINERS and _all_text(item)), table
+                )
                 continue
             text = _readable(field, item, unknown, inner)
-            if text and '\n' in text:
+            if text and "\n" in text:
                 yield from ((line, table) for line in _lines(text))
             elif text:
                 row.append(text)
         if row:
-            yield ' '.join(row), table
+            yield " ".join(row), table
     else:
         text = _readable(key, value, unknown, content)
         if text:
@@ -290,16 +482,16 @@ def clinical_rows(value):
         for item in value:
             yield from clinical_rows(item)
     elif isinstance(value, dict):
-        if {'common', 'columns', 'rows'} <= set(value):
+        if {"common", "columns", "rows"} <= set(value):
             for record in table_records(value):
                 fields = {}
                 for field, item in record.items():
                     if isinstance(item, (str, int, float)) and not isinstance(item, bool) and str(item).strip():
-                        fields.setdefault(field.rsplit('.', 1)[-1], str(item).strip())
-                parts = [next((fields[name] for name in names if name in fields), '') for names in CLINICAL_ORDER]
+                        fields.setdefault(field.rsplit(".", 1)[-1], str(item).strip())
+                parts = [next((fields[name] for name in names if name in fields), "") for names in CLINICAL_ORDER]
                 if parts[0] and parts[1]:
-                    parts.append('-'.join(fields[name] for name in REFERENCE_RANGE if name in fields))
-                    yield ' '.join(part for part in parts if part)
+                    parts.append("-".join(fields[name] for name in REFERENCE_RANGE if name in fields))
+                    yield " ".join(part for part in parts if part)
             return
         for item in value.values():
             yield from clinical_rows(item)
@@ -309,18 +501,18 @@ def note_items(content):
     """A note's written items as (section, text) pairs: one per list entry or line. A note written as free text
     is split into sections at its heading lines."""
     if isinstance(content, str):
-        content = {'text': content}
+        content = {"text": content}
     if not isinstance(content, dict):
         return
-    sections = content.get('sections')
+    sections = content.get("sections")
     if isinstance(sections, dict) and _all_text(sections):
         for section, value in sections.items():
             for text in text_units(value, set(), section, content=True):
                 yield section, text
-        content = {field: item for field, item in content.items() if field not in ('sections', 'text')}
+        content = {field: item for field, item in content.items() if field not in ("sections", "text")}
     section = None
     for text in text_units(content, set()):
-        section = HEADINGS.get(text.split(':', 1)[0].strip('#* ').casefold(), section)
+        section = HEADINGS.get(text.split(":", 1)[0].strip("#* ").casefold(), section)
         yield section, text
 
 
@@ -332,8 +524,8 @@ def note_renderings(value):
     """The lines of every emergency-v2 note's rendered text in a value. Whoever reads or writes the note has seen
     them, so a later view of the same note as text alone is not new reading."""
     if isinstance(value, dict):
-        if 'sections' in value and isinstance(value.get('text'), str):
-            yield from _lines(value['text'])
+        if "sections" in value and isinstance(value.get("text"), str):
+            yield from _lines(value["text"])
         for item in value.values():
             if isinstance(item, (dict, list)):
                 yield from note_renderings(item)
@@ -375,7 +567,7 @@ def _field_texts(value, field):
 def _participants(transcript):
     phases = defaultdict(set)
     for row in transcript:
-        phases[row.get('phase')].add(row.get('speaker_role'))
+        phases[row.get("phase")].add(row.get("speaker_role"))
     return phases
 
 
@@ -383,22 +575,21 @@ def _dialogue(transcript):
     """Words and turns per dialogue phase. A turn is a run of one speaker's consecutive utterances."""
     phases = {}
     previous = {}
-    for row in sorted(transcript, key=lambda r: r.get('sequence', 0)):
-        phase = row.get('phase')
-        item = phases.setdefault(phase, {'phase': phase, 'words': 0, 'turns': 0, 'utterances': 0,
-                                         'speakers': set()})
-        item['words'] += count_words(row.get('text') or '')
-        item['utterances'] += 1
-        item['speakers'].add(row.get('speaker_role'))
-        if previous.get(phase) != row.get('speaker_role'):
-            item['turns'] += 1
-        previous[phase] = row.get('speaker_role')
-    return [{**item, 'speakers': sorted(item['speakers'])} for item in phases.values()]
+    for row in sorted(transcript, key=lambda r: r.get("sequence", 0)):
+        phase = row.get("phase")
+        item = phases.setdefault(phase, {"phase": phase, "words": 0, "turns": 0, "utterances": 0, "speakers": set()})
+        item["words"] += count_words(row.get("text") or "")
+        item["utterances"] += 1
+        item["speakers"].add(row.get("speaker_role"))
+        if previous.get(phase) != row.get("speaker_role"):
+            item["turns"] += 1
+        previous[phase] = row.get("speaker_role")
+    return [{**item, "speakers": sorted(item["speakers"])} for item in phases.values()]
 
 
 def workload(run):
     """Quantities of human and AI work in one run, action by action."""
-    transcript = run.get('artifacts', {}).get('transcript') or []
+    transcript = run.get("artifacts", {}).get("transcript") or []
     participants = _participants(transcript)
     known = defaultdict(set)
     # Word pairs that a role may copy rather than type: its own earlier responses (own), counted per response so
@@ -409,31 +600,31 @@ def workload(run):
     actions = []
     last_prescribing, last_lookup, charged_lookups = {}, {}, defaultdict(set)
     for row in transcript:
-        for role in participants.get(row.get('phase'), ()):
-            known[role].add(_normal(row.get('text') or ''))
-    for call in sorted(run.get('calls') or [], key=lambda c: c.get('sequence', 0)):
-        role = call.get('role')
-        if call.get('status') != 'completed':
-            excluded[call.get('status') or 'unknown'] += 1
+        for role in participants.get(row.get("phase"), ()):
+            known[role].add(_normal(row.get("text") or ""))
+    for call in sorted(run.get("calls") or [], key=lambda c: c.get("sequence", 0)):
+        role = call.get("role")
+        if call.get("status") != "completed":
+            excluded[call.get("status") or "unknown"] += 1
             continue
-        observation = call.get('observation') or {}
-        response = call.get('response')
-        action = observation.get('action')
-        entry = {'sequence': call.get('sequence'), 'role': role, 'phase': call.get('phase'), 'action': action}
+        observation = call.get("observation") or {}
+        response = call.get("response")
+        action = observation.get("action")
+        entry = {"sequence": call.get("sequence"), "role": role, "phase": call.get("phase"), "action": action}
         if role in AI_ROLES:
-            entry.update(kind='ai', waited=role in WAITED_AI_ROLES)
+            entry.update(kind="ai", waited=role in WAITED_AI_ROLES)
             actions.append(entry)
             continue
         if role not in HUMAN_ROLES:
-            excluded['unknown_role'] += 1
+            excluded["unknown_role"] += 1
             continue
         quantities = Counter()
         seen = known[role]
-        lookup = observation.get('catalogue_lookup')
+        lookup = observation.get("catalogue_lookup")
         if action in PRESCRIBING_ACTIONS and isinstance(lookup, dict) and role in last_prescribing:
             # A decision is one role's propose or sign phase. Its lookup lists every name looked up so far in
             # that decision, so a changed list is a new lookup, and the next decision starts a new list.
-            decision = (role, call.get('phase'))
+            decision = (role, call.get("phase"))
             marker = json.dumps(lookup, sort_keys=True, ensure_ascii=False)
             if last_lookup.get(decision) != marker:
                 # The previous propose or sign call named drugs that had to be looked up: it was an
@@ -441,20 +632,20 @@ def workload(run):
                 # reason is charged once, at the signature that follows.
                 last_lookup[decision] = marker
                 attempt = actions[last_prescribing[role]]
-                if attempt['quantities'].get('entry'):
-                    names = lookup.get('looked_up_names')
+                if attempt["quantities"].get("entry"):
+                    names = lookup.get("looked_up_names")
                     names = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
                     # An attempt is charged only the names that its own lookup added to the list.
                     charged = charged_lookups[decision]
                     fresh = [n for n in dict.fromkeys(names) if n not in charged]
                     charged.update(names)
-                    attempt['quantities'].pop('writing', None)
-                    attempt['quantities'].pop('pull', None)
+                    attempt["quantities"].pop("writing", None)
+                    attempt["quantities"].pop("pull", None)
                     # Its text is written once, at the call that follows, so it is no source to copy from.
                     own[role] -= written.pop(last_prescribing[role], Counter())
-                    entries = attempt['quantities'].pop('entry')
-                    attempt['quantities']['lookup'] = attempt['quantities'].get('lookup', 0) + (len(fresh) or entries)
-                    attempt['attempt'] = True
+                    entries = attempt["quantities"].pop("entry")
+                    attempt["quantities"]["lookup"] = attempt["quantities"].get("lookup", 0) + (len(fresh) or entries)
+                    attempt["attempt"] = True
         for key, value in observation.items():
             if key in PROTOCOL_KEYS or key in INTERFACE_KEYS:
                 continue
@@ -463,16 +654,21 @@ def workload(run):
                 for row in rows:
                     if not isinstance(row, dict):
                         continue
-                    text = _normal(row.get('text') or '')
-                    if role in participants.get(row.get('phase'), ()) or not text or text in seen:
+                    text = _normal(row.get("text") or "")
+                    if role in participants.get(row.get("phase"), ()) or not text or text in seen:
                         continue
                     seen.add(text)
-                    quantities['reading_prose'] += count_words(row.get('text') or '')
+                    quantities["reading_prose"] += count_words(row.get("text") or "")
                 continue
             if key not in PROSE_KEYS and key not in CHART_KEYS:
                 unknown_keys.add(key)
-            kind = ('reading_draft' if (action, key) in DRAFT_KEYS
-                    else 'reading_prose' if key in PROSE_KEYS else 'reading_chart')
+            kind = (
+                "reading_draft"
+                if (action, key) in DRAFT_KEYS
+                else "reading_prose"
+                if key in PROSE_KEYS
+                else "reading_chart"
+            )
             if key in CHART_KEYS:
                 for text in clinical_rows(value):
                     normal = _normal(text)
@@ -489,43 +685,48 @@ def workload(run):
                     seen.add(normal)
                     words = count_words(unit)
                     if table and key in CHART_KEYS and 0 < words <= RESULT_ROW_WORDS:
-                        quantities['reading_rows'] += 1
+                        quantities["reading_rows"] += 1
                     else:
                         quantities[kind] += words
             seen.update(_normal(line) for line in note_renderings(value))
-        if role == 'patient':
+        if role == "patient":
             # The patient's time is the dialogue; reading its own memory is not work.
             quantities.clear()
         elif isinstance(response, dict):
-            quantities['decision'] += 1
-            reply = response.get('action')
+            quantities["decision"] += 1
+            reply = response.get("action")
             if reply in LOOKUP_ACTIONS:
-                queries = response.get('queries')
-                quantities['lookup'] += len(queries) if isinstance(queries, list) and queries else 1
-            elif action == 'document' and isinstance(response.get('content'), dict):
+                queries = response.get("queries")
+                quantities["lookup"] += len(queries) if isinstance(queries, list) and queries else 1
+            elif action == "document" and isinstance(response.get("content"), dict):
                 # A rewrite after a rejection is written over the returned draft.
-                quantities.update(revision('writing', observation.get('previous_draft'), response['content'],
-                                           own[role], chart[role]))
-            elif action == 'finalize_note' and response.get('decision') == 'revise':
-                quantities.update(revision('editing', observation.get('content'), response.get('content'),
-                                           own[role], chart[role]))
+                quantities.update(
+                    revision("writing", observation.get("previous_draft"), response["content"], own[role], chart[role])
+                )
+            elif action == "finalize_note" and response.get("decision") == "revise":
+                quantities.update(
+                    revision("editing", observation.get("content"), response.get("content"), own[role], chart[role])
+                )
             elif action in DICTATION_ACTIONS:
                 # Speaking again is not a copy: dictation counts every word.
-                quantities['dictation'] += _words_of(text_units(response.get('content') or {}, set()))
-            elif action == 'record_diagnosis' and isinstance(response.get('diagnoses'), list):
-                quantities['entry'] += len(response['diagnoses'])
-                texts = [response.get('assessment'), response.get('plan'),
-                         *_field_texts({k: v for k, v in response.items() if k != 'diagnoses'}, 'basis')]
-                quantities.update(copy_rule('writing', _free_text(texts), own[role]))
-            elif action in PRESCRIBING_ACTIONS and isinstance(response.get('medications'), list):
+                quantities["dictation"] += _words_of(text_units(response.get("content") or {}, set()))
+            elif action == "record_diagnosis" and isinstance(response.get("diagnoses"), list):
+                quantities["entry"] += len(response["diagnoses"])
+                texts = [
+                    response.get("assessment"),
+                    response.get("plan"),
+                    *_field_texts({k: v for k, v in response.items() if k != "diagnoses"}, "basis"),
+                ]
+                quantities.update(copy_rule("writing", _free_text(texts), own[role]))
+            elif action in PRESCRIBING_ACTIONS and isinstance(response.get("medications"), list):
                 # Per-drug rationales are a study construct that no hospital record keeps; only the
                 # disposition reason reaches the locked note.
-                quantities['entry'] += len(response['medications'])
-                disposition = response.get('disposition')
-                if isinstance(disposition, dict) and isinstance(disposition.get('reason'), str):
-                    quantities.update(copy_rule('writing', _free_text([disposition['reason']]), own[role]))
-            elif role == 'pharmacist' and isinstance(response.get('reason'), str):
-                quantities.update(copy_rule('writing', _free_text([response['reason']]), own[role]))
+                quantities["entry"] += len(response["medications"])
+                disposition = response.get("disposition")
+                if isinstance(disposition, dict) and isinstance(disposition.get("reason"), str):
+                    quantities.update(copy_rule("writing", _free_text([disposition["reason"]]), own[role]))
+            elif role == "pharmacist" and isinstance(response.get("reason"), str):
+                quantities.update(copy_rule("writing", _free_text([response["reason"]]), own[role]))
         if isinstance(response, (dict, list)):
             units = (*text_units(response, set()), *note_renderings(response))
             seen.update(_normal(u) for u in units)
@@ -533,23 +734,31 @@ def workload(run):
             own[role] += pairs
             if action in PRESCRIBING_ACTIONS:
                 written[len(actions)] = pairs
-        entry.update(kind='human', quantities={name: amount for name, amount in quantities.items() if amount})
-        if action in PRESCRIBING_ACTIONS and role != 'patient':
+        entry.update(kind="human", quantities={name: amount for name, amount in quantities.items() if amount})
+        if action in PRESCRIBING_ACTIONS and role != "patient":
             last_prescribing[role] = len(actions)
         actions.append(entry)
-    return {'run_id': run.get('run_id'), 'case_id': run.get('case_id'), 'group': run.get('group'),
-            'config_id': run.get('config_id'),
-            'scenario_design': run.get('scenario_design'), 'status': run.get('status'),
-            'prescribing_diagnosis': run.get('prescribing_diagnosis'), 'workflow': workflow_of(run),
-            'dialogue': _dialogue(transcript), 'actions': actions, 'excluded_calls': dict(excluded),
-            'unclassified': {'keys': sorted(unknown_keys), 'fields': sorted(unknown_fields)},
-            'default_timing': default_timing(run)}
+    return {
+        "run_id": run.get("run_id"),
+        "case_id": run.get("case_id"),
+        "group": run.get("group"),
+        "config_id": run.get("config_id"),
+        "scenario_design": run.get("scenario_design"),
+        "status": run.get("status"),
+        "prescribing_diagnosis": run.get("prescribing_diagnosis"),
+        "workflow": workflow_of(run),
+        "dialogue": _dialogue(transcript),
+        "actions": actions,
+        "excluded_calls": dict(excluded),
+        "unclassified": {"keys": sorted(unknown_keys), "fields": sorted(unknown_fields)},
+        "default_timing": default_timing(run),
+    }
 
 
 def workflow_of(run):
-    conditions = run.get('conditions') or {}
+    conditions = run.get("conditions") or {}
     try:
-        return tuple(conditions[task]['workflow'] for task in WORKFLOWS)
+        return tuple(conditions[task]["workflow"] for task in WORKFLOWS)
     except (KeyError, TypeError):
         return None
 
@@ -557,51 +766,53 @@ def workflow_of(run):
 def default_timing(run):
     """Seconds charged by the emergency-v1 constants (clinical.DEFAULT_TIMING), by role."""
     totals = Counter()
-    for activity in run.get('activities') or []:
-        totals[activity['role']] += activity['active_seconds']
+    for activity in run.get("activities") or []:
+        totals[activity["role"]] += activity["active_seconds"]
     return dict(totals)
 
 
-DEFAULT_PARAMETERS = CONFIG_DIR / 'timing_parameters.json'
+DEFAULT_PARAMETERS = CONFIG_DIR / "timing_parameters.json"
 
 
 def load_parameters(path):
     data = json.loads(Path(path).read_bytes())
-    params = data['parameters']
+    params = data["parameters"]
     # Earlier parameter files predate the row and pull quantities in v1.2.
-    if any(name not in params for name in ('result_row_seconds', 'template_pull_seconds')):
-        defaults = json.loads(DEFAULT_PARAMETERS.read_bytes())['parameters']
-        for name in ('result_row_seconds', 'template_pull_seconds'):
+    if any(name not in params for name in ("result_row_seconds", "template_pull_seconds")):
+        defaults = json.loads(DEFAULT_PARAMETERS.read_bytes())["parameters"]
+        for name in ("result_row_seconds", "template_pull_seconds"):
             params.setdefault(name, defaults[name])
     for name, spec in params.items():
-        if not spec['low'] <= spec['value'] <= spec['high']:
-            raise ValueError(f'{name}: value outside its range')
+        if not spec["low"] <= spec["value"] <= spec["high"]:
+            raise ValueError(f"{name}: value outside its range")
     return data
 
 
 def central(parameters):
-    return {name: spec['value'] for name, spec in parameters['parameters'].items()}
+    return {name: spec["value"] for name, spec in parameters["parameters"].items()}
 
 
 def draw(parameters, rng):
-    return {name: rng.triangular(spec['low'], spec['high'], spec['value'])
-            for name, spec in parameters['parameters'].items()}
+    return {
+        name: rng.triangular(spec["low"], spec["high"], spec["value"])
+        for name, spec in parameters["parameters"].items()
+    }
 
 
 def seconds_of(kind, amount, p):
     """Seconds for one quantity of human work."""
     return {
-        'reading_prose': amount * 60 / p['prose_reading_words_per_minute'],
-        'reading_draft': amount * 60 / p['prose_reading_words_per_minute'],
-        'reading_chart': amount * 60 / p['chart_reading_words_per_minute'],
-        'reading_rows': amount * p['result_row_seconds'],
-        'writing': amount * 60 / p['writing_words_per_minute'],
-        'editing': amount * 60 / p['writing_words_per_minute'],
-        'pull': amount * p['template_pull_seconds'],
-        'dictation': amount * 60 / p['monologue_words_per_minute'],
-        'lookup': amount * p['lookup_seconds'],
-        'entry': amount * p['entry_seconds'],
-        'decision': amount * p['decision_seconds'],
+        "reading_prose": amount * 60 / p["prose_reading_words_per_minute"],
+        "reading_draft": amount * 60 / p["prose_reading_words_per_minute"],
+        "reading_chart": amount * 60 / p["chart_reading_words_per_minute"],
+        "reading_rows": amount * p["result_row_seconds"],
+        "writing": amount * 60 / p["writing_words_per_minute"],
+        "editing": amount * 60 / p["writing_words_per_minute"],
+        "pull": amount * p["template_pull_seconds"],
+        "dictation": amount * 60 / p["monologue_words_per_minute"],
+        "lookup": amount * p["lookup_seconds"],
+        "entry": amount * p["entry_seconds"],
+        "decision": amount * p["decision_seconds"],
     }[kind]
 
 
@@ -612,14 +823,14 @@ def price(load, p, *, timeline=False):
     patient = 0.0
     waiting = 0.0
     entries = []
-    dialogue = {item['phase']: item for item in load['dialogue']}
+    dialogue = {item["phase"]: item for item in load["dialogue"]}
     placed = set()
     clock = 0.0
 
     def add(entry, seconds):
         nonlocal clock
         if timeline:
-            entries.append({**entry, 'start': round(clock, 2), 'end': round(clock + seconds, 2)})
+            entries.append({**entry, "start": round(clock, 2), "end": round(clock + seconds, 2)})
         clock += seconds
 
     def place_dialogue(phase):
@@ -628,71 +839,112 @@ def price(load, p, *, timeline=False):
         if item is None or phase in placed:
             return
         placed.add(phase)
-        seconds = item['words'] * p['dialogue_seconds_per_word'] + item['turns'] * p['dialogue_seconds_per_turn']
-        if 'doctor' in item['speakers']:
-            physician['dialogue'] += seconds
-        if 'patient' in item['speakers']:
+        seconds = item["words"] * p["dialogue_seconds_per_word"] + item["turns"] * p["dialogue_seconds_per_turn"]
+        if "doctor" in item["speakers"]:
+            physician["dialogue"] += seconds
+        if "patient" in item["speakers"]:
             patient += seconds
-        add({'kind': 'dialogue', 'phase': phase, 'actors': [r for r in item['speakers'] if r in HUMAN_ROLES],
-             'words': item['words'], 'turns': item['turns']}, seconds)
+        add(
+            {
+                "kind": "dialogue",
+                "phase": phase,
+                "actors": [r for r in item["speakers"] if r in HUMAN_ROLES],
+                "words": item["words"],
+                "turns": item["turns"],
+            },
+            seconds,
+        )
 
-    for action in load['actions']:
-        place_dialogue(action['phase'])
-        if action['kind'] == 'ai':
-            seconds = p['ai_latency_seconds']
-            if action['waited']:
+    for action in load["actions"]:
+        place_dialogue(action["phase"])
+        if action["kind"] == "ai":
+            seconds = p["ai_latency_seconds"]
+            if action["waited"]:
                 waiting += seconds
-            add({'kind': 'ai', 'role': action['role'], 'action': action['action'], 'sequence': action['sequence'],
-                 'physician_waits': action['waited']}, seconds)
+            add(
+                {
+                    "kind": "ai",
+                    "role": action["role"],
+                    "action": action["action"],
+                    "sequence": action["sequence"],
+                    "physician_waits": action["waited"],
+                },
+                seconds,
+            )
             continue
-        if action['role'] == 'patient':
+        if action["role"] == "patient":
             continue
-        target = physician if action['role'] == 'doctor' else pharmacist
+        target = physician if action["role"] == "doctor" else pharmacist
         seconds = 0.0
-        for kind, amount in action['quantities'].items():
+        for kind, amount in action["quantities"].items():
             spent = seconds_of(kind, amount, p)
             target[kind] += spent
             seconds += spent
-        add({'kind': 'human', 'role': action['role'], 'action': action['action'], 'sequence': action['sequence'],
-             'quantities': action['quantities']}, seconds)
+        add(
+            {
+                "kind": "human",
+                "role": action["role"],
+                "action": action["action"],
+                "sequence": action["sequence"],
+                "quantities": action["quantities"],
+            },
+            seconds,
+        )
     for phase in dialogue:
         place_dialogue(phase)
     audit = {category: sum(physician[kind] for kind in kinds) for category, kinds in AUDIT_LOG.items()}
     result = {
-        'physician_active_seconds': sum(physician.values()),
-        'physician_seconds_by_kind': {kind: physician.get(kind, 0.0) for kind in KINDS},
-        'physician_waiting_ai_seconds': waiting,
-        'patient_seconds': patient,
-        'pharmacist_seconds': sum(pharmacist.values()),
-        'elapsed_seconds': clock,
-        'audit_log_proxy_seconds': audit,
-        'documentation_with_dictation_seconds': audit['documentation'] + physician['dictation'],
+        "physician_active_seconds": sum(physician.values()),
+        "physician_seconds_by_kind": {kind: physician.get(kind, 0.0) for kind in KINDS},
+        "physician_waiting_ai_seconds": waiting,
+        "patient_seconds": patient,
+        "pharmacist_seconds": sum(pharmacist.values()),
+        "elapsed_seconds": clock,
+        "audit_log_proxy_seconds": audit,
+        "documentation_with_dictation_seconds": audit["documentation"] + physician["dictation"],
     }
     if timeline:
-        result['timeline'] = entries
+        result["timeline"] = entries
     return result
 
 
 def quantities(load):
     totals = Counter()
-    for action in load['actions']:
-        if action['kind'] == 'human' and action['role'] == 'doctor':
-            totals.update(action['quantities'])
-    return {**{kind: totals.get(kind, 0) for kind in KINDS if kind != 'dialogue'},
-            'dialogue_words': sum(d['words'] for d in load['dialogue'] if 'doctor' in d['speakers']),
-            'dialogue_turns': sum(d['turns'] for d in load['dialogue'] if 'doctor' in d['speakers']),
-            'ai_calls': sum(a['kind'] == 'ai' for a in load['actions'])}
+    for action in load["actions"]:
+        if action["kind"] == "human" and action["role"] == "doctor":
+            totals.update(action["quantities"])
+    return {
+        **{kind: totals.get(kind, 0) for kind in KINDS if kind != "dialogue"},
+        "dialogue_words": sum(d["words"] for d in load["dialogue"] if "doctor" in d["speakers"]),
+        "dialogue_turns": sum(d["turns"] for d in load["dialogue"] if "doctor" in d["speakers"]),
+        "ai_calls": sum(a["kind"] == "ai" for a in load["actions"]),
+    }
 
 
 def summarize(load, parameters):
     p = central(parameters)
     priced = price(load, p, timeline=True)
-    return {key: load[key] for key in ('run_id', 'case_id', 'group', 'config_id', 'scenario_design', 'status',
-                                       'prescribing_diagnosis', 'excluded_calls', 'unclassified',
-                                       'default_timing')} | {
-        'workflow': list(load['workflow']) if load['workflow'] else None,
-        'timing_source': TIMING_SOURCE, 'reconstruction': VERSION,
-        'physician_quantities': quantities(load), **priced}
+    return {
+        key: load[key]
+        for key in (
+            "run_id",
+            "case_id",
+            "group",
+            "config_id",
+            "scenario_design",
+            "status",
+            "prescribing_diagnosis",
+            "excluded_calls",
+            "unclassified",
+            "default_timing",
+        )
+    } | {
+        "workflow": list(load["workflow"]) if load["workflow"] else None,
+        "timing_source": TIMING_SOURCE,
+        "reconstruction": VERSION,
+        "physician_quantities": quantities(load),
+        **priced,
+    }
 
 
 def _quantile(values, q):
@@ -701,24 +953,27 @@ def _quantile(values, q):
 
 
 def _contrast_rates(p):
-    rates = {kind: seconds_of(kind, 1, p) for kind in KINDS if kind != 'dialogue'}
-    return {**rates, 'dialogue_words': p['dialogue_seconds_per_word'], 'dialogue_turns': p['dialogue_seconds_per_turn']}
+    rates = {kind: seconds_of(kind, 1, p) for kind in KINDS if kind != "dialogue"}
+    return {**rates, "dialogue_words": p["dialogue_seconds_per_word"], "dialogue_turns": p["dialogue_seconds_per_turn"]}
 
 
 def _contrast_seconds(amounts, rates):
     """Price a mean within-case difference in physician quantities under one shared draw."""
     spent = {kind: value * rates[kind] for kind, value in amounts.items()}
-    documentation = sum(spent[kind] for kind in AUDIT_LOG['documentation'])
-    return sum(spent.values()), documentation, documentation + spent['dictation']
+    documentation = sum(spent[kind] for kind in AUDIT_LOG["documentation"])
+    return sum(spent.values()), documentation, documentation + spent["dictation"]
 
 
 def _spread(difference, draws):
     """A contrast's central difference, its 95% interval over the draws and the share of draws with its sign."""
     sign = (difference > 0) - (difference < 0)
-    return {'reconstructed_seconds': round(difference, 2),
-            'interval_95': [round(_quantile(draws, 0.025), 2), round(_quantile(draws, 0.975), 2)] if draws else None,
-            'share_of_draws_with_same_sign': round(
-                sum(((x > 0) - (x < 0)) == sign for x in draws) / len(draws), 3) if draws else None}
+    return {
+        "reconstructed_seconds": round(difference, 2),
+        "interval_95": [round(_quantile(draws, 0.025), 2), round(_quantile(draws, 0.975), 2)] if draws else None,
+        "share_of_draws_with_same_sign": round(sum(((x > 0) - (x < 0)) == sign for x in draws) / len(draws), 3)
+        if draws
+        else None,
+    }
 
 
 def contrasts(loads, parameters, *, draws=1000, seed=0):
@@ -733,16 +988,17 @@ def contrasts(loads, parameters, *, draws=1000, seed=0):
     groups = defaultdict(dict)
     strata = {}
     for load in loads:
-        if load['status'] == 'completed' and load['workflow']:
-            key = (load['case_id'], load['scenario_design'], load['prescribing_diagnosis'])
-            groups[key][load['workflow']] = load
-            strata[key] = load.get('group')
+        if load["status"] == "completed" and load["workflow"]:
+            key = (load["case_id"], load["scenario_design"], load["prescribing_diagnosis"])
+            groups[key][load["workflow"]] = load
+            strata[key] = load.get("group")
     rng = random.Random(seed)
     rates = [_contrast_rates(central(parameters))] + [_contrast_rates(draw(parameters, rng)) for _ in range(draws)]
     case_keys = sorted(groups, key=str)
     amounts = {key: {wf: quantities(load) for wf, load in groups[key].items()} for key in case_keys}
-    default = {key: {wf: load['default_timing'].get('doctor', 0.0) for wf, load in groups[key].items()}
-               for key in case_keys}
+    default = {
+        key: {wf: load["default_timing"].get("doctor", 0.0) for wf, load in groups[key].items()} for key in case_keys
+    }
     tasks = list(WORKFLOWS)
     results = []
     for index, task in enumerate(tasks):
@@ -756,7 +1012,7 @@ def contrasts(loads, parameters, *, draws=1000, seed=0):
                     for wf in runs:
                         if wf[index] != levels[a]:
                             continue
-                        other = wf[:index] + (levels[b],) + wf[index + 1:]
+                        other = wf[:index] + (levels[b],) + wf[index + 1 :]
                         if other in runs:
                             pairs.append((wf, other))
                     if pairs:
@@ -770,9 +1026,13 @@ def contrasts(loads, parameters, *, draws=1000, seed=0):
 
                 # Seconds are linear in quantities for a fixed draw. Pair the quantities once, then
                 # average within cases before pricing. This avoids replaying 2,700 traces for every draw.
-                deltas = {key: {kind: statistics.fmean(amounts[key][o][kind] - amounts[key][w][kind]
-                                                       for w, o in per_case[key]) for kind in rates[0]}
-                          for key in cases}
+                deltas = {
+                    key: {
+                        kind: statistics.fmean(amounts[key][o][kind] - amounts[key][w][kind] for w, o in per_case[key])
+                        for kind in rates[0]
+                    }
+                    for key in cases
+                }
 
                 def mean_quantities(sample):
                     return {kind: statistics.fmean(deltas[k][kind] for k in sample) for kind in rates[0]}
@@ -788,27 +1048,33 @@ def contrasts(loads, parameters, *, draws=1000, seed=0):
                 for rate in rates[1:]:
                     sampled = central_quantities
                     if resample:
-                        sampled = mean_quantities([rng.choice(members) for members in by_stratum.values()
-                                                   for _ in members])
+                        sampled = mean_quantities(
+                            [rng.choice(members) for members in by_stratum.values() for _ in members]
+                        )
                     diffs.append(_contrast_seconds(sampled, rate))
                 spreads = [_spread(central, [x[m] for x in diffs]) for m, central in enumerate(central_diffs)]
                 sign = (central_diffs[0] > 0) - (central_diffs[0] < 0)
                 default_sign = (default_diff > 0) - (default_diff < 0)
-                results.append({
-                    'factor': task, 'from': levels[a], 'to': levels[b], 'cases': len(cases),
-                    'pairs': sum(len(v) for v in per_case.values()),
-                    'default_timing_seconds': round(default_diff, 2),
-                    **spreads[0],
-                    'sign_agrees_with_default_timing': sign == default_sign,
-                    'uncertainty': 'parameters_and_cases_within_groups' if resample else 'parameters_only',
-                    'documentation_measures': dict(zip(DOCUMENTATION_MEASURES, spreads[1:])),
-                })
-    return {'draws': draws, 'seed': seed, 'contrasts': results}
+                results.append(
+                    {
+                        "factor": task,
+                        "from": levels[a],
+                        "to": levels[b],
+                        "cases": len(cases),
+                        "pairs": sum(len(v) for v in per_case.values()),
+                        "default_timing_seconds": round(default_diff, 2),
+                        **spreads[0],
+                        "sign_agrees_with_default_timing": sign == default_sign,
+                        "uncertainty": "parameters_and_cases_within_groups" if resample else "parameters_only",
+                        "documentation_measures": dict(zip(DOCUMENTATION_MEASURES, spreads[1:])),
+                    }
+                )
+    return {"draws": draws, "seed": seed, "contrasts": results}
 
 
 def _baseline(runs):
     """The completed runs, loads or summaries, of the unassisted workflow A1-B1-C1."""
-    return [r for r in runs if r['workflow'] and set(r['workflow']) <= BASELINES and r['status'] == 'completed']
+    return [r for r in runs if r["workflow"] and set(r["workflow"]) <= BASELINES and r["status"] == "completed"]
 
 
 def baseline_calibration(summaries):
@@ -818,14 +1084,16 @@ def baseline_calibration(summaries):
     if not baseline:
         return None
     return {
-        'runs': len(baseline),
-        'reconstructed_median_minutes': {
-            key: round(statistics.median(s['audit_log_proxy_seconds'][key] for s in baseline) / 60, 2)
-            for key in AUDIT_LOG},
-        'documentation_with_dictation_median_minutes': round(
-            statistics.median(s['documentation_with_dictation_seconds'] for s in baseline) / 60, 2),
-        'audit_log_median_minutes': dict(AUDIT_LOG_MEDIAN_MINUTES),
-        'audit_log_source': AUDIT_LOG_SOURCE,
+        "runs": len(baseline),
+        "reconstructed_median_minutes": {
+            key: round(statistics.median(s["audit_log_proxy_seconds"][key] for s in baseline) / 60, 2)
+            for key in AUDIT_LOG
+        },
+        "documentation_with_dictation_median_minutes": round(
+            statistics.median(s["documentation_with_dictation_seconds"] for s in baseline) / 60, 2
+        ),
+        "audit_log_median_minutes": dict(AUDIT_LOG_MEDIAN_MINUTES),
+        "audit_log_source": AUDIT_LOG_SOURCE,
     }
 
 
@@ -860,77 +1128,102 @@ def calibrate(loads, parameters, targets=AUDIT_LOG_MEDIAN_MINUTES):
     baseline = [quantities(load) for load in _baseline(loads)]
     if not baseline:
         return None
-    specs, p = parameters['parameters'], central(parameters)
+    specs, p = parameters["parameters"], central(parameters)
 
     def minutes(category, values):
-        return statistics.median(sum(seconds_of(kind, totals[kind], values) for kind in AUDIT_LOG[category])
-                                 for totals in baseline) / 60
+        return (
+            statistics.median(
+                sum(seconds_of(kind, totals[kind], values) for kind in AUDIT_LOG[category]) for totals in baseline
+            )
+            / 60
+        )
 
     def span(name):
-        return specs[name]['low'], specs[name]['high']
+        return specs[name]["low"], specs[name]["high"]
 
     values, fitted = dict(p), {}
 
     def fit(category, scaled, low, high):
         x, clipped = _bisect(lambda x: minutes(category, {**p, **scaled(x)}), low, high, targets[category])
         for name, value in scaled(x).items():
-            values[name] = min(max(float(f'{value:.6g}'), specs[name]['low']), specs[name]['high'])
-            fitted[name] = {'value': values[name], 'clipped': clipped, 'category': category}
-        return float(f'{x:.6g}')
+            values[name] = min(max(float(f"{value:.6g}"), specs[name]["low"]), specs[name]["high"])
+            fitted[name] = {"value": values[name], "clipped": clipped, "category": category}
+        return float(f"{x:.6g}")
 
-    fit('documentation', lambda x: {'writing_words_per_minute': x}, *span('writing_words_per_minute'))
-    chart, row = p['chart_reading_words_per_minute'], p['result_row_seconds']
-    (chart_low, chart_high), (row_low, row_high) = span('chart_reading_words_per_minute'), span('result_row_seconds')
-    factor = fit('record_review',
-                 lambda k: {'chart_reading_words_per_minute': chart * k, 'result_row_seconds': row / k},
-                 max(chart_low / chart, row / row_high), min(chart_high / chart, row / row_low))
-    fit('order_entry', lambda x: {'entry_seconds': x}, *span('entry_seconds'))
-    return {'runs': len(baseline), 'fitted': fitted, 'record_review_factor': factor,
-            'median_minutes': {category: round(minutes(category, values), 4) for category in AUDIT_LOG},
-            'target_minutes': {category: targets[category] for category in AUDIT_LOG},
-            'target_source': AUDIT_LOG_SOURCE}
+    fit("documentation", lambda x: {"writing_words_per_minute": x}, *span("writing_words_per_minute"))
+    chart, row = p["chart_reading_words_per_minute"], p["result_row_seconds"]
+    (chart_low, chart_high), (row_low, row_high) = span("chart_reading_words_per_minute"), span("result_row_seconds")
+    factor = fit(
+        "record_review",
+        lambda k: {"chart_reading_words_per_minute": chart * k, "result_row_seconds": row / k},
+        max(chart_low / chart, row / row_high),
+        min(chart_high / chart, row / row_low),
+    )
+    fit("order_entry", lambda x: {"entry_seconds": x}, *span("entry_seconds"))
+    return {
+        "runs": len(baseline),
+        "fitted": fitted,
+        "record_review_factor": factor,
+        "median_minutes": {category: round(minutes(category, values), 4) for category in AUDIT_LOG},
+        "target_minutes": {category: targets[category] for category in AUDIT_LOG},
+        "target_source": AUDIT_LOG_SOURCE,
+    }
 
 
 def fitted_parameters(parameters, calibration):
     """The parameter file with the fitted values, each within its range, and a record of the fit."""
     data = json.loads(json.dumps(parameters))
-    for name, fit in calibration['fitted'].items():
-        data['parameters'][name].update(value=fit['value'], status='calibrated')
-    data['calibration'] = {'reconstruction': VERSION, **calibration}
+    for name, fit in calibration["fitted"].items():
+        data["parameters"][name].update(value=fit["value"], status="calibrated")
+    data["calibration"] = {"reconstruction": VERSION, **calibration}
     return data
 
 
 def run_files(paths):
     for path in map(Path, paths):
         if path.is_dir():
-            yield from sorted({*path.rglob('run.json'), *path.rglob('*.run.json')})
+            yield from sorted({*path.rglob("run.json"), *path.rglob("*.run.json")})
         else:
             yield path
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('runs', nargs='+', help='run.json files or folders, or terminal batch directories with --final-batches')
-    parser.add_argument('--partition-plan', type=Path, help='Frozen native plan for cross-endpoint final batches')
-    parser.add_argument('--final-batches', action='store_true',
-                        help='follow recovery plans from the last closed batch of each completed part')
-    parser.add_argument('--parameters', default=DEFAULT_PARAMETERS)
-    parser.add_argument('--draws', type=int, default=1000)
-    parser.add_argument('--seed', type=int, default=0)
-    parser.add_argument('--output', type=Path, help='write timelines and contrasts with the supplied parameters, or the newly fitted values with --calibrate')
-    parser.add_argument('--calibrate', type=Path, metavar='FITTED',
-                        help='fit the calibration parameters on the A1-B1-C1 runs and write them as a parameter file')
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "runs", nargs="+", help="run.json files or folders, or terminal batch directories with --final-batches"
+    )
+    parser.add_argument("--partition-plan", type=Path, help="Frozen native plan for cross-endpoint final batches")
+    parser.add_argument(
+        "--final-batches",
+        action="store_true",
+        help="follow recovery plans from the last closed batch of each completed part",
+    )
+    parser.add_argument("--parameters", default=DEFAULT_PARAMETERS)
+    parser.add_argument("--draws", type=int, default=1000)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="write timelines and contrasts with the supplied parameters, or the newly fitted values with --calibrate",
+    )
+    parser.add_argument(
+        "--calibrate",
+        type=Path,
+        metavar="FITTED",
+        help="fit the calibration parameters on the A1-B1-C1 runs and write them as a parameter file",
+    )
     args = parser.parse_args(argv)
     if args.output is None and args.calibrate is None:
-        parser.error('give --output, --calibrate or both')
+        parser.error("give --output, --calibrate or both")
     parameters = load_parameters(args.parameters)
     if args.calibrate and args.output and args.calibrate.resolve() == args.output.resolve():
-        parser.error('--calibrate and --output need distinct files')
+        parser.error("--calibrate and --output need distinct files")
     if args.partition_plan and not args.final_batches:
-        parser.error('--partition-plan requires --final-batches')
+        parser.error("--partition-plan requires --final-batches")
     if args.final_batches:
         from twinhospital.handoff.timeline_inputs import final_runs
         from twinhospital.linked.native_partition import NativePartitionPlan
+
         coverage = Counter()
         plan = NativePartitionPlan(args.partition_plan) if args.partition_plan else None
         runs = final_runs(args.runs, coverage, plan)
@@ -938,34 +1231,41 @@ def main(argv=None):
         runs = (json.loads(path.read_bytes()) for path in run_files(args.runs))
     loads, seen = [], set()
     for run in runs:
-        if run.get('run_id') in seen:
+        if run.get("run_id") in seen:
             continue
-        seen.add(run.get('run_id'))
+        seen.add(run.get("run_id"))
         loads.append(workload(run))
     calibration = None
     if args.calibrate:
         calibration = calibrate(loads, parameters)
         if calibration is None:
-            parser.error('no completed A1-B1-C1 run to calibrate on')
+            parser.error("no completed A1-B1-C1 run to calibrate on")
         parameters = fitted_parameters(parameters, calibration)
-        args.calibrate.write_text(json.dumps(parameters, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        print(json.dumps({'calibration': calibration}, indent=1))
+        args.calibrate.write_text(json.dumps(parameters, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"calibration": calibration}, indent=1))
         if args.output is None:
             return calibration
     summaries = [summarize(load, parameters) for load in loads]
-    result = {'reconstruction': VERSION, 'parameters': parameters, 'runs': summaries,
-              'baseline_calibration': baseline_calibration(summaries),
-              **contrasts(loads, parameters, draws=args.draws, seed=args.seed)}
+    result = {
+        "reconstruction": VERSION,
+        "parameters": parameters,
+        "runs": summaries,
+        "baseline_calibration": baseline_calibration(summaries),
+        **contrasts(loads, parameters, draws=args.draws, seed=args.seed),
+    }
     if calibration:
-        result['calibration'] = calibration
+        result["calibration"] = calibration
     if args.final_batches:
-        result['final_batch_coverage'] = dict(coverage)
-    args.output.write_text(json.dumps(result, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
-    unclassified = sorted({k for s in summaries for k in s['unclassified']['keys']})
-    print(json.dumps({'runs': len(summaries), 'contrasts': len(result['contrasts']),
-                      'unclassified_keys': unclassified}, indent=1))
+        result["final_batch_coverage"] = dict(coverage)
+    args.output.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    unclassified = sorted({k for s in summaries for k in s["unclassified"]["keys"]})
+    print(
+        json.dumps(
+            {"runs": len(summaries), "contrasts": len(result["contrasts"]), "unclassified_keys": unclassified}, indent=1
+        )
+    )
     return result
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

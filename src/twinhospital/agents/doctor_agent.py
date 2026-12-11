@@ -1,7 +1,14 @@
 """Treating physician for consultation, prescribing and documentation."""
 
-from twinhospital.agents.base_agent import (BaseAgent, DOSE_HISTORY, SOAP_DESIGNS, HISTORY_SUMMARY, NOTE_EVIDENCE,
-                         PRESCRIPTION_REVIEW, SOAP_NOTE_ORDER)
+from twinhospital.agents.base_agent import (
+    BaseAgent,
+    DOSE_HISTORY,
+    SOAP_DESIGNS,
+    HISTORY_SUMMARY,
+    NOTE_EVIDENCE,
+    PRESCRIPTION_REVIEW,
+    SOAP_NOTE_ORDER,
+)
 
 PHYSICIAN_DECISIONS = (
     "A direct consultation has no preconsultation handoff. For prepare_consultation, read the supplied "
@@ -127,9 +134,8 @@ PENDING_CARE = (
 
 
 class DoctorAgent(BaseAgent):
-    role = 'doctor'
+    role = "doctor"
     instructions = (
-        HISTORY_SUMMARY + DOSE_HISTORY + PHYSICIAN_DECISIONS
-        + PRESCRIPTION_REVIEW + PENDING_CARE + NOTE_EVIDENCE
+        HISTORY_SUMMARY + DOSE_HISTORY + PHYSICIAN_DECISIONS + PRESCRIPTION_REVIEW + PENDING_CARE + NOTE_EVIDENCE
     )
     design_instructions = dict.fromkeys(SOAP_DESIGNS, SOAP_NOTE_ORDER)

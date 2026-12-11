@@ -1,7 +1,14 @@
 """Optional AI assistance for intake, prescribing and note drafting."""
 
-from twinhospital.agents.base_agent import (BaseAgent, DOSE_HISTORY, SOAP_DESIGNS, HISTORY_SUMMARY, NOTE_EVIDENCE,
-                         PRESCRIPTION_REVIEW, SOAP_NOTE_ORDER)
+from twinhospital.agents.base_agent import (
+    BaseAgent,
+    DOSE_HISTORY,
+    SOAP_DESIGNS,
+    HISTORY_SUMMARY,
+    NOTE_EVIDENCE,
+    PRESCRIPTION_REVIEW,
+    SOAP_NOTE_ORDER,
+)
 
 INTAKE_INSTRUCTIONS = (
     "Start with a short open question, then group related follow-up questions. "
@@ -28,16 +35,16 @@ DRAFTING_INSTRUCTIONS = (
 
 
 class IntakeTool(BaseAgent):
-    role = 'preconsult_ai'
+    role = "preconsult_ai"
     instructions = HISTORY_SUMMARY + INTAKE_INSTRUCTIONS
 
 
 class PrescriptionTool(BaseAgent):
-    role = 'rx_ai'
+    role = "rx_ai"
     instructions = DOSE_HISTORY + PRESCRIPTION_REVIEW
 
 
 class DocumentationTool(BaseAgent):
-    role = 'scribe'
+    role = "scribe"
     instructions = DRAFTING_INSTRUCTIONS + NOTE_EVIDENCE
     design_instructions = dict.fromkeys(SOAP_DESIGNS, SOAP_NOTE_ORDER)
