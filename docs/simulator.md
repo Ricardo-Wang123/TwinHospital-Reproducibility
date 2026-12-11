@@ -2,7 +2,7 @@
 
 The simulator runs each visit as a sequence of decisions by the patient, physician, and pharmacist. The frozen case determines what each role can see. The hospital adapter submits clinical actions to OpenHIS and reads the resulting records. [Case format](../data/README.md) · [OpenHIS backend and interfaces](../openhis/README.md)
 
-[Run an experiment](#run-an-experiment) · [Configuration templates](../src/twinhospital/config/)
+[Run an experiment](#run-an-experiment) · [Configuration templates](../src/twinhospital/config/) · [v3 病例、角色输入输出与病历核验（中文）](emergency-v3-case-and-verifier.zh-CN.md)
 
 ## Clinical roles
 
@@ -297,7 +297,7 @@ uv run python -m "$W" events --selection selection.private.json --case CASE --ou
 uv run python -m "$W" render --events replay-events.private.json --output private/ward-replay/replay.html
 ```
 
-- `events` keeps role actions and decisions, OpenHIS operations with their readback flags, visit markers and the disposition category. It keeps no dialogue or note text.
+- `events` keeps role actions and decisions, OpenHIS operations with their readback flags, visit markers and the disposition category. For each pharmacist return, the event card compares the exact catalogue names in the returned version and the doctor's next signed version. It lists additions and removals or reports that the names match. Older event files without this comparison show a missing-data message. Regenerate them with `events` to include the changes.
 - `render` refuses a flow that misses or repeats a visit stage, runs its stages out of order or has an OpenHIS write that was not read back. `--record-page URL` links each step to `URL#flow/WORKFLOW/STAGE`.
 - The page is one self-contained file that makes no network requests. It is derived from the runs, so keep it in the authorized environment and never publish it.
 

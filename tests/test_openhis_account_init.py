@@ -117,7 +117,7 @@ def finish(proc):
     assert proc.exitcode == 0
 
 
-def test_simultaneous_first_projects_wait_for_whole_provision_then_run_in_parallel(tmp_path):
+def test_parallel_provision_waits_for_first_publication(tmp_path):
     root = setup(tmp_path)
     ctx = multiprocessing.get_context("fork")
     first_fixture, finish_first, warm = ctx.Event(), ctx.Event(), ctx.Barrier(2)
@@ -148,7 +148,7 @@ def test_simultaneous_first_projects_wait_for_whole_provision_then_run_in_parall
     assert (root / "runtime/accounts/.provision-ready-v1").is_file()
 
 
-def test_killed_first_publisher_can_retry_without_ever_exposing_partial_json(tmp_path):
+def test_interrupted_first_publish_can_retry(tmp_path):
     root = setup(tmp_path)
     ctx = multiprocessing.get_context("fork")
     first = ctx.Process(target=worker, args=(tmp_path, "cold", "kill_during_initial_write"))
@@ -166,7 +166,7 @@ def test_killed_first_publisher_can_retry_without_ever_exposing_partial_json(tmp
     assert json.loads((root / "runtime/accounts/credentials.json").read_bytes())
 
 
-def test_last_fixture_failure_preserves_staged_identity_and_retryability(tmp_path, monkeypatch):
+def test_last_fixture_failure_preserves_retry_identity(tmp_path, monkeypatch):
     root = setup(tmp_path)
     accounts = root / "runtime/accounts"
     with monkeypatch.context() as patch:
@@ -188,7 +188,7 @@ def test_last_fixture_failure_preserves_staged_identity_and_retryability(tmp_pat
         assert not (tmp_path / "events/peer.db").exists()
 
 
-def test_existing_release_credentials_are_kept_and_missing_database_credentials_are_not_replaced(tmp_path):
+def test_existing_credentials_survive_missing_database_secrets(tmp_path):
     root = setup(tmp_path)
     accounts = root / "runtime/accounts"
     accounts.mkdir(parents=True, mode=0o700)

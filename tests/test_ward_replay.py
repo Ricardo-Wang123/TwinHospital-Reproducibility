@@ -14,7 +14,7 @@ from twinhospital.tools import ward_replay
 TASKS = ("preconsult", "documentation", "prescription")
 
 
-def run_record(levels, returned=False):
+def run_record(levels, prescriptions=(("Fictional A",),)):
     """A fictional completed run whose log passes through every visit stage."""
     log, calls = [], []
 
@@ -47,11 +47,20 @@ def run_record(levels, returned=False):
     role("scribe" if levels[1] > 1 else "doctor", "draft")
     his("note.save")
     marker("soa_note_confirmed")
-    role("doctor", "sign_medication_names")
-    if returned:
-        role("pharmacist", "review_medication_names", decision="return")
+    versions = []
+    for number, names in enumerate(prescriptions, 1):
+        decision = "approve" if number == len(prescriptions) else "return"
         role("doctor", "sign_medication_names")
-    role("pharmacist", "review_medication_names", decision="approve")
+        role("pharmacist", "review_medication_names", decision=decision)
+        versions.append(
+            {
+                "version_id": f"order-{number}",
+                "supersedes": versions[-1]["version_id"] if versions else None,
+                "medication_names": list(names),
+                "pharmacist_call": calls[-1]["sequence"],
+                "review": {"decision": decision},
+            }
+        )
     for name in ward_replay.CLOSING:
         (his if "." in name else marker)(name)
     for sequence, record in enumerate(log, 1):
@@ -65,7 +74,10 @@ def run_record(levels, returned=False):
         "conditions": {task: {"workflow": workflow} for task, workflow in workflows.items()},
         "calls": calls,
         "events": log,
-        "artifacts": {"ed_disposition": {"code": "discharge" if levels == (1, 1, 1) else "admit"}},
+        "artifacts": {
+            "ed_disposition": {"code": "discharge" if levels == (1, 1, 1) else "admit"},
+            "medication_name_versions": versions,
+        },
     }
     return run, workflows
 
@@ -73,7 +85,8 @@ def run_record(levels, returned=False):
 def selection(folder):
     final, conditions = [], {}
     for levels in itertools.product((1, 2, 3), repeat=3):
-        run, workflows = run_record(levels, returned=levels == (3, 2, 1))
+        prescriptions = (("Fictional A",), ("Fictional B <5",)) if levels == (3, 2, 1) else (("Fictional A",),)
+        run, workflows = run_record(levels, prescriptions)
         config = "config-" + "".join(map(str, levels))
         conditions[config] = workflows
         path = folder / f"{config}.json"
@@ -100,6 +113,28 @@ def test_events_follow_one_case_through_the_27_workflows(tmp_path):
     assert next(event for event in flow if event["act"] == "ed_results_released")["wave"] == "presentation"
     assert "shared_intake_prepared" not in [event["act"] for event in data["flows"]["A1-B3-C3"]]
     assert "fictional words" not in json.dumps(data)
+
+
+def test_each_return_compares_the_immediate_signed_successor():
+    orders = (("A", "B"), ("C", "A"), ("A", "C"), ("B",))
+    run, _ = run_record((3, 2, 1), orders)
+    events = ward_replay.run_events(run)
+    changes = [e.get("prescription_change") for e in events if e.get("decision") == "return"]
+    assert changes == [
+        {"from_version": 1, "added": ["C"], "removed": ["B"]},
+        {"from_version": 2, "added": [], "removed": []},
+        {"from_version": 3, "added": ["B"], "removed": ["A", "C"]},
+    ]
+    assert all("prescription_change" not in e for e in events if e.get("decision") != "return")
+    del run["artifacts"]["medication_name_versions"]
+    assert all("prescription_change" not in e for e in ward_replay.run_events(run))
+
+
+def test_unlinked_signed_version_is_not_compared():
+    run, _ = run_record((3, 2, 1), (("A",), ("B",)))
+    run["artifacts"]["medication_name_versions"][1]["supersedes"] = "unrelated-order"
+    with pytest.raises(ValueError, match="does not supersede"):
+        ward_replay.run_events(run)
 
 
 def test_events_need_27_completed_runs_of_the_case(tmp_path):
@@ -149,6 +184,7 @@ def test_page_embeds_the_events_under_its_script_hash(tmp_path):
     digest = base64.b64encode(hashlib.sha256(script.group(1).encode("utf-8")).digest()).decode()
     assert f"script-src 'sha256-{digest}'" in page
     assert json.loads(embedded.group(1)) == {**data, "recordPage": "record.html"}
+    assert "Fictional B <5" not in page and r"Fictional B \u003c5" in embedded.group(1)
     assert 'src="data:image/webp;base64,' in page and "connect-src 'none'" in page
     assert not re.search(r"__[A-Z]+__", page)
     assert '"recordPage":null' in ward_replay.render(data)

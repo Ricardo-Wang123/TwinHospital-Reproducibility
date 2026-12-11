@@ -56,7 +56,7 @@ def test_parallel_first_users_observe_one_complete_private_file(manage, tmp_path
     assert capsys.readouterr() == ("", "")
 
 
-def test_existing_credentials_are_preserved_and_unsafe_permissions_refused(manage, tmp_path, monkeypatch):
+def test_credential_reuse_requires_safe_permissions(manage, tmp_path, monkeypatch):
     target = tmp_path / "runtime/secrets.env"
     target.parent.mkdir(mode=0o700)
     contents = b"# operator configuration\nJWT_SECRET=fixture-sign\nDB_PASSWORD=fixture-db\nEXTRA=kept\n"

@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from test_batch_recovery import CASES, PROFILES, TECHNICAL, close, closed_batch, saved_run, specification, write
+from tests.support.batches import CASES, PROFILES, TECHNICAL, close, closed_batch, saved_run, specification, write
 from twinhospital.handoff.medication_name_results import workflow_anomaly_summary, workflow_halt_summary
 from twinhospital.linked import batch_recovery, continuation, run_batch, technical_attempts
 from twinhospital.linked.assignment_repeat import VERSION as REPEAT_VERSION
@@ -193,9 +193,7 @@ def test_an_openhis_anomaly_still_halts_at_its_first_occurrence(tmp_path, monkey
         ("invalid_provider_content_boundary", "model_output_channel_invalid"),
     ],
 )
-def test_a_model_call_that_returned_an_unusable_response_is_the_encounters_own_anomaly(
-    tmp_path, monkeypatch, reason, code
-):
+def test_unusable_response_counts_as_encounter_anomaly(tmp_path, monkeypatch, reason, code):
     outcomes = {("first", BASELINE_LABEL): [f"model:{reason}"], ("next", BASELINE_LABEL): []}
     records, stop, calls, events, (halts, anomalies) = dispatch(tmp_path, monkeypatch, outcomes, NEW)
     assert stop is None and calls == [("first", BASELINE_LABEL, 1), ("next", BASELINE_LABEL, 1)]
@@ -223,7 +221,7 @@ def test_a_model_call_that_returned_an_unusable_response_is_the_encounters_own_a
         "",
     ],
 )
-def test_any_other_failed_model_call_is_a_model_service_interruption(tmp_path, monkeypatch, reason):
+def test_other_model_failures_count_as_service_interruptions(tmp_path, monkeypatch, reason):
     # An empty reason stands for a run whose code did not record the reason code.
     outcomes = {("first", BASELINE_LABEL): [f"model:{reason}"], ("next", BASELINE_LABEL): []}
     records, stop, calls, events, (halts, _) = dispatch(tmp_path, monkeypatch, outcomes, NEW)
@@ -239,7 +237,7 @@ def test_any_other_failed_model_call_is_a_model_service_interruption(tmp_path, m
     assert halts["counts"]["model_service_interruption"]["total"] == 1
 
 
-def test_the_first_anomaly_policy_counts_every_failed_model_call_as_a_service_interruption(tmp_path, monkeypatch):
+def test_first_anomaly_policy_interrupts_on_all_call_failures(tmp_path, monkeypatch):
     outcomes = {("first", BASELINE_LABEL): ["model:completion_length_limit"], ("next", BASELINE_LABEL): []}
     records, stop, calls, events, _ = dispatch(tmp_path, monkeypatch, outcomes, OLD)
     stop = cast(dict[str, Any], stop)
@@ -248,7 +246,7 @@ def test_the_first_anomaly_policy_counts_every_failed_model_call_as_a_service_in
     assert last_records(records)["next"]["status"] == "not_run_workflow_halt"
 
 
-def test_a_stopped_model_service_is_an_interruption_under_both_policies():
+def test_both_policies_interrupt_on_service_outage():
     run = {
         "run_id": "fixture-run",
         "status": "stopped_provider",
@@ -282,8 +280,8 @@ def test_a_stopped_model_service_is_an_interruption_under_both_policies():
         ("unavailable", "http_503", "model_service_interruption"),
     ],
 )
-def test_the_provider_reason_code_tells_an_unusable_response_from_a_failed_service(tmp_path, reply, reason, code):
-    from test_provider_profile import HTTP, profile
+def test_reason_code_distinguishes_response_and_outage(tmp_path, reply, reason, code):
+    from tests.support.providers import HTTP, profile
     from twinhospital.linked.provider import BudgetedTransport, BudgetLedger, ModelCallError
 
     class Replies(HTTP):
@@ -326,8 +324,8 @@ def test_the_provider_reason_code_tells_an_unusable_response_from_a_failed_servi
     )
 
 
-def test_a_run_records_the_reason_code_of_the_model_call_that_ended_it(tmp_path):
-    from test_medication_names import MODELS, RecordedRole, catalogue
+def test_run_records_the_terminal_call_reason(tmp_path):
+    from tests.support.prescribing import MODELS, RecordedRole, catalogue
     from twinhospital.linked.clinical import LinkedEncounterRunner
     from twinhospital.linked.formulary_search import FormularyDirectory
     from twinhospital.linked.linked_acceptance import linked_profiles
@@ -340,7 +338,7 @@ def test_a_run_records_the_reason_code_of_the_model_call_that_ended_it(tmp_path)
                 "model call failed; request_id=fixture", request_id="fixture", reason_code="completion_length_limit"
             )
 
-    from test_soap_visit import SoapActors, SoapHIS, soap_case
+    from tests.support.encounters import SoapActors, SoapHIS, soap_case
 
     class Actors(SoapActors):
         # The fixture binds the role session used in this halt case.
@@ -451,7 +449,7 @@ def test_the_rate_breaker_halts_when_one_reason_code_recurs(tmp_path, monkeypatc
     assert anomalies["counts"]["prescription_encoding_or_validation"][code] == 3
 
 
-def test_the_rate_breaker_halts_when_encounter_anomalies_recur_together(tmp_path, monkeypatch):
+def test_clustered_anomalies_trip_the_rate_breaker(tmp_path, monkeypatch):
     # One completed attempt, then four failures with four different reason codes. No code recurs, but
     # 4 anomalies among 5 settled attempts are too many at a tolerated rate of 10%; 3 among 4 were not.
     outcomes = {("case-0", BASELINE_LABEL): []}
@@ -529,7 +527,7 @@ def test_the_binomial_tail_equals_a_direct_sum():
     assert isclose(binomial_tail(132, 2000, 0.05), float(exact_tail(132, 2000, Fraction(1, 20))), rel_tol=1e-9)
 
 
-def test_the_binomial_tail_stays_finite_in_sessions_of_thousands_of_attempts():
+def test_binomial_tail_stays_finite_for_large_sessions():
     n = 5000
     for rate in (0.05, 0.10):
         tails = [binomial_tail(k, n, rate) for k in range(0, n + 1, 50)]
@@ -596,7 +594,7 @@ def test_the_rate_breaker_rule_is_frozen_with_its_parameters():
 @pytest.mark.parametrize(
     "codes", [["prescription_validation_failed"] * 6, SIX_CODES * 2], ids=["one reason code", "six reason codes"]
 )
-def test_the_rate_breaker_halts_where_the_exact_tail_falls_below_its_bound(codes):
+def test_rate_breaker_uses_exact_tail_threshold(codes):
     halted = 0
     for completed in range(40):
         halts = breaker(completed, codes)
@@ -652,7 +650,7 @@ def test_the_halt_policies_classify_anomalies():
     assert json.loads(json.dumps(halt_policy())) == halt_policy()
 
 
-def test_a_batch_frozen_under_the_first_anomaly_policy_halts_as_before(tmp_path, monkeypatch):
+def test_frozen_first_anomaly_policy_preserves_halts(tmp_path, monkeypatch):
     outcomes = {("first", BASELINE_LABEL): ["prescription_validation_failed"], ("next", BASELINE_LABEL): []}
     records, stop, calls, events, (halts, anomalies) = dispatch(tmp_path, monkeypatch, outcomes, OLD)
     stop = cast(dict[str, Any], stop)
@@ -673,7 +671,7 @@ def test_a_batch_frozen_under_the_first_anomaly_policy_halts_as_before(tmp_path,
 
 
 @pytest.mark.parametrize(("policy", "retried"), [(NEW, ["fixture-b"]), (OLD, ["fixture-a", "fixture-b"])])
-def test_a_technical_retry_in_a_recovery_batch_counts_the_lineage(tmp_path, monkeypatch, policy, retried):
+def test_recovery_counts_retries_across_lineage(tmp_path, monkeypatch, policy, retried):
     # A technical failure that neither policy classifies as an anomaly: under the first-anomaly policy the
     # retry counts only this batch's attempts, as before.
     plan = {
@@ -689,7 +687,7 @@ def test_a_technical_retry_in_a_recovery_batch_counts_the_lineage(tmp_path, monk
     assert [case for case, _, number in calls if number == 2] == retried
 
 
-def test_the_amendment_recovers_a_first_anomaly_batch_under_the_new_policy(tmp_path, monkeypatch):
+def test_amendment_applies_new_policy_to_first_anomaly_batch(tmp_path, monkeypatch):
     files = ["batch_recovery.py", "clinical.py", "continuation.py", "provider.py", "run_batch.py", "workflow_events.py"]
     old = {**{name: str(number) * 64 for number, name in enumerate(files)}, "emergency.py": "9" * 64}
     new = {**old, **{name: "abcdef"[number] * 64 for number, name in enumerate(files)}}
@@ -833,7 +831,7 @@ ASSIGNMENTS = {(case["case_id"], profile["config_id"]): case for case in CASES f
         ),
     ],
 )
-def test_closing_records_anomalies_and_halts_only_where_the_policy_halts(tmp_path, failure, code, halts):
+def test_close_applies_halt_policy_to_recorded_anomalies(tmp_path, failure, code, halts):
     validation = "prescription_validation_failed"
     # fixture-a P2 recorded its anomaly, but the runner exited before indexing its result.
     batch, spec = exited(
@@ -927,7 +925,7 @@ def test_closing_trips_the_rate_breaker_as_dispatch_would(tmp_path):
     }
 
 
-def test_recorded_anomalies_add_across_the_batches_that_recorded_them():
+def test_anomaly_counts_sum_across_recording_batches():
     def row(name, status, validation=0, contract=0):
         counts = {
             "model_output_format": {"model_output_contract_invalid": contract, "total": contract},

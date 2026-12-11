@@ -88,7 +88,7 @@ class RegistrationClient:
 @pytest.mark.parametrize(
     "interrupted", [None, "createPatient", "preRegisterSettlement", "payRegisterFee", "pageClinicRegisters"]
 )
-def test_registration_uses_hospital_day_and_resumes_same_encounter(tmp_path, monkeypatch, interrupted, storage):
+def test_registration_resumes_the_same_hospital_day_encounter(tmp_path, monkeypatch, interrupted, storage):
     monkeypatch.setattr(native_his.dt, "datetime", Midnight)
     client = RegistrationClient(interrupted)
     continuation_path = tmp_path / "continuation.json"

@@ -30,7 +30,7 @@ def forbidden():
     pytest.fail("A recorded request was dispatched again")
 
 
-def test_role_business_and_events_reconstruct_original_values_and_metadata(tmp_path):
+def test_replay_restores_values_and_metadata(tmp_path):
     path = tmp_path / "encounter" / "continuation.jsonl"
     identity = {"run": "fictional"}
     c = Journal(path, identity)
@@ -81,7 +81,7 @@ def test_public_save_keeps_older_edits_and_extra_fields(tmp_path):
     assert resumed.invoke("role", {"action": "fictional"}, forbidden) == 7
 
 
-def test_mixed_plain_old_compressed_and_high_entropy_frames_replay_exactly(tmp_path):
+def test_mixed_frame_formats_replay_exactly(tmp_path):
     path = tmp_path / "checkpoint.jsonl"
     first = Journal(path, {})
     entropy = base64.b64encode(random.Random(7).randbytes(16384)).decode("ascii")
@@ -105,7 +105,7 @@ def test_mixed_plain_old_compressed_and_high_entropy_frames_replay_exactly(tmp_p
 
 
 @pytest.mark.parametrize("corrupt", ["base64", "checksum", "short_stream", "trailing_stream", "length", "torn"])
-def test_corrupt_or_unfinished_compressed_his_response_fails_closed(tmp_path, corrupt):
+def test_incomplete_compressed_response_blocks_replay(tmp_path, corrupt):
     path = tmp_path / "checkpoint.jsonl"
     journal = Journal(path, {})
     journal.invoke("business", {"operation": "order.save"}, lambda: "fictional receipt " * 1000)
@@ -149,7 +149,7 @@ def test_incomplete_tail_is_repaired_only_after_resume_checks(tmp_path):
         Journal(path, {"id": 1})
 
 
-def test_torn_outcome_retains_durable_intent_and_blocks_unsafe_replay(tmp_path):
+def test_torn_outcome_preserves_pending_intent(tmp_path):
     path = tmp_path / "checkpoint.jsonl"
     c = Journal(path, {})
     calls = []
@@ -184,7 +184,7 @@ def test_storage_failure_never_dispatches_twice(tmp_path, monkeypatch, stage, ex
     assert len(calls) == expected_calls
 
 
-def test_short_writes_complete_one_frame_and_failed_partial_outcome_preserves_intent(tmp_path, monkeypatch):
+def test_partial_writes_preserve_frame_boundaries_and_intent(tmp_path, monkeypatch):
     path = tmp_path / "checkpoint.jsonl"
     journal = Journal(path, {})
     original = os.write
@@ -240,7 +240,7 @@ def test_open_writer_cannot_append_after_a_second_writer_resumed(tmp_path):
     assert current.invoke("business", {"operation": "order.save"}, lambda: "new") == "new"
 
 
-def test_an_active_registration_cannot_be_reopened_by_a_second_writer(tmp_path):
+def test_registration_excludes_concurrent_writers(tmp_path):
     path = tmp_path / "checkpoint.jsonl"
     first = Journal(path, {})
     registration = {"operation": "registration.create"}
@@ -305,7 +305,7 @@ def test_idle_fork_does_not_hold_the_finished_dispatch_lock(tmp_path):
             finish.set()
 
 
-def test_idle_fork_during_fsync_does_not_hold_the_completed_frame_lock(tmp_path, monkeypatch):
+def test_idle_child_releases_completed_frame_lock(tmp_path, monkeypatch):
     path = tmp_path / "continuation.jsonl"
     journal = Journal(path, {})
     fsync = os.fsync
@@ -324,7 +324,7 @@ def test_idle_fork_during_fsync_does_not_hold_the_completed_frame_lock(tmp_path,
         assert Journal(path, {}).invoke("role", {"action": "fictional"}, lambda: 1) == 1
 
 
-def test_inherited_callback_cannot_commit_or_unlock_the_parents_dispatch(tmp_path):
+def test_child_cannot_commit_or_unlock_parent_dispatch(tmp_path):
     path = tmp_path / "continuation.jsonl"
     journal = Journal(path, {})
     parent = os.getpid()
@@ -383,7 +383,7 @@ def test_separate_live_dispatcher_still_excludes_other_processes(tmp_path):
     assert Journal(path, {}).invoke("business", registration, forbidden) == "fixture-registration"
 
 
-def test_interruption_resolution_and_recorded_parse_error_survive_resume(tmp_path):
+def test_resume_preserves_interruptions_and_parse_errors(tmp_path):
     path = tmp_path / "checkpoint.jsonl"
     req = {"role": "doctor", "observation": {"action": "fictional"}}
     first = Journal(path, {})
@@ -406,8 +406,8 @@ def test_interruption_resolution_and_recorded_parse_error_survive_resume(tmp_pat
 
 
 def test_fictional_soap_encounter_replays_every_call_and_closure(tmp_path, monkeypatch):
-    from test_medication_names import MODELS, catalogue
-    from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, soap_case
+    from tests.support.encounters import SoapActors, SoapHIS, SoapRole, diagonal, soap_case
+    from tests.support.prescribing import MODELS, catalogue
     from twinhospital.linked.clinical import LinkedEncounterRunner
     from twinhospital.linked.formulary_search import FormularyDirectory
     from twinhospital.linked.linked_acceptance import linked_profiles
@@ -445,7 +445,7 @@ def test_fictional_soap_encounter_replays_every_call_and_closure(tmp_path, monke
 
 
 @pytest.mark.parametrize("design,filename", [("emergency-v3", "continuation.jsonl")])
-def test_execute_case_opens_the_v3_journal_before_creating_backend(tmp_path, monkeypatch, design, filename):
+def test_journal_opens_before_backend_creation(tmp_path, monkeypatch, design, filename):
     from twinhospital.linked import run_batch
 
     class BackendReached(Exception):
@@ -483,7 +483,7 @@ def test_execute_case_opens_the_v3_journal_before_creating_backend(tmp_path, mon
 
 @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded, use of fork.*:DeprecationWarning")
 @pytest.mark.parametrize("fork_helper", [False, True])
-def test_failed_dispatch_holds_one_lock_through_index_publication(
+def test_dispatch_lock_covers_failure_publication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fork_helper: bool
 ) -> None:
     from twinhospital.linked import continuation, run_batch

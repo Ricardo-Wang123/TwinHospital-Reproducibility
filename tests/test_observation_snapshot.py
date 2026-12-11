@@ -35,7 +35,7 @@ def snapshot_sql(monkeypatch):
     return db.snapshot, metadata_queries
 
 
-def test_snapshot_filters_only_existing_columns_and_reuses_their_types(snapshot_sql):
+def test_snapshot_preserves_existing_column_types(snapshot_sql):
     snapshot, metadata = snapshot_sql
     where = snapshot({"patient_id": "7", "encounter_id": "e'1"})
     assert set(where) == set(TABLES)

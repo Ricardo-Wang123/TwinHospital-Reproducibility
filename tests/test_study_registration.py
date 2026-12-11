@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from test_provider_profile import profile
+from tests.support.providers import profile
 from twinhospital.handoff.run import RunConfig
 from twinhospital.linked import batch_recovery
 from twinhospital.linked import study_registration as study
@@ -183,7 +183,7 @@ def server(tmp_path, monkeypatch):
     )
 
 
-def test_registration_flags_only_verified_native_full_crossing_and_pins_reporting(server):
+def test_formal_registration_pins_native_factorial_report(server):
     s = server
     assert study.pin(s.plan, "p1") is None
     s.args.study_registration_sha256 = study.register(s.plan)
@@ -221,7 +221,7 @@ def test_registration_flags_only_verified_native_full_crossing_and_pins_reportin
         NativePartitionPlan(s.plan).comparison_view(tampered)
 
 
-def test_registered_recovery_inherits_original_scope_and_forbids_ordinary_reruns(server):
+def test_registered_recovery_preserves_original_scope(server):
     s = server
     s.args.study_registration_sha256 = study.register(s.plan)
     original = deepcopy(s.spec)
@@ -602,7 +602,7 @@ def install_amendment_release(s, tmp_path, changed=None, amendment=AMENDMENT):
     return root
 
 
-def test_a_registered_amendment_release_runs_only_its_declared_recovery(server, tmp_path, monkeypatch):
+def test_amendment_release_only_runs_declared_recovery(server, tmp_path, monkeypatch):
     from twinhospital.handoff.medication_name_results import require_same_comparison
 
     s = server

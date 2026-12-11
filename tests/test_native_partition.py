@@ -1,61 +1,16 @@
 """Only a prospectively registered native route can participate in a cross-endpoint report."""
 
 import hashlib
-import json
 from copy import deepcopy
 
 import pytest
 
+from tests.support.partitions import fixture_plan
 from twinhospital.handoff.medication_name_results import require_same_comparison
-from twinhospital.linked.contracts import digest
 from twinhospital.linked.native_partition import NativePartitionPlan, bind_native_partition
 
 
-def fixture_plan(tmp_path):
-    rows, specs = [], []
-    for i in (1, 2):
-        name = f"p{i}"
-        case_id = f"fictional-{i}"
-        endpoint = f"http://127.0.0.1:{21000 + i}/v1"
-        evidence = [{"data_kind": "synthetic_independent", "authorization_basis": "independent_synthetic_material"}]
-        case_hash = digest([case_id])
-        policy_hash = digest({"endpoint": endpoint})
-        rows.append(
-            {
-                "part": name,
-                "first_batch": f"pilot_{name}",
-                "cases": 1,
-                "runtime_case_set_sha256": digest([(case_id, case_hash)]),
-                "route": {
-                    "endpoint": endpoint,
-                    "data_policy_hash": policy_hash,
-                    "data_policy_provenance_sha256": digest(evidence),
-                },
-            }
-        )
-        specs.append(
-            {
-                "batch": f"pilot_{name}",
-                "scenario_design": "emergency-v3",
-                "models": {"role_model": "fixture", "tool_models": {"tool_a": "fixture"}, "endpoint": endpoint},
-                "data_policy_hash": policy_hash,
-                "data_policy_provenance": evidence,
-                "cases": [{"case_id": case_id, "runtime_input_hash": case_hash}],
-                "linked_acceptance": {"profiles": []},
-                "native_observation": {},
-                "code_hashes": {"run_batch.py": "fixture"},
-            }
-        )
-    file = tmp_path / "plan.json"
-    file.write_text(
-        json.dumps(
-            {"version": "twinhospital.batch-chains/1", "scenario_design": "emergency-v3", "tag": "pilot", "parts": rows}
-        )
-    )
-    return file, specs
-
-
-def test_explicit_complete_plan_authorizes_only_its_frozen_replica_differences(tmp_path, monkeypatch):
+def test_plan_allows_only_frozen_replica_differences(tmp_path, monkeypatch):
     path, (left, right) = fixture_plan(tmp_path)
     plan = NativePartitionPlan(path)
     monkeypatch.setenv("TH_COMPARISON_PLAN", str(path))

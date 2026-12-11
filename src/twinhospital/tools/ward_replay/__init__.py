@@ -2,7 +2,8 @@
 
 `events` reads the final runs of one case from a post-run selection. For each workflow it keeps, in log order, the
 role actions, OpenHIS operations and visit markers with their decisions and readback flags, and the disposition
-category. It keeps no dialogue or note text. `render` checks that every flow passes through the visit stages in order
+category. A pharmacist return carries the names added or removed in the next signed version. No dialogue or note
+text is included. `render` checks that every flow passes through the visit stages in order
 and writes one self-contained HTML page. The page embeds the events, so it is as restricted as the runs.
 """
 
@@ -73,9 +74,27 @@ def flow_key(conditions: Mapping[str, str]) -> str:
     return "-".join(f"{letter}{scenario_design.WORKFLOWS[task].index(conditions[task]) + 1}" for letter, task in TASKS)
 
 
+def prescription_change(version: int, before: list[str], after: list[str]) -> dict[str, Any]:
+    """Compare exact catalogue names in consecutive signed versions, retaining signing order."""
+    return {
+        "from_version": version,
+        "added": [name for name in after if name not in before],
+        "removed": [name for name in before if name not in after],
+    }
+
+
 def run_events(run: Mapping[str, Any]) -> list[Event]:
     """The replay events of one run record, in log order."""
     calls = {call["sequence"]: call for call in run["calls"]}
+    versions = (run.get("artifacts") or {}).get("medication_name_versions", ())
+    changes = {}
+    for number, (returned, successor) in enumerate(itertools.pairwise(versions), 1):
+        if returned["review"]["decision"] == "return":
+            if successor["supersedes"] != returned["version_id"]:
+                raise ValueError("The next signed prescription does not supersede the returned version.")
+            changes[returned["pharmacist_call"]] = prescription_change(
+                number, returned["medication_names"], successor["medication_names"]
+            )
     events: list[Event] = []
     for record in run["events"]:
         name = record["event"]
@@ -99,6 +118,10 @@ def run_events(run: Mapping[str, Any]) -> list[Event]:
             decision = response.get("decision")
             if isinstance(decision, str) and decision in DECISIONS:
                 event["decision"] = decision
+            if record["call_sequence"] in changes:
+                if (call["role"], action, decision) != ("pharmacist", "review_medication_names", "return"):
+                    raise ValueError("The signed prescription does not match its pharmacist return event.")
+                event["prescription_change"] = changes[record["call_sequence"]]
         elif name == "business_request_outcome" and record.get("operation") in WRITES:
             event = {"seq": int(record["sequence"]), "who": "his", "act": record["operation"], "kind": "his"}
             if record.get("readback_verified") is True:
@@ -184,8 +207,8 @@ def render(data: Mapping[str, Any], record_page: str | None = None) -> str:
         ensure_ascii=True,
         separators=(",", ":"),
     )
-    if "<" in payload:
-        raise ValueError("The replay data may not contain '<'.")
+    # A catalogue name can contain a literal '<'. Keep it inside the embedded JSON string.
+    payload = payload.replace("<", "\\u003c")
     script, style, page = _asset("page.js"), _asset("page.css"), _asset("page.html")
     if "</script" in script.lower() or "</style" in style.lower():
         raise ValueError("A page asset closes its own element.")

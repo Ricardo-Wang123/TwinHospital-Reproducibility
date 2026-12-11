@@ -10,8 +10,8 @@ from textwrap import dedent
 
 import pytest
 
-from test_batch_recovery import close, exited_batch, saved_run
-from test_emergency_v3_design import configure_v3, packed_v3_bundle, profiles_v3, run_profile
+from tests.support.batches import close, exited_batch, saved_run
+from tests.support.workflows import configure_v3, packed_v3_bundle, profiles_v3, run_profile
 from twinhospital.handoff.run import RunConfig
 from twinhospital.linked import batch_observation, batch_recovery, campaign, clinical, run_batch
 from twinhospital.linked.outcomes import STATUS_RULES, AttemptStatus
@@ -181,7 +181,7 @@ def test_runner_writes_attempt_index_and_matching_summary_rows(tmp_path: Path, m
             assert record["native_effects_started"] is record["model_requests_sent"] is False
 
 
-def test_close_preserves_the_prior_attempt_and_indexes_a_saved_retry(tmp_path: Path) -> None:
+def test_close_indexes_saved_retry_and_preserves_prior_attempt(tmp_path: Path) -> None:
     batch = exited_batch(tmp_path)
     saved_run(
         batch,

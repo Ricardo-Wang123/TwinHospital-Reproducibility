@@ -226,7 +226,7 @@ def test_a_halted_batch_is_followed_by_a_checked_recovery_batch(tmp_path):
     assert part(chains)["state"] == "running" and host.actions() == ["plan-recovery", "check"]
 
 
-def test_a_part_whose_assignments_all_have_a_final_result_is_done_and_the_watcher_exits(tmp_path):
+def test_watcher_exits_when_all_assignments_are_final(tmp_path):
     host, chains = setup(tmp_path)
     ended(tmp_path, "fict_p1", summary=CLOSED)
     host.plans = [ValueError(NOTHING)]
@@ -238,7 +238,7 @@ def test_a_part_whose_assignments_all_have_a_final_result_is_done_and_the_watche
     assert log(tmp_path).splitlines()[-1].endswith("all: all parts finished")
 
 
-def test_an_operator_stop_holds_the_part_until_a_release_plans_under_the_amendment(tmp_path):
+def test_operator_hold_requires_amendment_release(tmp_path):
     host, chains = setup(tmp_path)
     ended(tmp_path, "fict_p1", summary={"stopped_operator": {"reason_code": "implementation_repair"}, **CLOSED})
     chains.tick()
@@ -342,7 +342,7 @@ def test_a_quarantined_instance_is_reconciled_before_planning(tmp_path, status, 
         assert part(chains)["state"] == "running" and part(chains)["batch"] == "fict_p1_r1"
 
 
-def test_two_batches_in_a_row_without_a_final_result_hold_the_part(tmp_path):
+def test_stalled_batches_hold_the_part(tmp_path):
     host, chains = setup(tmp_path)
     ended(tmp_path, "fict_p1", planned=10)
     host.plans = [10]
@@ -416,7 +416,7 @@ def test_a_failed_close_holds_the_part(tmp_path):
     assert host.actions() == ["close"]
 
 
-def test_a_recovery_batch_that_never_ran_is_planned_again_under_the_next_index(tmp_path):
+def test_unstarted_recovery_gets_a_new_index(tmp_path):
     host, chains = setup(tmp_path)
     ended(tmp_path, "fict_p1")
     host.plans = [4]
@@ -457,7 +457,7 @@ def test_a_recovery_batch_that_never_ran_is_planned_again_under_the_next_index(t
     assert (tmp_path / "fict_p1_r1" / "run.local.json").is_file()  # The unused plan is left in place.
 
 
-def test_a_first_batch_whose_run_was_refused_runs_again_with_run_batch(tmp_path):
+def test_refused_first_batch_retries_the_runner(tmp_path):
     host, chains = setup(tmp_path)
     write(tmp_path / "fict_p1" / ".run_started", "")
     refusal = "ValueError: The cost ledger has a non-provider stop. Inspect it before launching."
@@ -476,7 +476,7 @@ def test_a_first_batch_whose_run_was_refused_runs_again_with_run_batch(tmp_path)
     assert host.calls == [] and "p1: started fict_p1 again" in log(tmp_path)
 
 
-def test_a_first_batch_that_stopped_before_its_run_starts_again_once_its_folder_is_removed(tmp_path):
+def test_removed_first_batch_restarts(tmp_path):
     import shutil
 
     host, chains = setup(tmp_path)
@@ -501,7 +501,7 @@ def test_a_first_batch_that_stopped_before_its_run_starts_again_once_its_folder_
     assert (tmp_path / "logs" / "fict_p1_run.1.log").read_text().endswith("provision failed\n")
 
 
-def test_a_failed_check_uses_up_its_index_and_a_foreign_folder_holds_the_part(tmp_path):
+def test_failed_check_consumes_index_and_foreign_folder_holds(tmp_path):
     host, chains = setup(tmp_path, parts=2)
     ended(tmp_path, "fict_p1")
     ended(tmp_path, "fict_p2")
@@ -525,7 +525,7 @@ def test_a_failed_check_uses_up_its_index_and_a_foreign_folder_holds_the_part(tm
     assert (state["state"], state["batch"], state["last_index"]) == ("running", "fict_p1_r2", 2)
 
 
-def test_a_pause_stops_running_batches_now_or_once_their_runner_starts(tmp_path):
+def test_pause_stops_current_and_pending_runners(tmp_path):
     from twinhospital.linked.run_batch import operator_stop_request
 
     host, chains = setup(tmp_path, parts=3)
@@ -559,7 +559,7 @@ def test_a_pause_stops_running_batches_now_or_once_their_runner_starts(tmp_path)
     assert part(chains, "p2")["state"] == "running" and part(chains, "p2")["amendment"] is None
 
 
-def test_an_unexpected_error_is_retried_and_then_holds_only_its_part(tmp_path):
+def test_repeated_errors_hold_only_the_affected_part(tmp_path):
     host, chains = setup(tmp_path, parts=2)
     root = ended(tmp_path, "fict_p1", summary=None)
     write(root / "batch_summary.json", '{"stopped_')
@@ -625,7 +625,7 @@ def test_the_recovery_planner_drives_the_dry_run(tmp_path, statuses, observation
         assert host.actions() == ["reconcile"]
 
 
-def test_the_matched_messages_still_occur_in_the_planner_and_reconcile(tmp_path):
+def test_planner_and_reconciliation_messages_match(tmp_path):
     from datetime import datetime
 
     from twinhospital.handoff.native_reconcile import no_native_effect
@@ -672,7 +672,7 @@ def test_run_batch_mirrors_the_end_of_native_batch(tmp_path, capsys):
     assert (folder / ".run_started").is_file() and (folder / "audit.log").is_file() and (folder / "run.log").is_file()
 
 
-def test_start_runs_each_new_part_with_native_batch_and_starts_one_watcher(tmp_path):
+def test_start_launches_one_watcher_for_all_parts(tmp_path):
     host, chains = setup(tmp_path, parts=2, state="new")
     (chains.dir / "stop").touch()  # Left behind by a watcher that has ended.
     chains.start()
@@ -719,7 +719,7 @@ def test_status_prints_states_counts_and_hold_codes(tmp_path, capsys):
     assert "hold operator_stop on fict_p2 since" in detail and detail.count(": user_stop") == 1
 
 
-def test_release_checks_the_amendment_and_refuses_one_while_a_watcher_runs(tmp_path):
+def test_release_validates_amendment_and_watcher_state(tmp_path):
     host, chains = setup(tmp_path)
     ended(tmp_path, "fict_p1", summary={"stopped_budget": True, **CLOSED})
     chains.tick()
@@ -738,7 +738,7 @@ def test_release_checks_the_amendment_and_refuses_one_while_a_watcher_runs(tmp_p
     assert part(chains)["state"] == "running"  # The released budget stop no longer holds.
 
 
-def test_wrappers_runners_and_watchers_are_matched_by_separate_arguments():
+def test_process_arguments_identify_each_runner():
     assert bc.runs_batch(["bash", "scripts/native_batch.sh", "fict_p1", "28150", "inputs-fict-p1"], "fict_p1")
     assert bc.runs_batch(["bash", "/opt/fictional/scripts/native_batch.sh", "fict_p1"], "fict_p1")
     assert not bc.runs_batch(["bash", "scripts/native_batch.sh", "fict_p10", "28159"], "fict_p1")
@@ -772,7 +772,7 @@ def test_wrappers_runners_and_watchers_are_matched_by_separate_arguments():
     assert rows and all(row and all(isinstance(item, str) for item in row) for row in rows)
 
 
-def test_the_endpoint_is_the_vllm_api_or_the_provider_endpoint_and_answers_200_or_401(tmp_path):
+def test_endpoint_probe_accepts_ok_or_unauthorized(tmp_path):
     host, chains = setup(tmp_path)
     plan = chains.load_plan()
     assert chains.endpoint(plan) == "http://127.0.0.1:23801/v1"
@@ -836,7 +836,7 @@ def cohort(tmp_path, monkeypatch):
         ("contiguous", [[0, 1, 2, 3], [4, 5, 6], [7, 8, 9]]),
     ],
 )
-def test_prepare_splits_the_manifest_and_packs_one_bundle_per_part(cohort, split, members):
+def test_prepare_packs_one_bundle_per_partition(cohort, split, members):
     work, manifest = cohort
     host = Host()
     chains = bc.Chains(TAG, seams=host.seams(), echo=False)
@@ -865,7 +865,7 @@ def test_prepare_splits_the_manifest_and_packs_one_bundle_per_part(cohort, split
     assert stat.S_IMODE((work / "inputs-fict-p1" / "manifest.json").stat().st_mode) & 0o077 == 0
 
 
-def test_prepare_refuses_ports_outside_the_range_or_held_by_other_chains(cohort):
+def test_prepare_rejects_busy_or_out_of_range_ports(cohort):
     work, manifest = cohort
     host = Host()
     chains = bc.Chains(TAG, seams=host.seams(), echo=False)
@@ -889,7 +889,7 @@ def test_prepare_refuses_ports_outside_the_range_or_held_by_other_chains(cohort)
         chains.prepare(manifest, 3, 28160)
 
 
-def test_prepare_reuses_a_bundle_only_when_it_holds_the_same_cases(cohort):
+def test_bundle_reuse_requires_matching_cases(cohort):
     work, manifest = cohort
     rows = bc.read_json(manifest)["cases"]
     write(work / "inputs-fict-p1" / "manifest.json", {"cases": [rows[i] for i in (8, 6, 4, 2, 0)]})
@@ -908,7 +908,7 @@ def test_prepare_reuses_a_bundle_only_when_it_holds_the_same_cases(cohort):
     assert host.calls == [] and "p2: reusing inputs-fict-p2: 5 cases" in log(work)
 
 
-def test_the_command_line_passes_options_after_a_double_dash_to_configure(cohort, keep_umask, capsys, monkeypatch):
+def test_configure_receives_passthrough_arguments(cohort, keep_umask, capsys, monkeypatch):
     work, manifest = cohort
     inherited = work / "inputs-fictional-full"
     inherited.mkdir()
@@ -957,7 +957,7 @@ def test_the_command_line_passes_options_after_a_double_dash_to_configure(cohort
             bc.main(argv, seams=host.seams())
 
 
-def test_first_launch_survives_a_supervisor_exit_without_spawning_twice(tmp_path):
+def test_first_launch_survives_supervisor_restart(tmp_path):
     host, chains = setup(tmp_path, state="new")
 
     class Exit(BaseException):
@@ -978,7 +978,7 @@ def test_first_launch_survives_a_supervisor_exit_without_spawning_twice(tmp_path
 
 
 @pytest.mark.parametrize("at", ["plan", "launch"])
-def test_watcher_crash_during_recovery_tracks_the_launched_batch_or_uses_a_fresh_index(tmp_path, at):
+def test_watcher_recovers_dispatch_without_duplicate_launch(tmp_path, at):
     host, chains = setup(tmp_path)
     ended(tmp_path, "fict_p1")
     host.plans = [4, 4]
@@ -1009,7 +1009,7 @@ def test_watcher_crash_during_recovery_tracks_the_launched_batch_or_uses_a_fresh
     assert len(host.launched) == 1 and host.launched[0][0][-1] == expected
 
 
-def test_restore_ignores_inherited_native_settings_and_rejects_another_parts_instance(tmp_path, monkeypatch):
+def test_restore_requires_the_parts_own_instance(tmp_path, monkeypatch):
     host, chains = setup(tmp_path, parts=2)
     plan = chains.load_plan()
     first, second = plan["parts"]
@@ -1026,7 +1026,7 @@ def test_restore_ignores_inherited_native_settings_and_rejects_another_parts_ins
     assert host.calls == []
 
 
-def test_routes_pin_one_existing_provider_and_policy_for_each_part(cohort, monkeypatch, keep_umask):
+def test_routes_pin_provider_and_policy_per_part(cohort, monkeypatch, keep_umask):
     work, manifest = cohort
     host = Host()
     for name in ("TH_PROVIDER", "TH_DATA_POLICY"):
@@ -1068,8 +1068,8 @@ def test_routes_pin_one_existing_provider_and_policy_for_each_part(cohort, monke
         bc.part_routes([("p1", files[0][0], files[1][1])], 1)
 
 
-def test_explicit_part_route_rejects_a_credential_bound_to_another_endpoint(tmp_path):
-    from test_provider_profile import profile
+def test_route_rejects_credentials_for_another_endpoint(tmp_path):
+    from tests.support.providers import profile
 
     config = profile()
     config["endpoint"] = "http://127.0.0.1:24007/v1"
@@ -1122,7 +1122,7 @@ def test_stop_during_sleep_starts_no_new_dispatch_tick(tmp_path):
     assert ticks == [True]
 
 
-def test_status_distinguishes_final_assignments_from_failed_or_missing_outputs(tmp_path, capsys):
+def test_status_distinguishes_final_failed_and_missing(tmp_path, capsys):
     host, chains = setup(tmp_path)
     ended(tmp_path, "fict_p1", summary=CLOSED)
     write(chains.run_log("fict_p1"), "[fict_p1] audit exit=0\n[fict_p1] report exit=1\nBATCH_DONE\n")
@@ -1135,7 +1135,7 @@ def test_status_distinguishes_final_assignments_from_failed_or_missing_outputs(t
     assert "report for ended batches: 0 passed, 1 failed, 0 without a recorded exit" in output
 
 
-def test_duplicate_source_case_in_manifest_is_rejected_before_packing(cohort):
+def test_packing_rejects_duplicate_cases(cohort):
     work, manifest = cohort
     data = bc.read_json(manifest)
     data["cases"][1]["case_id"] = data["cases"][0]["case_id"]
@@ -1146,7 +1146,7 @@ def test_duplicate_source_case_in_manifest_is_rejected_before_packing(cohort):
     assert not host.calls
 
 
-def test_selected_parts_start_once_and_remaining_parts_join_the_same_plan(tmp_path):
+def test_partial_launch_reuses_the_partition_plan(tmp_path):
     host, chains = setup(tmp_path, parts=4, state="new")
     original = (chains.dir / "plan.json").read_bytes()
     with pytest.raises(ValueError, match="distinct part"):
@@ -1240,7 +1240,7 @@ def test_v3_plan_binds_the_runtime_inputs_policy_and_release(cohort, monkeypatch
     assert len(host.launched) == 1
 
 
-def test_freeze_design_accepts_older_passthrough_and_refuses_conflicts():
+def test_freeze_resolves_legacy_design_options():
     assert bc.design_options(None, ["--workers", "15", "--scenario-design=emergency-v3"]) == (
         "emergency-v3",
         ["--workers", "15"],

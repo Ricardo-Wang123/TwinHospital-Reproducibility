@@ -902,9 +902,10 @@ class _Execution:
                 return self.ed_checkpoints[self.ed_checkpoint_index]["decision_seconds"] / 3600
         return self.case["his_initial"].get("time_basis", {}).get("ed_decision_offsets_hours", {}).get(stage)
 
-    def role_response(
+    def _role_input(
         self, role: str, observation: dict[str, Any], *, phase: str, family: str | None = None
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], bool]:
+        """Build the role-visible request and identify a binding confirmation."""
         contract = contract_for(role, cast(str, observation.get("action")))
         base = {
             **deepcopy(observation),
@@ -1268,6 +1269,12 @@ class _Execution:
         binding_confirmation = self.design == scenario_design.EMERGENCY_V3 and "primary_binding_confirmation" in base
         if binding_confirmation:
             base["allowed_response_actions"] = ["sign_medication_names"]
+        return base, binding_confirmation
+
+    def role_response(
+        self, role: str, observation: dict[str, Any], *, phase: str, family: str | None = None
+    ) -> dict[str, Any]:
+        base, binding_confirmation = self._role_input(role, observation, phase=phase, family=family)
         original_hash = digest(base)
         current = base
         corrections = []

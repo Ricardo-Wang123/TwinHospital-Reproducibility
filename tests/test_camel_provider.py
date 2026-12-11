@@ -43,7 +43,7 @@ class FakeTransport:
 @pytest.mark.camel
 @unittest.skipUnless(importlib.util.find_spec("camel"), "CAMEL is installed in the project virtualenv")
 class CamelProviderTests(unittest.TestCase):
-    def test_provider_outage_keeps_exact_failed_request_link_without_stale_usage(self):
+    def test_outage_links_failed_request_without_stale_usage(self):
         with tempfile.TemporaryDirectory() as root:
             transport = FakeTransport()
 
@@ -69,7 +69,7 @@ class CamelProviderTests(unittest.TestCase):
             self.assertEqual(session.last_request_id, "failed-http-request")
             self.assertIsNone(session.last_usage)
 
-    def test_current_visible_state_is_sent_once_and_failed_call_has_no_stale_usage(self):
+    def test_visible_state_is_sent_once_and_usage_is_per_call(self):
         with tempfile.TemporaryDirectory() as root:
             transport = FakeTransport()
             factory = BudgetedCamelFactory(
@@ -106,7 +106,7 @@ class CamelProviderTests(unittest.TestCase):
             self.assertIsNone(session.last_request_id)
             self.assertIsNone(session.last_usage)
 
-    def test_single_call_normalization_journal_preserves_pharmacist_return(self):
+    def test_normalization_preserves_pharmacist_return(self):
         with tempfile.TemporaryDirectory() as root:
             transport = FakeTransport()
             transport.evidence_dir = Path(root)

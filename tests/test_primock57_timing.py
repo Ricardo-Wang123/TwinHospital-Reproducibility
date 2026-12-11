@@ -31,7 +31,7 @@ def test_fillers_and_tags_are_not_content_words():
     assert timing.count_words("Um, I have <UNSURE>chest pain</UNSURE> uh-huh <UNIN/>") == (6, 4)
 
 
-def test_corpus_merges_turns_and_keeps_unintelligible_speech_out_of_rates(tmp_path):
+def test_turn_rates_exclude_unintelligible_speech(tmp_path):
     write(
         tmp_path,
         "c1",
@@ -51,7 +51,7 @@ def test_corpus_merges_turns_and_keeps_unintelligible_speech_out_of_rates(tmp_pa
     assert summary["patient"]["pooled_content_wpm"] == pytest.approx(120.0)
 
 
-def test_leave_one_out_is_exact_when_every_consultation_has_one_rate(tmp_path):
+def test_leave_one_out_matches_single_rate_consultations(tmp_path):
     write(tmp_path, "c1", doctor=[(0, 4, words(8))], patient=[(4, 6, words(4))])
     write(tmp_path, "c2", doctor=[(0, 8, words(16))], patient=[(8, 10, words(4))])
     write(tmp_path, "c3", doctor=[(0, 2, words(4))], patient=[(2, 6, words(8))])

@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache, reduce
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 from twinhospital.handoff.ed_metrics import (
@@ -422,6 +423,7 @@ def _assignment_rows(
         source_reference = (source_gold or {}).get(case["case_id"])
         med_reference = (active_med_gold or {}).get(case["case_id"])
         row.update(
+            run_id=run["run_id"],
             status=run["status"],
             error_type=run.get("error_type"),
             failure_reason=run.get("failure_reason"),
@@ -914,18 +916,61 @@ def _write_report(scored, output):
     else:
         ref_key = frozen_reference
     directory_path = output / (f"medication_names_{ref_key}" if ref_key else "medication_names_workflow")
-    previous_summary = directory_path / "summary.json"
-    if previous_summary.exists():
-        previous = json.loads(previous_summary.read_bytes())
-        previous_identity = previous.get("medication_ingredient_agreement", {}).get("identity", {})
-        if previous.get("scoring_rule") != SCORING_RULE or previous_identity.get("rule") != INGREDIENT_RULE:
-            raise ValueError("Use a separate output directory for the new medication scoring rule")
-    directory_path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for file, payload in (
-        ("summary.json", report),
-        ("assignments.private.json", rows),
-        ("halts.private.json", incidents),
-    ):
-        (directory_path / file).write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _publish_report(
+        directory_path, {"summary.json": report, "assignments.private.json": rows, "halts.private.json": incidents}
+    )
     print(json.dumps(report, ensure_ascii=False))
     return report
+
+
+def _publish_report(directory: Path, files: dict) -> None:
+    """Publish all three files together, including when refreshing an older plain directory."""
+    import fcntl
+
+    directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=directory.parent, prefix=".report-") as temporary:
+        stage = Path(temporary) / "report"
+        stage.mkdir(mode=0o700)
+        for name, payload in files.items():
+            (stage / name).write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        with (directory.parent / ".report-publish.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not directory.exists():
+                stage.rename(directory)
+                return
+            summary = directory / "summary.json"
+            if summary.exists():
+                previous = json.loads(summary.read_bytes())
+                identity = previous.get("medication_ingredient_agreement", {}).get("identity", {})
+                if previous.get("scoring_rule") != SCORING_RULE or identity.get("rule") != INGREDIENT_RULE:
+                    raise ValueError("Use a separate output directory for the new medication scoring rule")
+
+            versions = directory / ".report-versions"
+            versions.mkdir(mode=0o700, exist_ok=True)
+            current = versions / "current"
+            if not current.is_symlink():
+                # Preserve the old files while converting their public names to stable links.
+                original = versions / "a"
+                original.mkdir(mode=0o700, exist_ok=True)
+                for name in files:
+                    if (directory / name).is_file():
+                        backup = stage / ("old-" + name)
+                        backup.hardlink_to(directory / name)
+                        backup.replace(original / name)
+                current.symlink_to(original.name, target_is_directory=True)
+
+            # Only the inactive slot is written. A failed update can be retried in that slot.
+            inactive = versions / ("b" if current.readlink() == Path("a") else "a")
+            inactive.mkdir(mode=0o700, exist_ok=True)
+            for name in files:
+                (stage / name).replace(inactive / name)
+                public = directory / name
+                target = Path(".report-versions") / "current" / name
+                if not public.is_symlink() or public.readlink() != target:
+                    link = stage / name
+                    link.symlink_to(target)
+                    link.replace(public)
+            pointer = stage / "current"
+            pointer.symlink_to(inactive.name, target_is_directory=True)
+            pointer.replace(current)

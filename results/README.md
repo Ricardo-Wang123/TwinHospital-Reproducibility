@@ -69,6 +69,10 @@ uv run twinhospital-run --config "$RUN" report --reference "$ED_COHORT/reference
 
 ## Frozen server comparison
 
+The report publishes the summary, assignment rows and halt records together. An interrupted update preserves the previous report. Current assignment rows with a trace include its run ID.
+
+The analysis requires a selected trace and a note-scoring record for each completed assignment. Notes explicitly recorded as unsigned remain unscored. Several selections can share a note-score file. The replicate analysis checks that the factorial and repeat inputs identify distinct runs and batch tips.
+
 The `emergency_v3` report block identifies the server design and uses the dual-reference ED measures. Each merged partition uses its declared endpoint and previously confirmed data policy. The summary records the verified plan hash. Keep the discovery pilot and server comparison in separate reports. [Protocol, measures and denominators](../study/EMERGENCY_V3.md)
 
 ## Document fact verification

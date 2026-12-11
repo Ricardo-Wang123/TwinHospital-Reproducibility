@@ -11,7 +11,7 @@ def test_problem_list_and_items_can_be_queried_and_projected():
         assert verify_projection(page, project_history_page(page))
 
 
-def test_reports_distinguish_a_returned_record_from_actual_model_delivery():
+def test_report_distinguishes_returned_and_delivered_records():
     run = {
         "artifacts": {"physician_opening_ips": {"fixture": True}},
         "events": [

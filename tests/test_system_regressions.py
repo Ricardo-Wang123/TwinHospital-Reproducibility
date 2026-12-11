@@ -219,7 +219,7 @@ def test_observed_client_renews_only_when_rejection_is_proven(native_capture, fa
     assert capture.dispatch_blocked.is_set() == (failure in {"rejected_with_mutation", "timeout"})
 
 
-def test_ed_scheduler_preserves_technical_attempt_and_retries_the_same_assignment(tmp_path, monkeypatch):
+def test_scheduler_retries_and_preserves_failed_attempt(tmp_path, monkeypatch):
     from threading import Event
     from types import SimpleNamespace
 
@@ -477,7 +477,7 @@ def test_code_fingerprint_hashes_every_engine_module_it_imports():
 
 @pytest.fixture
 def ed_report_inputs(tmp_path):
-    from test_medication_names import catalogue
+    from tests.support.prescribing import catalogue
     from twinhospital.linked.formulary_search import FormularyDirectory
 
     cases = [
@@ -540,7 +540,7 @@ def ed_report(tmp_path, batch, spec, manifest):
     return summary, json.loads(assignments.read_bytes())
 
 
-def test_ed_repeat_counts_only_frozen_assignments_including_unobserved(tmp_path, ed_report_inputs):
+def test_repeat_counts_unobserved_frozen_assignments(tmp_path, ed_report_inputs):
     batch, spec, manifest, _ = ed_report_inputs
     summary, details = ed_report(tmp_path, batch, spec, manifest)
     plan = spec["linked_acceptance"]["assignment_plan"]
@@ -568,7 +568,7 @@ def test_ed_repeat_rejects_switched_profile_id(tmp_path, ed_report_inputs):
     assert not (tmp_path / "report").exists()
 
 
-def test_ed_repeat_rejects_archived_profile_with_changed_conditions(tmp_path, ed_report_inputs):
+def test_repeat_rejects_changed_archived_conditions(tmp_path, ed_report_inputs):
     batch, spec, manifest, _ = ed_report_inputs
     profile = next(row for row in spec["linked_acceptance"]["profiles"] if row["label"] == BASELINE_LABEL)
     profile["conditions"]["prescription"]["workflow"] = "ai_first_prescribing"

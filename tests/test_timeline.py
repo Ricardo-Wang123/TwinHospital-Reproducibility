@@ -5,8 +5,9 @@ from typing import Any, cast
 
 import pytest
 
-from test_medication_names import MODELS, catalogue
-from test_soap_visit import soap_case, soap_runner
+from tests.support.encounters import soap_case, soap_runner
+from tests.support.prescribing import MODELS, catalogue
+from tests.support.timelines import baseline_run, call, final_lineage, result_table, run
 from twinhospital.handoff import timeline
 from twinhospital.linked.formulary_search import FormularyDirectory
 from twinhospital.linked.linked_acceptance import linked_profiles
@@ -17,41 +18,8 @@ PARAMETERS = timeline.load_parameters(CONFIG_DIR / "timing_parameters.json")
 P = timeline.central(PARAMETERS)
 
 
-def call(sequence, role, action, observation=None, response=None, status="completed", phase="consultation"):
-    return {
-        "sequence": sequence,
-        "role": role,
-        "phase": phase,
-        "status": status,
-        "observation": {"action": action, **(observation or {})},
-        "response": response,
-    }
-
-
 def utterance(sequence, role, text, phase="consultation"):
     return {"sequence": sequence, "speaker_role": role, "text": text, "phase": phase}
-
-
-def run(
-    calls,
-    transcript=(),
-    activities=(),
-    workflow=("direct_consultation", "physician_prescribing", "manual_documentation"),
-    case_id="c",
-    group="copd",
-):
-    return {
-        "run_id": f"{case_id}:{'-'.join(workflow)}",
-        "case_id": case_id,
-        "group": group,
-        "status": "completed",
-        "scenario_design": EMERGENCY_V3,
-        "prescribing_diagnosis": "own_assessment",
-        "calls": list(calls),
-        "activities": list(activities),
-        "artifacts": {"transcript": list(transcript)},
-        "conditions": {task: {"workflow": level} for task, level in zip(timeline.WORKFLOWS, workflow)},  # noqa: B905
-    }
 
 
 def doctor_quantities(load):
@@ -62,7 +30,7 @@ def test_identifiers_and_addresses_are_not_words():
     assert timeline.count_words("S-4f9e34afda6b | Fixture complaint, see http://hl7.org/x 1.0 mmol/L") == 5
 
 
-def test_note_sections_are_content_and_unknown_prose_is_reported():
+def test_note_sections_and_unclassified_prose():
     unknown = set()
     units = list(
         timeline.text_units(
@@ -81,7 +49,7 @@ def test_note_sections_are_content_and_unknown_prose_is_reported():
     assert unknown == {"mystery"}
 
 
-def test_emergency_v2_flags_and_indexes_are_not_read_and_triage_complaints_are_chart_content():
+def test_v2_triage_text_counts_as_chart_reading():
     observation = {
         "allergy_dialogue": "fixed_history",
         "diagnosis_coding_scope": "Code only what the chart supports today.",
@@ -101,7 +69,7 @@ def test_emergency_v2_flags_and_indexes_are_not_read_and_triage_complaints_are_c
     assert quantities["reading_chart"] == timeline.count_words("Fixture shortness of breath") == 4
 
 
-def test_an_emergency_v2_note_is_written_once_by_its_sections_not_again_as_its_rendered_text():
+def test_v2_note_counts_section_text_once():
     sections = {
         "Subjective": ["Fixture cough for two days"],
         "Objective": ["Fixture temperature 38.1 C"],
@@ -124,7 +92,7 @@ def test_an_emergency_v2_note_is_written_once_by_its_sections_not_again_as_its_r
     assert "reading_chart" not in doctor_quantities(timeline.workload(later))[1]
 
 
-def test_reading_counts_new_content_once_and_never_the_dialogue_the_reader_took_part_in():
+def test_readers_skip_known_content_and_own_dialogue():
     row = {"records": [{"display": "Fixture lactate", "value_raw": "1.0", "unit_raw": "mmol/L"}]}
     transcript = [
         utterance(1, "doctor", "Any pain today?"),
@@ -163,7 +131,7 @@ def test_reading_counts_new_content_once_and_never_the_dialogue_the_reader_took_
     assert second == {"reading_prose": 3, "decision": 1}
 
 
-def test_result_tables_are_read_row_by_row_without_their_time_qualifiers():
+def test_result_rows_exclude_time_qualifiers():
     block = {
         "presentation": {
             "stage": "presentation",
@@ -225,28 +193,9 @@ def test_result_tables_are_read_row_by_row_without_their_time_qualifiers():
     assert load["unclassified"] == {"keys": [], "fields": []}
 
 
-def _results(*rows, section="ed_diagnostic_reports"):
-    columns = ["name", "value_raw", "unit_raw"][: len(rows[0])]
-    return {
-        "ed_results": {
-            "presentation": {
-                "stage": "presentation",
-                "tables": [
-                    {
-                        "section": section,
-                        "common": {"status": "final"},
-                        "columns": columns,
-                        "rows": [list(r) for r in rows],
-                    }
-                ],
-            }
-        }
-    }
-
-
-def test_table_rows_count_once_each_and_a_longer_row_is_read_word_by_word():
+def test_row_length_determines_reading_cost():
     finding = "ECG: fixture sinus tachycardia at one hundred and four per minute without acute changes"
-    chart = _results(["Fixture troponin pending"], [finding], section="ed_reassessment_workup")
+    chart = result_table(["Fixture troponin pending"], [finding], section="ed_reassessment_workup")
     end = {"action": "end_interview", "reason": "Enough."}
     load = timeline.workload(
         run([call(1, "doctor", "interview", chart, end), call(2, "doctor", "interview", chart, end)])
@@ -257,7 +206,7 @@ def test_table_rows_count_once_each_and_a_longer_row_is_read_word_by_word():
     assert again == {"decision": 1}
 
 
-def test_own_text_restated_in_the_note_is_a_copy_not_typing():
+def test_restating_own_text_counts_as_copy():
     assessment = "Fixture pneumonia with low oxygen saturation"
     recorded = {
         "action": "assessment_complete",
@@ -280,15 +229,22 @@ def test_own_text_restated_in_the_note_is_a_copy_not_typing():
     assert document == {"decision": 1, "writing": 4, "pull": 1}
 
 
-def test_a_seen_chart_row_restated_in_the_objective_is_a_template_pull_but_typed_in_the_subjective():
+@pytest.mark.parametrize(
+    ("headings", "expected"),
+    [
+        pytest.param({"Objective": "Results"}, {"writing": 3, "pull": 1}, id="objective-pull"),
+        pytest.param({"Subjective": "History of Present Illness"}, {"writing": 7}, id="subjective-typed"),
+        pytest.param(
+            {"Subjective": "History of Present Illness", "Objective": "Results"},
+            {"writing": 7, "pull": 1},
+            id="both-sections",
+        ),
+    ],
+)
+def test_chart_restatement_cost_by_section(headings, expected):
     item = "Fixture lactate 4.1 mmol/L"
-    note = {
-        "sections": {
-            "Subjective": {"History of Present Illness": [item]},
-            "Objective": {"Results": [item]},
-            "Assessment": "Sepsis is likely",
-        }
-    }
+    sections = {section: {heading: [item]} for section, heading in headings.items()}
+    note = {"sections": {**sections, "Assessment": "Sepsis is likely"}}
     load = timeline.workload(
         run(
             [
@@ -296,17 +252,16 @@ def test_a_seen_chart_row_restated_in_the_objective_is_a_template_pull_but_typed
                     1,
                     "doctor",
                     "document",
-                    _results(["Fixture lactate", "4.1", "mmol/L"]),
+                    result_table(["Fixture lactate", "4.1", "mmol/L"]),
                     {"action": "draft", "content": note},
                 )
             ]
         )
     )
-    # The row is read at a glance and pulled into the Objective; the Subjective and Assessment are typed.
-    assert doctor_quantities(load) == [{"reading_rows": 1, "decision": 1, "writing": 4 + 3, "pull": 1}]
+    assert doctor_quantities(load) == [{"reading_rows": 1, "decision": 1, **expected}]
 
 
-def test_a_template_pulls_a_result_in_clinical_order_whatever_the_order_of_the_table_columns():
+def test_result_pulls_ignore_column_order():
     table = {
         "section": "ed_diagnostic_reports",
         "common": {"status": "final", "unit_raw": "mmol/L"},
@@ -330,7 +285,7 @@ def test_a_template_pulls_a_result_in_clinical_order_whatever_the_order_of_the_t
     assert list(timeline.clinical_rows({"common": {}, "columns": ["display"], "rows": [["Fixture exam"]]})) == []
 
 
-def test_reading_a_note_draft_is_documentation_and_reading_the_intake_report_is_record_review():
+def test_draft_and_intake_report_have_distinct_review_costs():
     sections = {
         "Subjective": {"History of Present Illness": ["Fixture cough for two days"]},
         "Assessment": "Fixture pneumonia likely",
@@ -354,7 +309,7 @@ def test_reading_a_note_draft_is_documentation_and_reading_the_intake_report_is_
     assert audit["record_review"] == pytest.approx(6 * 60 / P["prose_reading_words_per_minute"])
 
 
-def test_a_rewrite_after_a_rejection_reads_the_returned_draft_and_copies_from_it():
+def test_rejected_draft_counts_as_read_and_copied():
     draft = {"sections": {"Assessment": "Fixture pneumonia likely\nFixture sepsis excluded"}}
     rewrite = {"sections": {"Assessment": "Fixture pneumonia likely\nFixture sepsis excluded today"}}
     load = timeline.workload(
@@ -376,7 +331,7 @@ def test_a_rewrite_after_a_rejection_reads_the_returned_draft_and_copies_from_it
     assert doctor_quantities(load) == [{"reading_draft": 3 + 3, "decision": 1, "writing": 1, "pull": 1}]
 
 
-def test_a_role_does_not_reread_its_own_words_and_failed_calls_are_dropped():
+def test_reading_excludes_own_words_and_failed_calls():
     draft = {"sections": {"Assessment": "Fixture reasoning about the problem."}}
     load = timeline.workload(
         run(
@@ -411,7 +366,20 @@ def test_a_role_does_not_reread_its_own_words_and_failed_calls_are_dropped():
     assert load["excluded_calls"] == {"invalid_schema": 1}
 
 
-def test_ai_calls_cost_latency_and_the_physician_waits_only_for_prescribing_and_documentation_tools():
+@pytest.mark.parametrize(
+    ("role", "action", "waits"),
+    [
+        pytest.param("preconsult_ai", "collect", False, id="intake"),
+        pytest.param("rx_ai", "propose_medication_names", True, id="prescribing"),
+        pytest.param("scribe", "document", True, id="scribe"),
+    ],
+)
+def test_physician_wait_by_tool(role, action, waits):
+    priced = timeline.price(timeline.workload(run([call(1, role, action)])), P)
+    assert priced["physician_waiting_ai_seconds"] == (P["ai_latency_seconds"] if waits else 0)
+
+
+def test_ai_calls_add_elapsed_time():
     load = timeline.workload(
         run(
             [
@@ -427,7 +395,7 @@ def test_ai_calls_cost_latency_and_the_physician_waits_only_for_prescribing_and_
     assert priced["physician_active_seconds"] == 0
 
 
-def test_dialogue_is_priced_by_words_and_turns_for_both_speakers():
+def test_dialogue_cost_by_words_and_turns():
     transcript = [
         utterance(1, "doctor", "one two three"),
         utterance(2, "patient", "four five"),
@@ -444,7 +412,7 @@ def test_dialogue_is_priced_by_words_and_turns_for_both_speakers():
     assert priced["physician_active_seconds"] == pytest.approx(expected)  # the patient reads nothing
 
 
-def test_prescribing_charges_entries_and_the_disposition_reason_but_not_study_rationales():
+def test_prescribing_cost_excludes_study_rationales():
     load = timeline.workload(
         run(
             [
@@ -468,7 +436,7 @@ def test_prescribing_charges_entries_and_the_disposition_reason_but_not_study_ra
     assert doctor_quantities(load) == [{"decision": 1, "entry": 1, "writing": 2}]
 
 
-def test_a_signature_whose_names_were_looked_up_counts_as_look_ups_not_entries():
+def test_signed_lookup_names_avoid_duplicate_entry_cost():
     signed = {
         "action": "sign_medication_names",
         "medications": [{"name": "Alpha"}, {"name": "Beta"}],
@@ -501,7 +469,7 @@ def _looked_up(*names):
     return {"catalogue_lookup": {"looked_up_names": list(names), "instruction": "Choose from the returned entries."}}
 
 
-def test_two_lookups_in_one_decision_charge_each_name_once():
+def test_repeated_lookup_within_decision_counts_once():
     phase = "prescribing_names_signature_0"
     sign = "sign_medication_names"
     load = timeline.workload(
@@ -526,7 +494,7 @@ def test_two_lookups_in_one_decision_charge_each_name_once():
     assert signature == {"decision": 1, "entry": 2, "writing": 2}
 
 
-def test_the_same_name_looked_up_in_two_decisions_is_charged_in_each():
+def test_separate_decisions_charge_separate_lookups():
     propose, sign = "propose_medication_names", "sign_medication_names"
     proposal, signing = "prescribing_names_physician_proposal", "prescribing_names_signature_0"
     load = timeline.workload(
@@ -561,7 +529,7 @@ def _case_runs(case_id, group, extra_words):
     return [timeline.workload(manual), timeline.workload(postvisit)]
 
 
-def test_documentation_with_dictation_adds_dictation_beside_the_audit_log_category():
+def test_dictation_adds_to_logged_documentation_time():
     manual, postvisit = _case_runs("c1", "copd", 30)
     written = 40 * 60 / P["writing_words_per_minute"]
     dictated = 30 * 60 / P["monologue_words_per_minute"]
@@ -585,7 +553,7 @@ def test_documentation_with_dictation_adds_dictation_beside_the_audit_log_catego
     assert low <= high
 
 
-def test_contrasts_resample_cases_only_within_groups_that_hold_two_cases():
+def test_bootstrap_resamples_within_eligible_groups():
     two_per_group = [
         load for i, group in enumerate(["copd", "copd", "uti", "uti"]) for load in _case_runs(f"c{i}", group, 5 + i)
     ]
@@ -597,41 +565,20 @@ def test_contrasts_resample_cases_only_within_groups_that_hold_two_cases():
     assert note["cases"] == 5 and note["uncertainty"] == "parameters_only"
 
 
-def test_every_parameter_lies_in_its_range_and_names_a_source():
+def test_timing_parameters_have_ranges_and_sources():
     for name, spec in PARAMETERS["parameters"].items():
         assert spec["low"] <= spec["value"] <= spec["high"], name
         assert spec["status"] in {"measured", "literature", "calibration_pending", "assumed"} and spec["source"]
 
 
-def _baseline_run(
-    case_id, rows, words, entries, workflow=("direct_consultation", "physician_prescribing", "manual_documentation")
-):
-    """A run in which the physician reads result rows, records diagnoses and types a note of new words."""
-    chart = _results(*[[f"Fixture analyte {i}", str(i)] for i in range(rows)])
-    recorded = {
-        "action": "assessment_complete",
-        "diagnoses": [{"display": f"Fixture condition {i}"} for i in range(entries)],
-    }
-    note = {"sections": {"Assessment": " ".join(f"w{i}" for i in range(words))}}
-    return run(
-        [
-            call(1, "doctor", "interview", chart, {"action": "end_interview"}),
-            call(2, "doctor", "record_diagnosis", {}, recorded),
-            call(3, "doctor", "document", {}, {"action": "draft", "content": note}),
-        ],
-        workflow=workflow,
-        case_id=case_id,
-    )
-
-
-def test_calibrate_meets_the_target_medians_on_the_baseline_and_flags_clipping(tmp_path):
+def test_baseline_calibration_reports_clipped_targets(tmp_path):
     loads = [
         timeline.workload(r)
         for r in (
-            _baseline_run("c1", 10, 100, 1),
-            _baseline_run("c2", 20, 200, 2),
-            _baseline_run("c3", 30, 300, 3),
-            _baseline_run("c4", 900, 9000, 90, workflow=("direct_consultation", "physician_prescribing", "postvisit")),
+            baseline_run("c1", 10, 100, 1),
+            baseline_run("c2", 20, 200, 2),
+            baseline_run("c3", 30, 300, 3),
+            baseline_run("c4", 900, 9000, 90, workflow=("direct_consultation", "physician_prescribing", "postvisit")),
         )
     ]
     targets = {"documentation": 2.0, "record_review": 0.1, "order_entry": 0.5}
@@ -664,11 +611,11 @@ def test_calibrate_meets_the_target_medians_on_the_baseline_and_flags_clipping(t
     assert timeline.calibrate(loads[3:], PARAMETERS) is None
 
 
-def test_the_command_writes_a_fitted_parameter_file(tmp_path):
+def test_cli_writes_fitted_parameters(tmp_path):
     for case_id, rows, words, entries in (("c1", 10, 100, 1), ("c2", 20, 200, 2)):
         folder = tmp_path / "runs" / case_id
         folder.mkdir(parents=True)
-        (folder / "run.json").write_text(json.dumps(_baseline_run(case_id, rows, words, entries)), encoding="utf-8")
+        (folder / "run.json").write_text(json.dumps(baseline_run(case_id, rows, words, entries)), encoding="utf-8")
     fitted = tmp_path / "fitted.json"
     timeline.main([str(tmp_path / "runs"), "--calibrate", str(fitted)])
     data = timeline.load_parameters(fitted)
@@ -706,7 +653,7 @@ def fixture_runs(tmp_path_factory):
     return runs
 
 
-def test_fixture_runs_have_no_unclassified_inputs_and_match_the_constants_they_replace(fixture_runs):
+def test_fixture_inputs_have_classified_costs(fixture_runs):
     for workflow, recorded in fixture_runs.items():
         load = timeline.workload(json.loads(json.dumps(recorded)))
         assert load["unclassified"] == {"keys": [], "fields": []}, workflow
@@ -718,7 +665,7 @@ def test_fixture_runs_have_no_unclassified_inputs_and_match_the_constants_they_r
         assert summary["timeline"][-1]["end"] == pytest.approx(summary["elapsed_seconds"], abs=0.01)
 
 
-def test_documentation_conditions_shift_writing_to_dictation_and_reading_the_draft(fixture_runs):
+def test_documentation_modes_shift_work_between_activities(fixture_runs):
     manual = timeline.quantities(
         timeline.workload(fixture_runs[("direct_consultation", "physician_prescribing", "manual_documentation")])
     )
@@ -729,7 +676,7 @@ def test_documentation_conditions_shift_writing_to_dictation_and_reading_the_dra
     assert postvisit["reading_draft"] > manual["reading_draft"]
 
 
-def test_contrasts_compare_one_factor_within_the_case_and_are_reproducible(fixture_runs):
+def test_factor_contrasts_are_paired_and_reproducible(fixture_runs):
     loads = [timeline.workload(r) for r in fixture_runs.values()]
     first = timeline.contrasts(loads, PARAMETERS, draws=50, seed=3)
     assert first == timeline.contrasts(loads, PARAMETERS, draws=50, seed=3)
@@ -748,10 +695,10 @@ def test_contrasts_compare_one_factor_within_the_case_and_are_reproducible(fixtu
     assert isinstance(note["sign_agrees_with_default_timing"], bool)
 
 
-def test_fit_and_report_together_matches_reloading_the_fitted_parameters(tmp_path):
+def test_saved_and_inline_calibration_agree(tmp_path):
     paths = []
     for n, workflow in enumerate(("manual_documentation", "postvisit")):
-        value = _baseline_run("fixture", 20, 200, 2, ("direct_consultation", "physician_prescribing", workflow))
+        value = baseline_run("fixture", 20, 200, 2, ("direct_consultation", "physician_prescribing", workflow))
         path = tmp_path / f"fixture-{n}.run.json"
         path.write_text(json.dumps(value))
         paths.append(str(path))
@@ -765,7 +712,7 @@ def test_fit_and_report_together_matches_reloading_the_fitted_parameters(tmp_pat
     )
 
 
-def test_parameter_files_from_v11_keep_their_values_and_pick_up_the_two_new_costs(tmp_path):
+def test_v11_parameters_inherit_new_cost_defaults(tmp_path):
     data = json.loads(json.dumps(PARAMETERS))
     data["parameters"]["writing_words_per_minute"]["value"] = 80
     for name in ("result_row_seconds", "template_pull_seconds"):
@@ -776,73 +723,7 @@ def test_parameter_files_from_v11_keep_their_values_and_pick_up_the_two_new_cost
     assert loaded == {**P, "writing_words_per_minute": 80}
 
 
-def final_lineage(tmp_path):
-    """A fictional first batch with a completed, a driver-error and a stopped assignment, and the recovery batch
-    that reruns the stopped one."""
-    from twinhospital.linked import batch_recovery
-
-    def write(path, value):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(value))
-
-    cid = "fixture"
-    first, last = tmp_path / "first", tmp_path / "last"
-    levels = ("manual_documentation", "brief_to_note", "postvisit")
-    profiles = []
-    runs = {}
-    for level in levels:
-        value = _baseline_run(cid, 15, 45, 1, ("direct_consultation", "physician_prescribing", level))
-        profiles.append({"config_id": level, "label": level, "conditions": value["conditions"]})
-        runs[level] = {**value, "config_id": level, "input_hash": "fictional"}
-    spec = {
-        "batch": first.name,
-        "mode": "linked-acceptance",
-        "medication_names_only": True,
-        "scenario_design": EMERGENCY_V3,
-        "prescribing_diagnosis": "own_assessment",
-        "cases": [{"case_id": cid, "runtime_input_hash": "fictional", "group": "copd"}],
-        "linked_acceptance": {"profiles": profiles, "planned_unique_encounters": len(profiles)},
-    }
-    write(first / "specification.json", spec)
-
-    def trace(batch, level, number=1):
-        label = level if number == 1 else f"{level}__retry_{number}"
-        path = batch / cid / label / "runs" / "entry" / "run.json"
-        write(path, {**runs[level], "run_id": f"{batch.name}:{cid}:{label}"})
-        return {"status": "completed", "config_id": level, "result_path": str(path), "attempt_number": number}
-
-    old, brief, post = levels
-    records = {
-        old: trace(first, old),
-        brief: {"status": "driver_error", "config_id": brief},
-        post: {"config_id": post, "status": "stopped_provider", "result_path": "unused-obsolete-file"},
-    }
-    write(first / "batch_summary.json", {"cases": [{"case_id": cid, "attempts": records}]})
-    plan = batch_recovery.build_plan(first)
-    write(
-        last / "specification.json",
-        {
-            **spec,
-            "batch": last.name,
-            "linked_acceptance": {**spec["linked_acceptance"], "planned_unique_encounters": 1, "assignment_plan": plan},
-        },
-    )
-    write(
-        last / "batch_summary.json",
-        {
-            "cases": [
-                {
-                    "case_id": cid,
-                    "attempts": {post: trace(last, post, 2)},
-                    "prior_attempts": {post: [{"result_path": "unused-fresh-attempt"}]},
-                }
-            ]
-        },
-    )
-    return first, last, cid, levels
-
-
-def test_final_batches_reports_only_the_latest_trace_for_each_assignment(tmp_path):
+def test_final_batch_uses_latest_assignment_trace(tmp_path):
     first, last, cid, (old, _, post) = final_lineage(tmp_path)
     with pytest.raises(ValueError, match="still has assignments to recover"):
         timeline.main([str(first), "--final-batches", "--output", str(tmp_path / "timeline.json")])
@@ -855,7 +736,7 @@ def test_final_batches_reports_only_the_latest_trace_for_each_assignment(tmp_pat
         timeline.main([str(last), str(last), *args])
 
 
-def test_contrast_pricing_uses_the_same_seconds_as_the_event_timeline(fixture_runs):
+def test_contrast_pricing_matches_event_time(fixture_runs):
     loads = [timeline.workload(run) for run in fixture_runs.values()]
     report = timeline.contrasts(loads, PARAMETERS, draws=0)
     for contrast in report["contrasts"]:
@@ -880,7 +761,7 @@ def test_contrast_pricing_uses_the_same_seconds_as_the_event_timeline(fixture_ru
         )
 
 
-def test_copying_one_draft_line_to_another_section_or_a_second_item_costs_a_pull():
+def test_copying_between_note_items_costs_one_pull():
     fixture_text = "Fixture symptoms improved"
     before = {"sections": {"Subjective": {"History": [fixture_text]}}}
     after = {"sections": {"Subjective": {"History": [fixture_text, fixture_text]}, "Assessment": fixture_text}}

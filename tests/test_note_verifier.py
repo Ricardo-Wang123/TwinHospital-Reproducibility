@@ -6,130 +6,10 @@ from copy import deepcopy
 
 import pytest
 
-from test_medication_names import MODELS
-from test_soap_visit import SoapActors, SoapRole, catalogue, soap_case, soap_runner
+from tests.support.prescribing import MODELS
+from tests.support.verified_notes import clean_note_sections, run_signed_encounter
 from twinhospital.linked import note_verifier as nv
 from twinhospital.linked import soap_visit
-from twinhospital.linked.formulary_search import FormularyDirectory
-from twinhospital.linked.linked_acceptance import linked_profiles
-
-
-def _rich_fictional_case(directory):
-    case = soap_case(directory)
-    case["patient_initial"]["patient_facts"] = [
-        {
-            "fact_id": "dyspnea",
-            "topic": "reported_symptom",
-            "status": "reported",
-            "value": "Shortness of breath for three days",
-            "source_refs": ["src_aaaaaaaaaaaaaaaaaaaaaaaa"],
-        },
-        {"fact_id": "no_cp", "topic": "reported_symptom", "status": "denied", "value": "Denies chest pain"},
-        {
-            "fact_id": "allergy",
-            "topic": "allergy_history",
-            "status": "reported",
-            "value": "Allergic to Penicillin (rash)",
-            "allergens": [{"name": "Penicillin", "reaction": "rash"}],
-        },
-        {
-            "fact_id": "home_med",
-            "topic": "home_medication",
-            "status": "reported",
-            "value": "Takes Tiotropium 18 mcg daily at home",
-        },
-    ]
-    case["his_initial"]["allergy_record"] = {
-        "status": "allergy_reported",
-        "items": [{"name": "Penicillin", "reaction": "rash"}],
-    }
-    case["his_initial"]["current_observations"] = [
-        {
-            "record_id": "obs_" + "1" * 24,
-            "name": "Heart rate",
-            "value_raw": "104",
-            "unit_raw": "beats/min",
-            "status": "final",
-            "available_at": "physician_consultation",
-            "source_kind": "Fixture triage",
-            "time": {"recorded_offset_hours": 0.1},
-        },
-        {
-            "record_id": "obs_" + "2" * 24,
-            "name": "Temperature",
-            "value_raw": "99.0",
-            "unit_raw": "F",
-            "status": "final",
-            "available_at": "physician_consultation",
-            "source_kind": "Fixture triage",
-            "time": {"recorded_offset_hours": 0.1},
-        },
-        {
-            "record_id": "obs_" + "3" * 24,
-            "name": "Blood pressure",
-            "value_raw": "148/86",
-            "unit_raw": "mmHg",
-            "status": "final",
-            "available_at": "physician_consultation",
-            "source_kind": "Fixture triage",
-            "time": {"recorded_offset_hours": 0.1},
-        },
-    ]
-    case["his_initial"]["ed_diagnostic_reports"] = [
-        {
-            "record_id": "obs_" + "4" * 24,
-            "name": "Lactate",
-            "value_raw": "1.0",
-            "unit_raw": "mmol/L",
-            "status": "final",
-            "available_at": "presentation",
-            "source_kind": "Fixture laboratory",
-            "time": {"recorded_offset_hours": 0.1},
-        },
-    ]
-    case["his_initial"]["ed_workup"] = [
-        {
-            "kind": "ed_diagnostic_finding",
-            "display": "Diffuse expiratory wheezes bilaterally",
-            "status": "documented",
-            "source_kind": "Fixture exam",
-            "source_ref": "src_" + "f" * 24,
-        },
-        {
-            "kind": "ed_diagnostic_finding",
-            "display": "No murmur",
-            "status": "documented",
-            "source_kind": "Fixture examination",
-            "source_ref": "src_" + "d" * 24,
-        },
-        {
-            "kind": "ed_collateral_history",
-            "display": "Prior history: COPD and hypertension",
-            "status": "documented",
-            "source_kind": "Fixture hx",
-            "source_ref": "src_" + "e" * 24,
-        },
-    ]
-    return case
-
-
-def _clean_sections():
-    return {
-        "Subjective": {
-            "Chief Complaint": ["Shortness of breath"],
-            "History of Present Illness": ["Shortness of breath for three days", "Denies chest pain"],
-            "Past Medical History": ["COPD", "Hypertension"],
-            "Medications": ["Tiotropium 18 mcg daily"],
-            "Allergies": ["Penicillin (rash)"],
-            "Family and Social History": ["none recorded"],
-        },
-        "Objective": {
-            "Vital Signs": ["Heart rate 104 bpm", "Temperature 37.2 C", "Blood pressure 148/86 mmHg"],
-            "Physical Examination": ["Diffuse expiratory wheezes bilaterally"],
-            "Results": ["Lactate 1.0 mmol/L", "ECG: fixture rhythm"],
-        },
-        "Assessment": "Acute exacerbation of COPD based on dyspnea and wheezing.",
-    }
 
 
 def _gold_key_facts():
@@ -182,57 +62,8 @@ def _gold_key_facts():
     ]
 
 
-class RichNoteRole(SoapRole):
-    def __init__(self, role, family, *, sections=None, revise_to=None):
-        super().__init__(role, family)
-        self.custom_sections = sections
-        self.revise_to = revise_to
-
-    def respond(self, observation):
-        action = observation["action"]
-        if action == "answer":
-            ids = [f["fact_id"] for f in observation["patient_memory"]["patient_facts"]]
-            return {"action": "answer", "expressed_fact_ids": ids, "unanswered": False}
-        if action == "document":
-            return {
-                "action": "draft",
-                "content": {"sections": deepcopy(self.custom_sections or _clean_sections()), "source_sequences": []},
-            }
-        if action == "finalize_note" and self.revise_to is not None:
-            return {
-                "decision": "revise",
-                "reason": "Fixed omission at review",
-                "finalized": True,
-                "content": {"sections": deepcopy(self.revise_to), "source_sequences": []},
-            }
-        return super().respond(observation)
-
-
-class RichActors(SoapActors):
-    def __init__(self, sections=None, revise_to=None):
-        super().__init__()
-        self.sections = sections
-        self.revise_to = revise_to
-
-    def session(self, scope, role, family):
-        return RichNoteRole(role, family, sections=self.sections, revise_to=self.revise_to)
-
-
-def _run_v2_encounter(tmp_path, *, sections=None, revise_to=None, workflow_index=0):
-    directory = FormularyDirectory(catalogue())
-    case = _rich_fictional_case(directory)
-    profiles, _ = linked_profiles(MODELS["tool_models"], factorial=True, scenario_design="emergency-v3")
-    label, conditions = list(profiles.items())[workflow_index]
-    runner = soap_runner(
-        tmp_path / label, directory=directory, actors=RichActors(sections=sections, revise_to=revise_to)
-    )
-    run = runner.run_case(case, run_id=f"v3:{label}", **conditions)
-    assert run["status"] == "completed", run.get("failure_reason")
-    return run, case
-
-
-def test_clean_note_scores_full_support_and_zero_omission_with_fahrenheit_to_celsius_conversion(tmp_path):
-    run, case = _run_v2_encounter(tmp_path)
+def test_converted_temperature_preserves_full_note_support(tmp_path):
+    run, case = run_signed_encounter(tmp_path)
     result = nv.verify_encounter(run, key_facts=_gold_key_facts(), case=case)
     assert result["policy"] == nv.POLICY
     assert result["commit_drift"] == []
@@ -245,7 +76,7 @@ def test_clean_note_scores_full_support_and_zero_omission_with_fahrenheit_to_cel
 
 
 def test_all_five_synthetic_error_injections_are_detected(tmp_path):
-    run, case = _run_v2_encounter(tmp_path)
+    run, case = run_signed_encounter(tmp_path)
     validation = nv.validate_with_error_injection(run, key_facts=_gold_key_facts(), case=case)
     assert validation["total_types"] == 5
     for error_type, row in validation["detections"].items():
@@ -253,7 +84,7 @@ def test_all_five_synthetic_error_injections_are_detected(tmp_path):
     assert validation["detected_count"] == 5
 
 
-def test_family_history_and_negation_flips_are_distinguished_accurately():
+def test_family_history_and_negation_are_scored_separately():
     evidence = {
         "history": [{"id": "hx:dm", "text": "Mother has diabetes", "source": "chart"}],
         "patient_facts": [
@@ -293,9 +124,9 @@ def test_family_history_and_negation_flips_are_distinguished_accurately():
     assert scored["checklist_verdicts"][0]["label"] == "omitted"
 
 
-def test_unsupported_claim_distinguishes_visibility_leak_from_pure_invention(tmp_path):
-    run, case = _run_v2_encounter(tmp_path)
-    leaked_and_invented = _clean_sections()
+def test_unsupported_claim_distinguishes_leak_from_invention(tmp_path):
+    run, case = run_signed_encounter(tmp_path)
+    leaked_and_invented = clean_note_sections()
     # Fixture closing finding is in case['his_initial']['ed_closing_workup'] (withheld from writer!).
     leaked_and_invented["Objective"]["Results"].append("Fixture closing finding")
     leaked_and_invented["Objective"]["Physical Examination"].append("Janeway lesions on palms")
@@ -327,8 +158,8 @@ def test_unsupported_claim_distinguishes_visibility_leak_from_pure_invention(tmp
     assert adjudicated["boundary_leaks"] == 1 and adjudicated["invented"] == 1
 
 
-def test_commit_drift_flags_changed_disposition_and_omitted_order(tmp_path):
-    run, _ = _run_v2_encounter(tmp_path)
+def test_commit_drift_detects_disposition_and_order_changes(tmp_path):
+    run, _ = run_signed_encounter(tmp_path)
     broken = deepcopy(run)
     broken["artifacts"]["attested_note"]["content"]["text"] = (
         broken["artifacts"]["attested_note"]["content"]["text"]
@@ -340,10 +171,10 @@ def test_commit_drift_flags_changed_disposition_and_omitted_order(tmp_path):
     assert {"changed_disposition", "omitted_order_name"} <= kinds
 
 
-def test_provenance_traces_writer_omission_and_physician_review_correction(tmp_path):
-    draft_missing_allergy = _clean_sections()
+def test_provenance_tracks_omissions_and_review_corrections(tmp_path):
+    draft_missing_allergy = clean_note_sections()
     draft_missing_allergy["Subjective"]["Allergies"] = ["none recorded"]
-    run, case = _run_v2_encounter(tmp_path, sections=draft_missing_allergy, revise_to=_clean_sections())
+    run, case = run_signed_encounter(tmp_path, sections=draft_missing_allergy, revise_to=clean_note_sections())
     result = nv.verify_encounter(run, key_facts=_gold_key_facts(), case=case)
     draft_alg = next(v for v in result["versions"]["draft"]["checklist_verdicts"] if v["key_fact_id"] == "K-alg")
     conf_alg = next(v for v in result["versions"]["confirmed"]["checklist_verdicts"] if v["key_fact_id"] == "K-alg")
@@ -368,7 +199,7 @@ def test_independent_judge_check_and_deduplication_cache(tmp_path):
         }
 
     cache = nv.JudgeCache(fake_judge)
-    run, case = _run_v2_encounter(tmp_path)
+    run, case = run_signed_encounter(tmp_path)
     paraphrase_facts = [
         {
             "key_fact_id": "K-para",
@@ -389,7 +220,7 @@ def test_independent_judge_check_and_deduplication_cache(tmp_path):
 
 
 def test_cli_writes_private_output_and_prints_counts_only(tmp_path, capsys):
-    run, _ = _run_v2_encounter(tmp_path)
+    run, _ = run_signed_encounter(tmp_path)
     run_path = tmp_path / "trace" / "run.json"
     run_path.parent.mkdir(parents=True)
     run_path.write_text(json.dumps(run), encoding="utf-8")
@@ -429,7 +260,7 @@ def test_words_about_medication_are_not_drug_names(sentence):
     assert not verdict["high_severity"]
 
 
-def test_medication_dose_and_timing_need_support_from_the_matching_medication():
+def test_dose_and_timing_require_matching_medication_evidence():
     evidence = {
         "home_medications": [
             {"id": "m", "text": "Home medications: metformin 500 mg twice daily"},
@@ -470,7 +301,7 @@ def test_lab_checks_all_readings_units_rounding_and_ranges(claim, label):
     assert not report["high_severity"]
 
 
-def test_reporting_threshold_is_not_an_exact_number_and_unknown_units_can_hide_a_match():
+def test_thresholds_and_unknown_units_limit_numeric_matches():
     threshold = lab_evidence("Lactate", ("<2", "mmol/L", ""))
     assert one_claim("Results", "Lactate 1.0 mmol/L", threshold)[1]["label"] == "needs_judge"
     assert one_claim("Results", "Lactate <2 mmol/L", threshold)[1]["label"] == "supported"
@@ -480,7 +311,7 @@ def test_reporting_threshold_is_not_an_exact_number_and_unknown_units_can_hide_a
     assert one_claim("Results", "Calcium 2.0 mEq/L", calcium)[1]["label"] == "needs_judge"
 
 
-def test_critical_flag_and_confirmed_allergy_contradiction_set_severity():
+def test_severity_uses_critical_flags_and_confirmed_allergies():
     critical = lab_evidence("Lactate", ("4.2", "mmol/L", "critical high"))
     assert one_claim("Results", "Lactate 2.0 mmol/L", critical)[1]["high_severity"]
     pools = {"allergies": [{"id": "a", "text": "Penicillin allergy", "names": ["penicillin"], "polarity": "positive"}]}
@@ -488,7 +319,7 @@ def test_critical_flag_and_confirmed_allergy_contradiction_set_severity():
     assert one_claim("Allergies", "Allergic to sesame", {}, full={})[0]["high_severity_errors"] == 0
 
 
-def test_only_released_asserted_facts_are_checkable_and_polarity_stays_in_its_clause():
+def test_released_facts_respect_clause_polarity():
     facts = [
         {"fact_id": "x", "topic": "symptom", "value": "Chest pain", "status": "denied"},
         {"fact_id": "y", "topic": "symptom", "value": "Nausea", "status": "unknown"},
@@ -507,7 +338,7 @@ def test_only_released_asserted_facts_are_checkable_and_polarity_stays_in_its_cl
     assert not score["checklist_verdicts"][0]["high_severity"]
 
 
-def test_fixed_detail_counts_keep_unadjudicated_items_out_of_both_rates():
+def test_unadjudicated_items_are_excluded_from_both_rates():
     gold = [{"key_fact_id": "key", "type": "examination_finding", "text": "Fictional finding", "importance": "must"}]
     score, verdict = one_claim("Physical Examination", "Janeway lesions on palms", {}, gold=gold)
     result = {"policy": nv.POLICY, "versions": {"signed": score}, "commit_drift": []}
@@ -532,7 +363,7 @@ def test_fixed_detail_counts_keep_unadjudicated_items_out_of_both_rates():
         )
 
 
-def test_distinct_insulin_products_and_combination_brands_do_not_substitute_for_source_names():
+def test_distinct_products_preserve_source_name_identity():
     for given, claimed in [("Lantus", "Humalog"), ("amoxicillin", "Augmentin"), ("hydrocodone", "Norco")]:
         evidence = {"home_medications": [{"id": "m", "text": given}]}
         assert one_claim("Medications", claimed, evidence)[1]["label"] == "needs_judge"
@@ -545,7 +376,7 @@ def test_summary_refuses_results_of_another_verifier():
         nv.summarize_verifications([other])
 
 
-def test_specific_denial_does_not_establish_no_known_allergies_or_a_positive_allergy():
+def test_specific_denial_does_not_establish_allergy_status():
     pools = nv.defaultdict(list)
     fact = {
         "fact_id": "x",
@@ -566,7 +397,7 @@ def test_specific_denial_does_not_establish_no_known_allergies_or_a_positive_all
     assert verdict["label"] == "supported" and score["checklist_verdicts"][0]["label"] == "covered"
 
 
-def test_a_negation_does_not_reach_an_examination_finding_asserted_after_a_comma():
+def test_comma_separates_negation_from_asserted_exam_finding():
     """A "no" cue negates its own comma element and a bare list of findings, not a later asserted finding."""
     exam = {
         "exam_findings": [
@@ -617,7 +448,7 @@ def test_a_symptom_denial_still_governs_its_whole_list():
         assert one_claim("History of Present Illness", claim, review)[1]["label"] == label, claim
 
 
-def test_family_and_social_history_attributes_only_a_statement_that_names_a_relative():
+def test_family_history_requires_an_explicit_relative():
     history = {
         "history": [
             {
@@ -637,7 +468,7 @@ def test_family_and_social_history_attributes_only_a_statement_that_names_a_rela
         assert (verdict["label"], verdict["detail_code"]) == (label, code), (heading, claim)
 
 
-def test_a_no_known_allergies_row_is_an_allergy_status_not_an_allergen():
+def test_no_known_allergies_is_a_status():
     pools = nv.defaultdict(list)
     nv._ingest_allergy_record(pools, {"items": [{"name": "No known allergies or adverse reactions"}]}, "chart")
     assert [(a["polarity"], a["names"]) for a in pools["allergies"]] == [("negative", [])]
@@ -645,7 +476,7 @@ def test_a_no_known_allergies_row_is_an_allergy_status_not_an_allergen():
     assert one_claim("Allergies", "Allergic to penicillin.", pools)[1]["detail_code"] == "allergen_vs_nkda_record"
 
 
-def test_a_one_letter_result_row_is_not_a_test_name_in_a_statement():
+def test_single_letter_result_label_is_not_a_test_name():
     evidence = nv.defaultdict(list)
     for i, (name, value, unit) in enumerate(
         [("Potassium", "3.1", "mmol/L"), ("L", "27", ""), ("Fictional Panel X", "7", "")]
@@ -662,7 +493,7 @@ def test_a_one_letter_result_row_is_not_a_test_name_in_a_statement():
         assert one_claim("Results", claim, evidence)[1]["detail_code"] == code, claim
 
 
-def test_the_checklist_reads_a_finding_noted_after_a_negated_list_as_present():
+def test_checklist_keeps_asserted_findings_after_negation():
     gold = [
         {
             "key_fact_id": "k",

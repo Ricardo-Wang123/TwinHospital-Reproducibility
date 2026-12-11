@@ -202,6 +202,8 @@ def score_note(entry: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     from twinhospital.linked import note_verifier as nv
 
     run = read_json(entry["path"])
+    if run["run_id"] != entry["run_id"]:
+        raise ValueError("The selected run ID differs from the trace being scored.")
     signed = nv.verify_encounter(run, key_facts=()).get("versions", {}).get("signed")
     if signed is None:
         return entry["run_id"], {"signed": False}
@@ -547,6 +549,40 @@ def registered_check(primary, summary):
     return {"status": "identical", "contrasts_checked": checked}
 
 
+def _validate_analysis_inputs(rows, selection, notes):
+    """Match completed assignments to their selected traces and explicit scoring results."""
+    selected = {}
+    run_ids = set()
+    for entry in selection["final"]:
+        key = entry["case_id"], entry["config_id"]
+        run_id = entry["run_id"]
+        if key in selected or run_id in run_ids:
+            raise ValueError("A selected assignment or run ID occurs more than once.")
+        selected[key] = entry
+        run_ids.add(run_id)
+
+    assignments = set()
+    for row in rows:
+        key = row["case_id"], row["config_id"]
+        if key in assignments:
+            raise ValueError("The report contains duplicate assignments.")
+        assignments.add(key)
+        entry = selected.get(key)
+        if entry is not None and row.get("run_id") is not None and row["run_id"] != entry["run_id"]:
+            raise ValueError("The report and selection identify different runs for an assignment.")
+        if row["status"] == "completed":
+            if entry is None or entry["status"] != "completed":
+                raise ValueError("A completed assignment is missing its completed trace in the selection.")
+            score = notes.get(entry["run_id"])
+            if not isinstance(score, dict) or not isinstance(score.get("signed"), bool):
+                raise ValueError("A completed assignment is missing its note score.")
+            if score["signed"] and not isinstance(score.get("statements"), list):
+                raise ValueError("A signed note score is missing its statement results.")
+    if selected.keys() - assignments:
+        raise ValueError("The selection contains an assignment outside the report.")
+    return run_ids
+
+
 def analyze(
     rows_path,
     selection_path,
@@ -559,6 +595,7 @@ def analyze(
     rows = read_json(rows_path)
     selection = read_json(selection_path)
     note_scores = read_json(notes_path)
+    _validate_analysis_inputs(rows, selection, note_scores["notes"])
     corrected = read_json(corrected_reference_path) if corrected_reference_path else None
     conditions, groups = selection["conditions"], {row["case_id"]: row["group"] for row in rows}
     values = assignment_values(rows, selection, note_scores["notes"], corrected)
@@ -933,8 +970,11 @@ def replicate_variability(factorial, repeats):
         for case_id, group, levels, outcomes in batch:
             if levels != BASELINE_LEVELS:
                 raise ValueError("A repeat batch holds a workflow other than A1-B1-C1.")
+            if groups.get(case_id) != group:
+                raise ValueError("A repeat case or its disease group differs from the factorial cohort.")
+            if len(repeated[case_id]) >= 2:
+                raise ValueError("The study specifies at most two additional runs per case.")
             repeated[case_id].append(outcomes)
-            groups.setdefault(case_id, group)
     plan = heldout_effort_plan()
     result = {}
     for outcome, compared_by in REPLICATE_OUTCOMES.items():
@@ -969,14 +1009,26 @@ def replicate_variability(factorial, repeats):
 
 def replicates(rows_path, selection_path, notes_path, repeat_inputs, output):
     note_scores = read_json(notes_path)
-    factorial = list(_report_runs(read_json(rows_path), read_json(selection_path), note_scores["notes"]))
+    rows, selection = read_json(rows_path), read_json(selection_path)
+    seen_runs = _validate_analysis_inputs(rows, selection, note_scores["notes"])
+    seen_batches = set(selection.get("tips", ()))
+    factorial = list(_report_runs(rows, selection, note_scores["notes"]))
     repeats, statuses = [], []
     for rows_file, selection_file, notes_file in repeat_inputs:
         scores = read_json(notes_file)
-        if scores["policy"] != note_scores["policy"]:
+        if (scores["policy"], scores.get("verifier_sha256")) != (
+            note_scores["policy"],
+            note_scores.get("verifier_sha256"),
+        ):
             raise ValueError("The repeat batches and the complete set need note scores of the same verifier.")
-        rows = read_json(rows_file)
-        repeats.append(list(_report_runs(rows, read_json(selection_file), scores["notes"])))
+        rows, selection = read_json(rows_file), read_json(selection_file)
+        run_ids = _validate_analysis_inputs(rows, selection, scores["notes"])
+        batches = set(selection.get("tips", ()))
+        if seen_runs & run_ids or seen_batches & batches:
+            raise ValueError("A batch or run was supplied more than once to the replicate analysis.")
+        seen_runs.update(run_ids)
+        seen_batches.update(batches)
+        repeats.append(list(_report_runs(rows, selection, scores["notes"])))
         statuses.append(dict(Counter(row["status"] for row in rows)))
     outcomes = replicate_variability(factorial, repeats)
     write_private(

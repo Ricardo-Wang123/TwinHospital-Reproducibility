@@ -39,7 +39,7 @@ def messages(obs):
 
 
 @pytest.mark.parametrize("action", ["document", "finalize_note", "review_medication_names"])
-def test_wire_schemas_bound_only_v3_actions_without_changing_token_budget(monkeypatch, action):
+def test_v3_action_schemas_preserve_token_budgets(monkeypatch, action):
     captured = []
 
     def capture(self, url, *, json, **kwargs):
@@ -76,7 +76,7 @@ def test_wire_schemas_bound_only_v3_actions_without_changing_token_budget(monkey
     assert response_contracts.v3_output_errors(observation(action, EMERGENCY_V3), bad)
 
 
-def test_total_and_references_are_bounded_without_truncating_the_response():
+def test_response_limits_preserve_the_full_response():
     obs = observation("document", EMERGENCY_V3)
     response = {"content": note()}
     for block in ["Subjective", "Objective"]:
@@ -126,7 +126,7 @@ def query(*qs, offset=0):
 
 @pytest.mark.parametrize("role,action", [("doctor", "sign_medication_names"), ("rx_ai", "propose_medication_names")])
 @pytest.mark.parametrize("route", ["choose_visible", "next_page", "new_query"])
-def test_cached_page_enables_explicit_choices_without_another_identical_lookup(role, action, route):
+def test_cached_page_avoids_duplicate_lookup(role, action, route):
     selected = {"choose_visible": "Alpha", "next_page": "Gamma", "new_query": "Beta"}[route]
     extra = {"choose_visible": [], "next_page": [query("alpha", offset=1)], "new_query": [query("beta")]}[route]
     decision = {"action": action, "medication_names": [selected], "reason": "fixture choice"}
@@ -163,7 +163,7 @@ def test_distinct_searches_have_a_finite_budget():
     assert len(ex.reads) == 12 and ex.events[-1]["event"] == "medication_name_search_limit_reached"
 
 
-def test_binding_repair_requires_an_explicit_original_row_and_preserves_other_medicines():
+def test_binding_repair_preserves_unaffected_medicines():
     obs = {
         "scenario_design": EMERGENCY_V3,
         "action": "sign_medication_names",
@@ -203,9 +203,9 @@ def test_binding_repair_requires_an_explicit_original_row_and_preserves_other_me
 
 
 @pytest.mark.parametrize("confirm", [True, False])
-def test_v3_visit_requires_the_same_physician_to_resolve_cross_problem_signature(tmp_path, monkeypatch, confirm):
-    from test_medication_names import MODELS, catalogue
-    from test_soap_visit import SoapRole, diagonal, soap_case, soap_runner
+def test_same_physician_resolves_cross_problem_binding(tmp_path, monkeypatch, confirm):
+    from tests.support.encounters import SoapRole, diagonal, soap_case, soap_runner
+    from tests.support.prescribing import MODELS, catalogue
     from twinhospital.linked.formulary_search import FormularyDirectory
     from twinhospital.linked.linked_acceptance import linked_profiles
 
@@ -280,7 +280,7 @@ def test_patient_responds_with_only_released_facts_or_unknown(ids):
         assert not schema.is_valid(answer([], False))
 
 
-def test_medication_history_and_catalogue_have_distinct_v3_actions():
+def test_history_and_catalogue_use_distinct_actions():
     observation = {
         "action": "sign_medication_names",
         "scenario_design": EMERGENCY_V3,

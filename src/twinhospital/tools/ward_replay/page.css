@@ -84,7 +84,7 @@ button:disabled{opacity:.42;cursor:default;border-color:var(--edge)}
 @keyframes flash{from{border-color:#d9fff3;box-shadow:0 0 0 .35cqw #9ff0dccc,.3cqw .3cqw 0 #050b12}}
 .wardfoot{position:absolute;left:.8%;bottom:1.2%;z-index:3;color:#eef8f5;background:#0f2130cc;border-radius:3px;padding:0 .6cqw;font-size:max(8.5px,.9cqw);pointer-events:none}
 .side{display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0}
-.card{border:1px solid #d1ddd6;border-radius:7px;padding:11px 12px;background:#f3f7f4}
+.card{min-height:0;overflow-y:auto;border:1px solid #d1ddd6;border-radius:7px;padding:11px 12px;background:#f3f7f4}
 .cardtop{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin-bottom:6px}
 .chip{font:700 12px/1.6 "Microsoft YaHei UI",sans-serif;color:#fff;background:var(--deep);border-radius:3px;padding:0 7px}
 .meta{font:12px/1.5 Consolas,"Microsoft YaHei UI",monospace;color:var(--muted)}
@@ -93,6 +93,12 @@ button:disabled{opacity:.42;cursor:default;border-color:var(--edge)}
 .proof{font-size:13px;font-weight:650;margin:3px 0;color:var(--ok)}
 .proof.warn{color:var(--warn)}
 .proof:empty{display:none}
+.rxchange{margin:8px 0;padding-top:7px;border-top:1px solid #d1ddd6;font-size:13px;line-height:1.45}
+.rxchange h4,.rxchange p{margin:0}
+.rxchange h4{font-size:13px;margin-bottom:4px}
+.rxchange dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 8px;margin:0}
+.rxchange dt{font-weight:700}.rxchange .added{color:var(--green)}.rxchange .removed{color:var(--warn)}
+.rxchange dd,.rxchange ul{margin:0;padding:0}.rxchange ul{list-style:none}.rxchange li{overflow-wrap:anywhere}
 .card a{font-size:13px;color:var(--green)}
 .ledger{flex:1 1 auto;min-height:120px;display:flex;flex-direction:column;border:1px solid #d1ddd6;border-radius:7px;background:#fff;overflow:hidden}
 .ledger h3{display:flex;justify-content:space-between;gap:6px;font-size:13.5px;padding:7px 10px;border-bottom:1px solid #e1e8e4;background:#f8faf9}

@@ -5,10 +5,22 @@ import json
 from argparse import Namespace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import pytest
 
+from tests.support.batches import (
+    CASES,
+    PAIRS,
+    PROFILES,
+    TECHNICAL,
+    close,
+    closed_batch,
+    exited_batch,
+    saved_run,
+    specification,
+    write,
+)
 from twinhospital.handoff.run import RunConfig, plan_recovery
 from twinhospital.linked import batch_recovery
 from twinhospital.linked.assignment_repeat import VERSION as REPEAT_VERSION
@@ -18,108 +30,10 @@ from twinhospital.linked.contracts import linked_config_id
 from twinhospital.linked.emergency import WINDOW_CONSTRAINTS, WINDOW_END
 from twinhospital.linked.linked_acceptance import linked_profiles
 from twinhospital.linked.native_his import isolated_port
-from twinhospital.linked.run_batch import close_interrupted_batch
 from twinhospital.linked.scenario_design import EMERGENCY_V3
 from twinhospital.paths import CONFIG_DIR, REPOSITORY_ROOT
 
 MODELS = {"tool_a": "fixture-tool"}
-CASES = [{"case_id": "fixture-a", "group": "copd"}, {"case_id": "fixture-b", "group": "uti"}]
-PROFILES = [{"label": "P1", "config_id": "c1"}, {"label": "P2", "config_id": "c2"}]
-PAIRS = [("fixture-a", "P1"), ("fixture-a", "P2"), ("fixture-b", "P1"), ("fixture-b", "P2")]
-
-
-def write(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value), encoding="utf-8")
-
-
-def specification(name="fixture-batch"):
-    return {
-        "batch": name,
-        "mode": "linked-acceptance",
-        "medication_names_only": True,
-        "scenario_design": EMERGENCY_V3,
-        "cases": CASES,
-        "code_hashes": {"run_batch.py": "a" * 64},
-        "linked_acceptance": {
-            "version": REPEAT_VERSION,
-            "profiles": PROFILES,
-            "planned_unique_encounters": 4,
-            "assignment_plan": {"assignments": [{"case_id": case, "profile": label} for case, label in PAIRS]},
-        },
-        "execution_policy": {"workers": 2},
-        "evaluation_protocol": "fixture",
-        "clinical_evaluation": "fixture",
-    }
-
-
-class Ledger:
-    def summary(self):
-        return {"provider_unavailable": False}
-
-
-def exited_batch(root):
-    """A batch whose runner exited: one result saved, one in flight, one unstarted, one retry in flight."""
-    batch = root / "fixture-batch"
-    write(batch / "specification.json", specification())
-    journal = [
-        {"event": "batch_session_started", "session_id": "session-1"},
-        {
-            "event": "workflow_halt_triggered",
-            "session_id": "session-1",
-            "case_id": "fixture-a",
-            "config_id": "c1",
-            "category": "fixture",
-            "reason_code": "fixture",
-        },
-    ]
-    (batch / "batch_sessions.jsonl").write_text("".join(json.dumps(row) + "\n" for row in journal))
-    write(
-        batch / "fixture-a" / "attempts.json",
-        {"case_id": "fixture-a", "attempts": {"P1": {"status": "completed", "config_id": "c1"}}},
-    )
-    (batch / "fixture-a" / "P2").mkdir()
-    write(
-        batch / "fixture-b" / "attempts.json",
-        {
-            "case_id": "fixture-b",
-            "attempts": {
-                "P2": {"status": "failed", "config_id": "c2", "attempt_number": 1, "fresh_retry_queued": True}
-            },
-        },
-    )
-    (batch / "fixture-b" / "P2__retry_2").mkdir()
-    (batch / "intake_reports").mkdir()
-    write(batch / "intake_reports" / "frozen.json", {"report": "fixture"})
-    return batch
-
-
-def close(root, spec=None):
-    spec = spec or specification()
-    args = Namespace(
-        output=root,
-        batch="fixture-batch",
-        close_prescription_loop=True,
-        capture_native=False,
-        medication_names_only=True,
-    )
-    close_interrupted_batch(args, spec, spec["linked_acceptance"], CASES, Ledger())
-
-
-def saved_run(batch, case_id, attempt, config_id, **fields):
-    """A result the runner saved before it exited, not yet indexed in attempts.json."""
-    write(
-        batch / case_id / attempt / "runs" / "run-1" / "run.json",
-        {
-            "case_id": case_id,
-            "config_id": config_id,
-            "run_id": f"fixture-batch:{case_id}:{attempt}",
-            "status": "failed",
-            "error_type": "WorkflowFailure",
-            "events": [],
-            **fields,
-        },
-    )
 
 
 @pytest.mark.parametrize(
@@ -144,7 +58,7 @@ def test_only_assignments_without_a_final_result_are_rerun(record, reason):
     assert batch_recovery.recovery_reason(record) == reason
 
 
-def test_closing_an_exited_runner_records_every_planned_assignment(tmp_path):
+def test_close_indexes_every_planned_assignment(tmp_path):
     batch = exited_batch(tmp_path)
     close(tmp_path)
     summary = json.loads((batch / "batch_summary.json").read_text())
@@ -194,43 +108,9 @@ READING = [
     {"label": "P2", "config_id": "c2", "conditions": {"preconsult": {"workflow": "report_before_consultation"}}},
     {"label": "P3", "config_id": "c3", "conditions": {"preconsult": {"workflow": "report_during_consultation"}}},
 ]
-TECHNICAL = {
-    "status": "failed",
-    "error_type": "TechnicalWorkflowFailure",
-    "attempt_number": 1,
-    "technical_failure_code": "model_output_contract_invalid",
-}
 
 
-def closed_batch(root, name, records, *, plan=None, profiles=PROFILES, code=None, prior=None):
-    """A closed batch, a recovery batch when ``plan`` is given, with one record per planned assignment."""
-    spec = {
-        "batch": name,
-        "mode": "linked-acceptance",
-        "medication_names_only": True,
-        "scenario_design": EMERGENCY_V3,
-        "cases": CASES,
-        "code_hashes": code or {"run_batch.py": "a" * 64},
-        "execution_policy": {"technical_attempt_recovery": {"maximum_fresh_retries_per_assignment": 1}},
-        "linked_acceptance": {
-            "profiles": profiles,
-            "planned_unique_encounters": len(records),
-            **({"assignment_plan": plan} if plan else {}),
-        },
-    }
-    cases: dict[str, dict[str, Any]] = {}
-    for (case_id, label), record in records.items():
-        case = cases.setdefault(case_id, {"case_id": case_id, "attempts": {}})
-        case["attempts"][label] = record
-        if (case_id, label) in (prior or {}):
-            case.setdefault("prior_attempts", {})[label] = cast(dict, prior)[case_id, label]
-    batch = root / name
-    write(batch / "specification.json", spec)
-    write(batch / "batch_summary.json", {"cases": list(cases.values())})
-    return batch
-
-
-def test_journal_amendment_retains_finals_and_preserves_unfinished_work(tmp_path, monkeypatch):
+def test_journal_amendment_preserves_final_assignments(tmp_path, monkeypatch):
     from twinhospital.linked import run_batch
 
     amendment = "ed_continuation_journal_v1"
@@ -262,7 +142,7 @@ def test_journal_amendment_retains_finals_and_preserves_unfinished_work(tmp_path
         batch_recovery.build_plan(source, amendment=amendment)
 
 
-def test_the_retry_limit_counts_technical_failures_along_the_lineage(tmp_path):
+def test_retry_limit_spans_the_lineage(tmp_path):
     done = {"status": "completed", "attempt_number": 1}
     halted = {"status": "not_run_workflow_halt", "config_id": "c1"}
     source = closed_batch(
@@ -304,7 +184,7 @@ def test_the_retry_limit_counts_technical_failures_along_the_lineage(tmp_path):
     assert [batch.name for batch in batch_recovery.lineage(old)] == ["source", "legacy-r1"]
 
 
-def test_an_amendment_reruns_the_assignments_the_change_could_have_altered(tmp_path, monkeypatch):
+def test_amendment_selects_only_affected_assignments(tmp_path, monkeypatch):
     from twinhospital.linked import run_batch
 
     old = {"batch_recovery.py": "1" * 64, "emergency.py": "2" * 64, "run_batch.py": "3" * 64}
@@ -396,7 +276,7 @@ def test_an_amendment_reruns_the_assignments_the_change_could_have_altered(tmp_p
         batch_recovery.build_plan(source, amendment="unregistered")
 
 
-def test_closing_records_results_the_runner_saved_but_had_not_indexed(tmp_path):
+def test_close_indexes_saved_results(tmp_path):
     batch = exited_batch(tmp_path)
     saved_run(batch, "fixture-a", "P2", "c2")
     saved_run(batch, "fixture-b", "P2__retry_2", "c2")
@@ -420,7 +300,7 @@ def test_closing_refuses_a_saved_result_of_another_assignment(tmp_path):
     assert not (batch / "batch_summary.json").exists()
 
 
-def test_a_saved_technical_failure_halts_and_is_retried_by_the_recovery(tmp_path):
+def test_recovery_retries_saved_technical_failures(tmp_path):
     spec = specification()
     spec["execution_policy"] = {
         "workers": 2,
@@ -473,7 +353,7 @@ def test_a_batch_held_by_a_live_runner_is_not_closed(tmp_path):
     assert not (batch / "batch_summary.json").exists()
 
 
-def test_plan_reruns_unfinished_assignments_and_carries_the_intake_reports(tmp_path):
+def test_recovery_keeps_intake_for_unfinished_assignments(tmp_path):
     batch = exited_batch(tmp_path)
     close(tmp_path)
     plan = batch_recovery.build_plan(batch)
@@ -604,7 +484,7 @@ def workflow_window(workers):
     return window
 
 
-def test_recovery_configuration_reuses_inputs_and_starts_a_fresh_window(tmp_path):
+def test_recovery_reuses_inputs_with_a_fresh_window(tmp_path):
     source = tmp_path / "source"
     exited_batch(source / "batches")
     close(source / "batches")
@@ -654,9 +534,9 @@ def test_recovery_configuration_reuses_inputs_and_starts_a_fresh_window(tmp_path
 def test_report_merges_a_recovery_batch_into_its_source(tmp_path, monkeypatch):
     from hashlib import sha256
 
-    from test_medication_names import MODELS as NAME_MODELS
-    from test_medication_names import catalogue
-    from test_soap_visit import SoapActors, SoapHIS, soap_case
+    from tests.support.encounters import SoapActors, SoapHIS, soap_case
+    from tests.support.prescribing import MODELS as NAME_MODELS
+    from tests.support.prescribing import catalogue
     from twinhospital.handoff.medication_name_results import write_medication_name_report
     from twinhospital.linked import assignment_repeat, run_batch
     from twinhospital.linked.clinical import LinkedEncounterRunner
@@ -817,7 +697,7 @@ REFUSED = {
 }
 
 
-def test_a_quarantine_interrupts_the_attempts_in_flight_and_a_refusal_is_a_technical_failure():
+def test_quarantine_distinguishes_interruption_from_refusal():
     assert batch_recovery.recovery_reason(BLOCKED, 1, prior_technical_attempts=5) == "interrupted"
     assert batch_recovery.technical_failure_code(BLOCKED) is None
     assert batch_recovery.technical_failure_code(REFUSED) == "openhis_request_refused"
@@ -828,7 +708,7 @@ def test_a_quarantine_interrupts_the_attempts_in_flight_and_a_refusal_is_a_techn
     assert batch_recovery.recovery_reason({**BLOCKED, "error_type": "WorkflowFailure"}, 1) is None
 
 
-def test_the_quarantine_amendment_reruns_those_failures_along_the_lineage(tmp_path, monkeypatch):
+def test_quarantine_amendment_recovers_across_lineage(tmp_path, monkeypatch):
     from twinhospital.linked import run_batch
 
     old = {"batch_recovery.py": "1" * 64, "run_batch.py": "3" * 64}
@@ -887,7 +767,7 @@ def test_the_quarantine_amendment_reruns_those_failures_along_the_lineage(tmp_pa
     )
 
 
-def test_a_later_amendment_keeps_the_retry_count_an_earlier_amendment_recorded(tmp_path, monkeypatch):
+def test_amendments_preserve_prior_retry_counts(tmp_path, monkeypatch):
     from twinhospital.linked import run_batch
 
     original = {"batch_recovery.py": "1" * 64, "emergency.py": "2" * 64, "run_batch.py": "3" * 64}
@@ -1034,7 +914,7 @@ def quarantined_batch(tmp_path):
     return batch, spec, QuarantinedDB(deploy, "capture_fixture")
 
 
-def test_reconciliation_releases_a_quarantine_that_left_no_native_effect(tmp_path):
+def test_reconcile_releases_quarantine_after_no_effect(tmp_path):
     from twinhospital.handoff.native_reconcile import reconcile_batch
 
     batch, spec, db = quarantined_batch(tmp_path)
@@ -1082,7 +962,7 @@ def test_reconciliation_releases_a_quarantine_that_left_no_native_effect(tmp_pat
         ),
     ],
 )
-def test_reconciliation_leaves_the_quarantine_when_an_effect_is_not_ruled_out(tmp_path, change, message):
+def test_reconcile_holds_quarantine_for_uncertain_effects(tmp_path, change, message):
     from twinhospital.handoff.native_reconcile import reconcile_batch
 
     batch, spec, db = quarantined_batch(tmp_path)
@@ -1158,7 +1038,7 @@ def test_the_lock_release_amendment_reruns_only_lock_refusals(tmp_path, monkeypa
         batch_recovery.planned_code_hashes({**current, "code_hashes": {**new, "continuation.py": "9" * 64}})
 
 
-def test_the_second_lock_release_amendment_also_reruns_refusals_recorded_as_driver_errors(tmp_path, monkeypatch):
+def test_lock_amendment_includes_driver_refusals(tmp_path, monkeypatch):
     from twinhospital.linked import run_batch
 
     first, second = "continuation_lock_release_v1", "continuation_lock_release_v2"
@@ -1222,7 +1102,7 @@ def test_the_second_lock_release_amendment_also_reruns_refusals_recorded_as_driv
     assert plan["code_amendment"]["id"] == second and plan["code_amendment"]["files"] == list(files)
 
 
-def test_a_recovery_of_an_amendment_batch_continues_under_its_amendment(tmp_path, monkeypatch):
+def test_recovery_inherits_its_source_amendment(tmp_path, monkeypatch):
     from twinhospital.linked import run_batch
 
     amendment = "continuation_lock_release_v1"

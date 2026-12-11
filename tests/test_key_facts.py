@@ -300,7 +300,7 @@ def test_the_withheld_story_rows_are_never_anchors(cohort):
     assert not {item["anchor"] for items in found.values() for item in items} & set(story)
 
 
-def test_a_denied_complaint_is_not_released_and_a_reported_one_would_be(cohort):
+def test_complaint_release_depends_on_polarity(cohort):
     root, extract, case = cohort
     fever = by_text(keys.draft(root, extract))["chief_complaint", "Fever"]
     assert fever["proposed"] == "not_released"
@@ -328,7 +328,7 @@ def test_a_fact_the_patient_cannot_tell_is_not_an_anchor(cohort):
     assert [m["anchor"] for m in matches] == ["weight_loss"]
 
 
-def test_no_known_allergies_needs_a_negative_record_and_redacted_vitals_are_counted(cohort):
+def test_negative_allergies_and_redacted_vitals(cohort):
     root, extract, _ = cohort
     payload = keys.draft(root, extract)
     facts = by_text(payload, NKA_CASE)
@@ -347,7 +347,7 @@ def test_no_known_allergies_needs_a_negative_record_and_redacted_vitals_are_coun
     assert payload["cases"][NKA_CASE]["excluded"] == {"vital_values_redacted": 1}
 
 
-def test_a_case_without_an_extract_is_counted_and_the_draft_repeats(cohort):
+def test_missing_extract_is_counted_and_draft_reproducible(cohort):
     root, extract, _ = cohort
     first, second = keys.draft(root, extract), keys.draft(root, extract)
     assert keys.json_bytes(first) == keys.json_bytes(second)
@@ -530,7 +530,7 @@ def test_the_reader_names_the_row_of_an_invalid_answer(cohort, tmp_path, answers
         keys.read_review(payload, sheet)
 
 
-def test_the_reader_refuses_a_sheet_whose_rows_do_not_match_the_draft(cohort, tmp_path):
+def test_sheet_rows_must_match_the_draft(cohort, tmp_path):
     root, extract, _ = cohort
     payload = keys.draft(root, extract)
     sheet = tmp_path / "review.xlsx"

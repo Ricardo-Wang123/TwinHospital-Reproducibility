@@ -6,7 +6,7 @@ from twinhospital.linked.emergency import chart_excerpt_present
 from twinhospital.linked.vllm import response_format
 
 
-def test_local_document_format_bounds_citations_to_available_dialogue():
+def test_local_note_cites_only_available_dialogue():
     messages = [
         {
             "role": "user",
@@ -36,7 +36,7 @@ def test_ips_history_lookup_requires_a_specific_term():
     assert not _response_shape_errors("doctor", {"action": "interview"}, request)
 
 
-def test_numeric_chart_quote_can_include_its_unit_without_repeating_the_test_name():
+def test_numeric_quote_accepts_value_and_unit():
     table = {
         "section": "ed_diagnostic_reports",
         "common": {"name": "Oxygen saturation"},

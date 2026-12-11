@@ -3,6 +3,7 @@ from copy import deepcopy
 
 import pytest
 
+from tests.support.prescribing import DIAGNOSIS, MODELS, RecordedRole, catalogue
 from twinhospital.handoff.ed_metrics import compare_initial_ed_diagnosis
 from twinhospital.handoff.medication_name_results import (
     compare_names,
@@ -11,7 +12,6 @@ from twinhospital.handoff.medication_name_results import (
 )
 from twinhospital.handoff.medication_reference import PRIMARY_SCOPE, product_ingredients
 from twinhospital.handoff.mimic_formulary import VERSION, add_name_entries, fixture, products, recorded_labels
-from twinhospital.linked.chart import HistoryChart
 from twinhospital.linked.clinical import LinkedEncounterRunner
 from twinhospital.linked.contracts import WorkflowFailure, digest
 from twinhospital.linked.document_fact_verification import (
@@ -28,9 +28,6 @@ from twinhospital.linked.medication_rationale import PLAN_START, carry_into_note
 from twinhospital.linked.native_his import ROLE_SETTINGS, NativeOpenHISPort
 from twinhospital.linked.scenario_design import EMERGENCY_V3
 
-DIAGNOSIS = {"code": "R69", "system": "http://hl7.org/fhir/sid/icd-10-cm", "display": "Fixture condition"}
-MODELS = {"role_model": "fixture-role", "tool_models": {"tool_a": "fixture-tool"}}
-
 
 @pytest.mark.parametrize(
     ("reference", "code", "status", "group_match", "exact"),
@@ -41,7 +38,7 @@ MODELS = {"role_model": "fixture-role", "tool_models": {"tool_a": "fixture-tool"
         ({"code": "5990", "icd_version": 9}, "N39.0", "different_icd_system", True, None),
     ],
 )
-def test_initial_ed_diagnosis_keeps_group_and_exact_code_separate(reference, code, status, group_match, exact):
+def test_diagnosis_scores_group_and_code_separately(reference, code, status, group_match, exact):
     run = {
         "calls": [
             {
@@ -65,19 +62,6 @@ def test_initial_ed_diagnosis_keeps_group_and_exact_code_separate(reference, cod
         group_match,
         exact,
     )
-
-
-def catalogue():
-    return {
-        "version": "fixture",
-        "native_mapping_sha256": "fixture",
-        "official_names": ["ExampleMed", "EXAMPLEMED"],
-        "official_formulary_codes": ["fixture"],
-        "products": [
-            {"drug_code": f"MIM-{i}", "name": name, "source_formulary_code": "fixture"}
-            for i, name in enumerate(["ExampleMed", "ExampleMed", "EXAMPLEMED", "EXAMPLEMED"])
-        ],
-    }
 
 
 def test_name_discrepancies_count_additions_per_prescription():
@@ -121,7 +105,7 @@ def test_exact_name_membership_and_reference_replacement():
     )
 
 
-def test_signature_requires_a_visible_source_for_each_selected_name():
+def test_every_signed_name_needs_visible_evidence():
     obs = {
         "action": "sign_medication_names",
         "available_medication_names": ["ExampleMed", "OtherMed"],
@@ -145,7 +129,7 @@ def test_signature_requires_a_visible_source_for_each_selected_name():
     assert response_errors(correction, {**response, "medications": response["medications"][:1]})
 
 
-def test_copying_only_the_rationale_heading_does_not_invalidate_the_locked_plan():
+def test_copied_heading_preserves_locked_plan():
     rationales = [
         {
             "name": "ExampleMed",
@@ -220,7 +204,7 @@ def test_name_note_checks_explicit_plan_against_exact_names(plan, expected):
     }
 
 
-def test_source_preparation_labels_do_not_prevent_ingredient_comparison():
+def test_preparation_labels_allow_ingredient_comparison():
     products = [{"name": name} for name in ("Ipratropium", "Insulin Human Regular", "Insulin")]
     by_name = {p["name"]: product_ingredients(p) for p in products}
     available = set().union(*by_name.values())
@@ -243,204 +227,9 @@ def test_source_preparation_labels_do_not_prevent_ingredient_comparison():
         assert compare_primary_ingredients(["Insulin"], reference, by_name, available)["exact_match"] is False
 
 
-class RecordedRole:
-    def __init__(self, role, family):
-        self.model_name = MODELS["tool_models"][family] if family else MODELS["role_model"]
-        self.role = role
-
-    def respond(self, observation):
-        action = observation["action"]
-        if action == "prepare_consultation":
-            return (
-                {"action": "report_read", "evidence_quote": "Fixture complaint"}
-                if observation.get("source_quote_required")
-                else {"action": "report_read"}
-            )
-        if action == "collect":
-            if observation["elicited_facts"]:
-                return {"action": "summary", "fact_ids": ["symptom"], "risk_fact_ids": []}
-            return {"action": "ask", "question": "What brought you in?"}
-        if action == "answer":
-            return {"action": "answer", "expressed_fact_ids": ["symptom"], "unanswered": False}
-        if action == "first_intake_followup":
-            return {"action": "ask", "question": "Could you describe the symptom?"}
-        if action == "request_ed_source_inventory":
-            return {"action": "request_available_sources"}
-        if action == "assess":
-            return {
-                "action": "assessment_complete",
-                "assessment": "Fixture assessment",
-                "plan": "Fixture plan",
-                "diagnoses": [{**DIAGNOSIS, "primary": True, "certainty": "working"}],
-                "medication_reconciliation": {"status": "partial", "basis": "Fixture chart", "unresolved": []},
-                "allergy_assessment": {"status": "none_known", "basis": "Fixture chart"},
-            }
-        if action in {"propose_medication_names", "sign_medication_names"}:
-            name = "EXAMPLEMED" if observation.get("pharmacist_return") else "ExampleMed"
-            if name not in observation["available_medication_names"]:
-                return {"action": "search_formulary", "queries": [name], "offset": 0}
-            if action == "sign_medication_names":
-                return {
-                    "action": action,
-                    "reason": "Fixture decision",
-                    "medications": [
-                        {
-                            "name": name,
-                            "reason": "Treat the documented fixture symptom",
-                            "evidence_id": next(iter(observation["medication_rationale_sources"])),
-                        }
-                    ],
-                }
-            return {"action": action, "medication_names": [name], "reason": "Fixture decision"}
-        if action == "review_medication_names":
-            decision = "return" if observation["signed_medication_names"] == ["ExampleMed"] else "approve"
-            return {"action": action, "decision": decision, "reason": "Fixture review"}
-        if action == "decide_ed_disposition":
-            return {"action": "ed_disposition", "code": "admit", "reason": "Fixture disposition"}
-        if action in {"write_brief", "dictate_addendum", "document"}:
-            return {
-                "action": {
-                    "write_brief": "clinical_brief",
-                    "dictate_addendum": "clinical_addendum",
-                    "document": "draft",
-                }[action],
-                "content": {
-                    "text": "Subjective\nFixture complaint\nObjective\nFixture findings\n"
-                    "Assessment\nFixture assessment\nPlan\n"
-                    "Final ED orders: EXAMPLEMED\nED disposition: admit",
-                    "source_sequences": [],
-                },
-            }
-        if action == "finalize_note":
-            return {"decision": "accept", "reason": "Fixture signed"}
-        raise AssertionError(action)
-
-
 class RecordedActors:
     def session(self, scope, role, family):
         return RecordedRole(role, family)
-
-
-class RecordedHIS:
-    """A deterministic readback fixture for the entire ED workflow."""
-
-    def __init__(self):
-        self.order = None
-
-    def execute(self, operation, payload, context):
-        readback = {}
-        if operation == "registration.create":
-            data = {"patient_id": "fixture-patient", "encounter_id": "fixture-encounter"}
-        elif operation in {"queue.enter", "encounter.begin_consultation"}:
-            data = {"encounter_id": context["encounter_id"]}
-        elif operation == "history.import":
-            self.chart = HistoryChart(payload["history"])
-            data = {}
-        elif operation == "history.index":
-            data = {"history": self.chart.initial_view()}
-        elif operation == "history.query":
-            data = {"page": self.chart.query(**payload)}
-        elif operation == "diagnosis.catalogue":
-            data = {"items": [DIAGNOSIS]}
-        elif operation == "handoff.save":
-            self.report = payload["content"]
-            data = {}
-        elif operation == "handoff.read":
-            data = {"content": self.report}
-        elif operation == "consultation.save":
-            data = {}
-        elif operation == "order.save":
-            assert self.order is None and payload["items"] == [{"name": "EXAMPLEMED", "drug_code": "MIM-2"}]
-            self.order = payload["order_id"]
-            data = {
-                "order_id": self.order,
-                "status": "draft",
-                "native_ids": ["request-1"],
-                "named_items": deepcopy(payload["items"]),
-                "billing_quantity": {"value": 1, "unit": "catalogue_unit", "source": "system_default"},
-            }
-            self.order_row = {
-                "requestId": "request-1",
-                "patientId": context["patient_id"],
-                "encounterId": context["encounter_id"],
-                "productDefinitionId": "product-2",
-                "adviceDisplayName": "EXAMPLEMED",
-                "quantity": 1,
-                "unitCode": "tablet",
-            }
-            readback = [self.order_row]
-        elif operation == "personnel.registry":
-            data = {"signatory_id": "fixture-doctor"}
-        elif operation == "order.attest":
-            assert payload == {"order_id": self.order, "signatory_id": "fixture-doctor"}
-            data = {"order_id": self.order, "status": "signed", "native_ids": ["request-1"]}
-            readback = [
-                {
-                    **self.order_row,
-                    "statusEnum": "ACTIVE",
-                    "reqAuthoredTime": "2026-01-01T00:00:00",
-                    "prescriptionNo": "rx-1",
-                    "authoredById": "fixture-doctor",
-                }
-            ]
-        elif operation == "encounter.record_disposition":
-            assert context["role"] == "doctor" and payload["order_id"] == self.order
-            data = {"code": payload["code"], "document_id": "destination-1"}
-            body = {**payload, "physician_id": "fixture-doctor"}
-            readback = {
-                "id": "destination-1",
-                "documentTypeCode": "TH_ED_DISPOSITION",
-                "status": "LOCKED",
-                "patientId": context["patient_id"],
-                "encounterId": context["encounter_id"],
-                "content": {"content": [{"content": [{"text": json.dumps(body)}]}]},
-            }
-        elif operation in {"note.save", "note.revise"}:
-            self.note = deepcopy(payload["content"])
-            data = {"version": payload["expected_version"] + 1}
-        elif operation == "note.attest":
-            data = {"status": "locked", "version": payload["version"], "document_id": "fixture-note"}
-            readback = {
-                "status": "LOCKED",
-                "id": "fixture-note",
-                "patientId": context["patient_id"],
-                "encounterId": context["encounter_id"],
-                "content": {"content": [{"content": [{"text": json.dumps(self.note)}]}]},
-            }
-        else:
-            raise AssertionError(operation)
-        return {
-            "status": "executed",
-            "data": data,
-            "readback": readback,
-            "readback_verified": True,
-            "native_effect": True,
-        }
-
-
-def name_case(directory):
-    return {
-        "case_id": "example",
-        "patient_key": "example",
-        "data_kind": "mimic_derived",
-        "group": "copd",
-        "split": "test",
-        "encounter_setting": "emergency",
-        "ed_prescribing_target": DIAGNOSIS,
-        "formulary": [],
-        "formulary_directory": directory.descriptor,
-        "patient_initial": {
-            "patient_facts": [
-                {"fact_id": "symptom", "topic": "reported_symptom", "value": "Fixture complaint", "status": "reported"}
-            ]
-        },
-        "his_initial": {
-            "time_basis": {
-                "ed_prescribing_schedule": "single_prescription_v1",
-                "ed_order_checkpoints": [{"decision_seconds": 1, "release_before_seconds": 1}],
-            }
-        },
-    }
 
 
 def test_intake_scoring_flags_changed_and_omitted_facts():
@@ -462,7 +251,7 @@ def test_intake_scoring_flags_changed_and_omitted_facts():
     assert score["rendered_text_matches"] is False
 
 
-def test_soap_scoring_distinguishes_citation_mismatch_and_unsupported():
+def test_soap_scoring_separates_mismatch_from_missing_support():
     facts = [{"id": "O-0123456789ab", "section": "Objective", "text": "Glucose: 110 mg/dL"}]
     note = {
         "text": (
@@ -525,7 +314,7 @@ def test_diagnostic_value_can_be_dictated_without_its_timestamp():
         assert score["supported"] == expected
 
 
-def test_returned_chart_page_and_unanswered_question_do_not_repeat():
+def test_answered_pages_and_unanswered_questions_do_not_repeat():
     chart = {"action": "read_history", "section": "historical_orders", "term": "Example", "offset": 0, "limit": 5}
     ask = {"action": "ask", "question": "Any other detail?"}
     observation = {"action": "sign_medication_names", "answered_requests": [chart, ask]}
@@ -535,8 +324,8 @@ def test_returned_chart_page_and_unanswered_question_do_not_repeat():
     assert not response_errors(observation, {**ask, "question": "When did it start?"})
 
 
-def test_patient_rephrasing_without_new_facts_ends_intake_inquiry(tmp_path):
-    from test_soap_visit import SoapHIS, SoapRole, soap_case
+def test_rephrasing_known_facts_ends_intake(tmp_path):
+    from tests.support.encounters import SoapHIS, SoapRole, soap_case
 
     class RephrasingRole(SoapRole):
         question_number = 0
@@ -588,7 +377,7 @@ def test_native_coding_preserves_physician_findings_and_order(tmp_path, coding_m
     options = [{**DIAGNOSIS, "code": "R68.1"}, {**DIAGNOSIS, "code": "R68.2"}]
     assert display_candidates(DIAGNOSIS, [*reversed(options), {**DIAGNOSIS, "system": "other"}]) == options
 
-    from test_soap_visit import SoapHIS, SoapRole, soap_case
+    from tests.support.encounters import SoapHIS, SoapRole, soap_case
 
     class Role(SoapRole):
         def respond(self, observation):
@@ -665,7 +454,7 @@ def test_handoff_receipt_requires_an_actual_delivered_fact():
     assert source(evidence_quote="A translation") is None
 
 
-def test_handoff_receipt_accepts_a_verbatim_excerpt_of_the_selected_fact():
+def test_handoff_accepts_verbatim_fact_excerpt():
     from twinhospital.linked.emergency import normalize_intake_receipt, review_quote_source
 
     fever = "Temperature 38.5 C for 3 days"
@@ -793,7 +582,7 @@ def test_and_requires_each_group_and_or_accepts_one_drug():
             PrescriptionReference.from_expression(text, catalogue)
 
 
-def test_coded_source_name_is_discoverable_and_has_no_fabricated_presentation(tmp_path):
+def test_catalogue_preserves_the_coded_source_name(tmp_path):
     import csv
 
     source = tmp_path / "detail.csv"

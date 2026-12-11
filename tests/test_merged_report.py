@@ -2,11 +2,73 @@
 
 import json
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
 from twinhospital.handoff import medication_name_results as results
 from twinhospital.paths import REPOSITORY_ROOT
+
+
+def report_files(revision):
+    return {
+        "summary.json": {
+            "revision": revision,
+            "scoring_rule": results.SCORING_RULE,
+            "medication_ingredient_agreement": {"identity": {"rule": results.INGREDIENT_RULE}},
+        },
+        "assignments.private.json": [{"revision": revision}],
+        "halts.private.json": [{"revision": revision}],
+    }
+
+
+@pytest.mark.parametrize("published", [0, 1, 2], ids=["first-report", "legacy-directory", "refresh"])
+def test_interrupted_report_preserves_snapshot(tmp_path, monkeypatch, published):
+    directory = tmp_path / "report"
+    for revision in range(1, published + 1):
+        results._publish_report(directory, report_files(revision))
+    if published:
+        (directory / "review.txt").write_text("keep")
+
+    write, replace = Path.write_text, Path.replace
+
+    def fail_detail(path, *args, **kwargs):
+        if path.name == "assignments.private.json":
+            raise OSError("interrupted detail")
+        return write(path, *args, **kwargs)
+
+    def fail_switch(path, target):
+        if target == directory / ".report-versions" / "current":
+            raise OSError("interrupted switch")
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        if published:
+            patch.setattr(Path, "replace", fail_switch)
+        else:
+            patch.setattr(Path, "write_text", fail_detail)
+        with pytest.raises(OSError, match="interrupted"):
+            results._publish_report(directory, report_files(3))
+
+    if published:
+        assert {name: json.loads((directory / name).read_bytes()) for name in report_files(0)} == report_files(
+            published
+        )
+        assert (directory / "review.txt").read_text() == "keep"
+    else:
+        assert not directory.exists()
+    results._publish_report(directory, report_files(3))
+    assert {name: json.loads((directory / name).read_bytes()) for name in report_files(0)} == report_files(3)
+
+
+def test_concurrent_report_writers_publish_one_version(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    directory = tmp_path / "report"
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        list(executor.map(lambda n: results._publish_report(directory, report_files(n)), range(3)))
+    written = {name: json.loads((directory / name).read_bytes()) for name in report_files(0)}
+    assert written == report_files(written["summary.json"]["revision"])
 
 
 class Directory:
@@ -51,7 +113,7 @@ def test_parts_merge_rows_halts_incidents_and_lineages():
     assert merged["parts"] == [{"batch": "p1", "cases": 2, "planned": 2}, {"batch": "p2", "cases": 1, "planned": 1}]
 
 
-def test_three_chains_pool_observed_batches_and_retain_unrecorded_periods():
+def test_merge_preserves_observed_and_unrecorded_periods():
     def observed(batch, n):
         return {
             "batch": batch,
@@ -88,7 +150,7 @@ def test_three_chains_pool_observed_batches_and_retain_unrecorded_periods():
     assert incomplete["by_batch"][-1]["part"] == "c"
 
 
-def test_a_part_without_observed_halts_leaves_the_merged_counts_open():
+def test_missing_halt_observation_keeps_counts_open():
     merged = results.merge_parts(
         [part(["a"]), part(["b"], halts={"status": "not_recorded", "counts": None})], ["p1", "p2"]
     )
@@ -112,7 +174,7 @@ def test_parts_that_differ_in_their_setup_are_refused(change, field):
         results.merge_parts([part(["a"]), part(["b"], **change)], ["p1", "p2"])
 
 
-def test_parts_that_share_a_case_or_differ_in_catalogue_or_reference_are_refused():
+def test_merge_rejects_case_overlap_and_incompatible_inputs():
     with pytest.raises(ValueError, match="more than one part"):
         results.merge_parts([part(["a", "b"]), part(["b"])], ["p1", "p2"])
     with pytest.raises(ValueError, match="catalogue and references"):
@@ -138,8 +200,8 @@ def renamed(scored, old, new):
     return copy
 
 
-def test_a_merged_report_counts_every_assignment_of_every_part_once(tmp_path):
-    from test_ed_soap_report import run_two_drug_batch
+def test_merge_counts_each_assignment_once(tmp_path):
+    from tests.support.reports import run_two_drug_batch
 
     names = ["DrugPrimary", "DrugSecondary", "DrugAlt"]
     base_catalogue = {
@@ -172,11 +234,11 @@ def test_a_merged_report_counts_every_assignment_of_every_part_once(tmp_path):
     ) == ["example", "example2"]
 
 
-def test_report_cli_merges_three_policy_periods_into_the_written_summary(tmp_path):
+def test_cli_summary_includes_all_policy_periods(tmp_path):
     import subprocess
     import sys
 
-    from test_medication_names import MODELS
+    from tests.support.prescribing import MODELS
     from twinhospital.handoff import prepare_synthetic_ed
     from twinhospital.linked import workflow_events
     from twinhospital.linked.contracts import digest

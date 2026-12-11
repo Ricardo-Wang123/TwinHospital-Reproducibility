@@ -412,6 +412,36 @@ function setFlow(id) {
 }
 function go(id, k) { setFlow(id); render(k); }
 
+function showPrescriptionChange(event) {
+  const box = q('rxchange');
+  box.replaceChildren();
+  box.hidden = !isReturn(event);
+  if (box.hidden) return;
+
+  const change = event.prescription_change;
+  if (!change) {
+    box.append(el('p', null, '此回放缺少两版签署药单的对照数据。'));
+    return;
+  }
+  const version = change.from_version;
+  box.append(el('h4', null, `退回后重签 · 第 ${version} 版 → 第 ${version + 1} 版`));
+  if (!change.added.length && !change.removed.length) {
+    box.append(el('p', null, '两版签署的药名相同。'));
+    return;
+  }
+  const groups = el('dl');
+  for (const [key, label] of [['added', '新增'], ['removed', '移除']]) {
+    const names = change[key];
+    if (!names.length) continue;
+    const list = el('ul');
+    for (const name of names) list.append(el('li', null, name));
+    const value = el('dd');
+    value.append(list);
+    groups.append(el('dt', key, label), value);
+  }
+  box.append(groups);
+}
+
 function updateChrome(F, k, flash) {
   const e = F.es[k], n = F.es.length, done = F.es.slice(0, k + 1);
   q('scrub').value = k; q('pos').textContent = (k + 1) + ' / ' + n;
@@ -438,6 +468,7 @@ function updateChrome(F, k, flash) {
   q('title').textContent = ROLES[e.who] + ' · ' + label(F, e);
   q('desc').textContent = h.desc;
   q('proof').textContent = pt; q('proof').className = 'proof ' + pc;
+  showPrescriptionChange(e);
   q('source').href = href(F, STAGES[e.stage].key);
   const ledger = q('ledger'); ledger.replaceChildren(); let doneOps = 0, nowRow = null;
   for (const x of F.es) {

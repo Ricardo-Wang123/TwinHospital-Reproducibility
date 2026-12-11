@@ -94,7 +94,7 @@ def test_other_projects_and_commands_are_refused(shim, env_file, capsys):
         assert exit_code(shim, argv) == 2
 
 
-def test_a_project_exists_from_its_first_up_and_names_its_compose_file(shim, capsys):
+def test_first_up_registers_project_and_compose_file(shim, capsys):
     listing = ["ps", "-aq", "--filter", "label=com.docker.compose.project=twinhospital-exp-smoke-test"]
     shim.main(listing)
     assert capsys.readouterr().out == ""

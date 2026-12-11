@@ -11,34 +11,22 @@ from typing import Any
 
 import pytest
 
-from test_medication_names import MODELS
-from test_soap_visit import (
+from tests.support.encounters import (
     RoleActors,
-    SoapActors,
-    SoapHIS,
     SoapRole,
     assert_soap_visit,
-    catalogue,
-    profile_for,
-    soap_case,
-    visit_order_holds,
 )
+from tests.support.prescribing import MODELS
+from tests.support.workflows import configure_v3, packed_v3_bundle, profiles_v3, run_profile
 from twinhospital.handoff import ed_metrics, timeline
-from twinhospital.linked import emergency, note_verifier, soap_visit, vllm
+from twinhospital.linked import emergency, note_verifier, vllm
 from twinhospital.linked import scenario_design as design
 from twinhospital.linked.actors import role_type
-from twinhospital.linked.clinical import LinkedEncounterRunner
-from twinhospital.linked.ed_protocol import POST_SIGNATURE_REVIEW, PROTOCOL
-from twinhospital.linked.formulary_search import FormularyDirectory
 from twinhospital.linked.linked_acceptance import linked_profiles
 from twinhospital.paths import CONFIG_DIR
 
 
-def profiles_v3():
-    return linked_profiles(MODELS["tool_models"], factorial=True, scenario_design=design.EMERGENCY_V3)[0]
-
-
-def test_v3_crosses_each_consultation_prescription_and_documentation_condition_once():
+def test_v3_covers_all_workflows_once():
     profiles = profiles_v3()
     tasks = ("preconsult", "prescription", "documentation")
     levels = {tuple(conditions[task].workflow for task in tasks) for conditions in profiles.values()}
@@ -52,34 +40,6 @@ def test_v3_crosses_each_consultation_prescription_and_documentation_condition_o
             design.design_for(ed, retired)
     with pytest.raises(ValueError):
         design.design_for({"encounter_setting": "outpatient"})
-
-
-def run_profile(tmp_path, label, conditions, actors=None):
-    directory = FormularyDirectory(catalogue())
-    case = soap_case(directory)
-    case["his_initial"]["time_basis"].update(
-        ed_order_action_protocol=PROTOCOL, ed_pharmacy_review=POST_SIGNATURE_REVIEW
-    )
-    runner = LinkedEncounterRunner(
-        actors or SoapActors(),
-        SoapHIS(),
-        medication_directory=directory,
-        close_prescription_loop=True,
-        medication_names_only=True,
-        verify_document_facts=True,
-        scenario_design=design.EMERGENCY_V3,
-        shared_intake_directory=tmp_path / "intake",
-        output_dir=tmp_path / "runs",
-    )
-    run = runner.run_case(case, run_id="fixture-v3:" + label, **conditions)
-    assert run["status"] == "completed", run.get("failure_reason")
-    profile = profile_for(label, conditions, run)
-    checks = design.execution_checks(run, profile, MODELS)
-    assert set(soap_visit.CHECKS) | set(design.V3_EXECUTION_CHECKS) <= checks.keys()
-    assert all(checks.values()), [name for name, ok in checks.items() if not ok]
-    assert run["scenario_design"] == design.EMERGENCY_V3 and visit_order_holds(run)
-    assert emergency.verified_closure(run)["disposition_record"]["code"] == "admit"
-    return run, profile, case
 
 
 def workflow_params():
@@ -207,7 +167,7 @@ class ConfirmedBindingRole(SoapRole):
         return response
 
 
-def test_v3_cache_and_physician_binding_require_matching_trace_events(tmp_path):
+def test_binding_and_cache_checks_require_trace_evidence(tmp_path):
     label, conditions = next(iter(profiles_v3().items()))
     run, profile, _ = run_profile(tmp_path, label, conditions, RoleActors(ConfirmedBindingRole))
     reuse = next(e for e in run["events"] if e["event"] == "medication_name_search_reused")
@@ -219,86 +179,6 @@ def test_v3_cache_and_physician_binding_require_matching_trace_events(tmp_path):
     altered = deepcopy(run)
     altered["events"].remove(request)
     assert not design.execution_checks(altered, profile, MODELS)["v3_primary_bindings_confirmed"]
-
-
-def packed_v3_bundle(tmp_path, monkeypatch):
-    import sys
-
-    from twinhospital.handoff import inputs, prepare_synthetic_ed
-
-    source, bundle, assets = (tmp_path / name for name in ("source", "bundle", "assets"))
-    prepare_synthetic_ed.write(source)
-    for name in inputs.RELEASE_REQUIRED:
-        file = assets / name
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text("fictional release marker")
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        list(
-            map(
-                str,
-                [
-                    "inputs",
-                    "pack",
-                    "--manifest",
-                    source / "manifest.json",
-                    "--assets",
-                    assets,
-                    "--output",
-                    bundle,
-                    "--catalog",
-                    source / "catalog.json",
-                    "--diagnosis-catalog",
-                    source / "diagnosis_mapping.json",
-                    "--fixture",
-                    source / "products.sql",
-                    "--fixture",
-                    source / "conditions.sql",
-                ],
-            )
-        ),
-    )
-    inputs.main()
-    return bundle, assets
-
-
-def configure_v3(monkeypatch, bundle, assets, dest, *extra):
-    import sys
-
-    from twinhospital.handoff import inputs
-
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        list(
-            map(
-                str,
-                [
-                    "inputs",
-                    "configure",
-                    "--bundle",
-                    bundle,
-                    "--assets",
-                    assets,
-                    "--output",
-                    dest,
-                    "--batch",
-                    "fictional-ed-v3",
-                    "--mode",
-                    "comparison",
-                    "--scenario-design",
-                    design.EMERGENCY_V3,
-                    "--medication-names-only",
-                    "--verify-document-facts",
-                    "--prescribing-diagnosis",
-                    "own_assessment",
-                    *extra,
-                ],
-            )
-        ),
-    )
-    inputs.main()
 
 
 def test_v3_pack_configure_and_runner_preflight(tmp_path, monkeypatch):
@@ -345,7 +225,7 @@ def test_v3_pack_configure_and_runner_preflight(tmp_path, monkeypatch):
     assert follow["linked_acceptance"]["assignment_plan"]["kept_final_statuses"] == {"completed": 26}
 
 
-def test_v3_comparison_runs_only_the_assignments_of_a_replicate_plan(tmp_path, monkeypatch):
+def test_replicate_plan_limits_comparison_assignments(tmp_path, monkeypatch):
     import json
 
     from twinhospital.handoff import run as handoff_run

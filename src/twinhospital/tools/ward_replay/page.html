@@ -46,6 +46,7 @@ __STYLE__
         <strong id="title"></strong>
         <p id="desc"></p>
         <p id="proof" class="proof"></p>
+        <section id="rxchange" class="rxchange" aria-label="退回后重签的药名变化" hidden></section>
         <a id="source" target="_blank" rel="noopener">查看这一环节的原文 ↗</a>
       </div>
       <div class="ledger"><h3><span>OpenHIS 写入与回读</span><span id="ledgercount" class="meta"></span></h3><ol id="ledger"></ol></div>
@@ -62,7 +63,7 @@ __STYLE__
   <div id="matrix" class="matrix"></div>
 </section>
 <details class="panel notes"><summary>回放来源与使用限制</summary>
-  <p>同一病例在 27 种工作流下的最终运行，每组都已完成，OpenHIS 写入都经回读核验。回放只含角色动作、决定、OpenHIS 操作、先后顺序和去向类别，不含对话与病历文字。</p>
+  <p>同一病例在 27 种工作流下的最终运行，每组都已完成，OpenHIS 写入都经回读核验。回放展示角色动作、决定、OpenHIS 操作、日志顺序和去向类别。药师退回时，对照本版与下一次医生签署的目录药名。</p>
   <p>A2、A3 各组读取同一份已保存的预问诊报告，只有生成它的那一组有预问诊 AI 与患者的问答。横轴和步进都是日志顺序，不代表真实用时。楼层与人物位置是示意。</p>
   <p>本页由 MIMIC 派生日志生成，只在授权环境内查看，不要上传或外发。</p>
 </details>

@@ -6,8 +6,8 @@ from random import Random
 
 import pytest
 
-from test_ed_soap_report import run_two_drug_batch
-from test_medication_names import MODELS
+from tests.support.prescribing import MODELS
+from tests.support.reports import run_two_drug_batch
 from twinhospital.handoff import prepare_synthetic_ed as fictional
 from twinhospital.handoff.ed_metrics import medication_name_paired_contrasts
 from twinhospital.handoff.ingredient_identity import catalogue_ingredients, name_ingredients
@@ -61,7 +61,7 @@ def fictional_directory():
     return FormularyDirectory(fictional.catalogues()[0])
 
 
-def test_another_product_of_the_same_ingredient_matches_by_ingredient_but_not_by_name():
+def test_same_ingredient_can_have_different_product_names():
     catalogue = directory(
         ("Albuterol inhaler", "albuterol", "INHALATION"),
         ("Albuterol nebulizer solution", "albuterol", "NEB"),
@@ -136,7 +136,7 @@ def test_catalogue_routes_do_not_change_ingredient_agreement():
         ),
     ],
 )
-def test_or_alternatives_of_the_fictional_ed_reference_resolve_by_ingredient(
+def test_ingredient_alternatives_resolve_in_ed_reference(
     fictional_directory, signed, name_category, category, recall, precision
 ):
     name, ingredient = levels(signed, fictional.REFERENCE[fictional.CASE_ID], fictional_directory)
@@ -154,7 +154,7 @@ def test_part_of_a_combination_product_counts_by_ingredient(fictional_directory)
     assert (ingredient["recall"], ingredient["precision"]) == (0.5, 1.0)
 
 
-def test_groups_with_equal_ingredients_may_take_different_alternatives():
+def test_equal_ingredient_groups_can_use_different_alternatives():
     catalogue = directory(
         ("Alpha tablet", "alphazine", None),
         ("Alpha syrup", "alphazine", None),
@@ -185,7 +185,7 @@ def test_duplicate_catalogue_names_count_once_across_products():
     }
 
 
-def test_names_without_an_ingredient_field_use_the_report_name_normalization():
+def test_missing_ingredient_uses_normalized_name():
     catalogue = directory(
         ("Ipratropium Bromide Neb", None, "NEB"),
         ("Ipratropium Bromide MDI", None, "INHALATION"),
@@ -239,7 +239,7 @@ def test_name_only_ingredient_rules(name, expected):
     assert name_ingredients(name) == expected
 
 
-def test_declared_ingredients_take_precedence_and_product_code_scoring_keeps_its_rule():
+def test_declared_ingredients_preserve_product_code_scoring():
     from twinhospital.handoff.medication_reference import product_ingredients
 
     product = {"name": "Fictionalol [Brand] 10 mg + Testazine 2 mg"}
@@ -254,7 +254,7 @@ def test_a_catalogue_name_needs_one_set_of_ingredients():
         IngredientIndex([{"name": "Mixed", "ingredient": "alphazine"}, {"name": "MIXED", "ingredient": "betazine"}])
 
 
-def test_an_empty_reference_has_no_recall_and_an_empty_list_has_no_precision():
+def test_empty_sets_leave_recall_or_precision_undefined():
     catalogue = directory(("Prednisone tablet", "prednisone", "PO"))
     for result in levels(["Prednisone tablet"], {"medication_names": []}, catalogue):
         assert result["discrepancy_category"] == "additional_only"
@@ -335,7 +335,7 @@ def test_ingredient_levels_join_the_paired_contrasts():
     assert "primary_ingredient_exact_match_given_correct_diagnosis" not in consultation
 
 
-def test_the_report_adds_ingredient_levels_overall_by_prescribing_and_in_the_v3_blocks(tmp_path):
+def test_report_groups_ingredients_by_prescribing_workflow(tmp_path):
     products = (
         ("DrugPrimary", "primarium", "PO"),
         ("DrugSecondary", "secundarium", "PO"),

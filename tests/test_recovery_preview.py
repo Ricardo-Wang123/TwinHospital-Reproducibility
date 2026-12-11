@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from test_batch_recovery import closed_batch, write
+from tests.support.batches import closed_batch, write
 from twinhospital.handoff import run
 from twinhospital.linked import batch_recovery, run_batch
 

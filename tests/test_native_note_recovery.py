@@ -112,7 +112,7 @@ def test_unresolved_note_attestation_recovers_by_observed_state(tmp_path, status
         ("Different version.", 0),
     ],
 )
-def test_interrupted_revision_compares_the_actual_document_before_saving(tmp_path, persisted, expected_writes):
+def test_revision_checks_saved_document_before_retry(tmp_path, persisted, expected_writes):
     parent = {"text": "Parent version."}
     revision = {"text": "Revised version."}
 

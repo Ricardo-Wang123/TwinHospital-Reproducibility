@@ -8,8 +8,8 @@ from itertools import product
 
 import pytest
 
-from test_note_verifier import _run_v2_encounter
-from test_timeline import final_lineage
+from tests.support.timelines import final_lineage
+from tests.support.verified_notes import run_signed_encounter
 from twinhospital.handoff import post_run_analysis as pra
 from twinhospital.handoff.ed_metrics import medication_name_paired_contrasts
 from twinhospital.linked import note_verifier as nv
@@ -55,7 +55,7 @@ def fictional_rows(cases=8, seed=7):
     return rows
 
 
-def test_primary_contrasts_match_the_registered_report_and_take_every_interval_from_the_same_draws():
+def test_primary_contrasts_match_registered_bootstrap():
     rows = fictional_rows()
     groups = {row["case_id"]: row["group"] for row in rows}
     values = pra.assignment_values(rows, {"final": []}, {})
@@ -79,7 +79,7 @@ def test_primary_contrasts_match_the_registered_report_and_take_every_interval_f
             assert equal["ci_99.17"] == pytest.approx(plain["ci_99.17"])
 
 
-def test_the_s_o_rate_keeps_unresolved_statements_and_the_notes_step_marks_copied_evidence(tmp_path):
+def test_so_support_counts_unresolved_and_marks_verbatim(tmp_path):
     note = {
         "statements": [
             {"soap": "S", "label": "supported", "detail_code": "term_match", "verbatim": True},
@@ -98,7 +98,7 @@ def test_the_s_o_rate_keeps_unresolved_statements_and_the_notes_step_marks_copie
         "so_support_without_verbatim": 0.0,
     }
 
-    run, _ = _run_v2_encounter(tmp_path)
+    run, _ = run_signed_encounter(tmp_path)
     evidence = next(
         item["text"]
         for item in nv._evidence_items(nv.build_evidence_registry(run)["confirmed"])
@@ -115,7 +115,7 @@ def test_the_s_o_rate_keeps_unresolved_statements_and_the_notes_step_marks_copie
     assert run_id == run["run_id"] and flags[pra._normal(copied)] is True and flags[pra._normal(invented)] is False
 
 
-def test_losses_flag_arm_imbalance_and_the_exploratory_share_reads_the_primary_problem():
+def test_losses_by_arm_and_primary_problem_insulin_share():
     rows = fictional_rows(cases=4)
     final = []
     for row in rows:
@@ -170,7 +170,7 @@ def test_select_keeps_each_final_trace_and_lists_the_reruns(tmp_path):
     assert set(selection["conditions"]) == {old, "brief_to_note", post}
 
 
-def test_review_samples_stratify_unresolved_statements_by_documentation_arm_and_are_reproducible():
+def test_review_sampling_is_stratified_and_reproducible():
     def statement(claim, label, code="term_match", soap="S"):
         return {"claim": claim, "soap": soap, "label": label, "detail_code": code}
 
@@ -202,10 +202,10 @@ def test_review_samples_stratify_unresolved_statements_by_documentation_arm_and_
     assert all(claim != "s4" for _, claim in chosen)
 
 
-def test_the_review_workbook_names_no_arm_and_its_key_maps_every_item_back(tmp_path):
+def test_review_workbook_is_blinded_and_reversible(tmp_path):
     from openpyxl import load_workbook
 
-    run, _ = _run_v2_encounter(tmp_path)
+    run, _ = run_signed_encounter(tmp_path)
     path = tmp_path / "run.json"
     path.write_text(json.dumps(run))
     _, note = pra.score_note({"run_id": run["run_id"], "path": str(path)})
@@ -328,7 +328,7 @@ def _replicate_world(tmp_path):
     return factorial, (first, second), baseline
 
 
-def test_replicates_set_rerun_variation_beside_each_factor_and_the_natural_replicates(tmp_path):
+def test_replicate_variation_by_factor_and_natural_pairs(tmp_path):
     factorial, repeats, baseline = _replicate_world(tmp_path)
     output = tmp_path / "replicates.private.json"
     pra.main(
@@ -370,6 +370,61 @@ def test_replicates_refuse_a_repeat_batch_with_another_workflow(tmp_path):
     other = next(config for config in json.loads(factorial[1].read_bytes())["conditions"] if config != baseline)
     rows[0]["config_id"] = other
     repeats[0][0].write_text(json.dumps(rows))
+    selection = json.loads(repeats[0][1].read_bytes())
+    selection["final"][0]["config_id"] = other
+    repeats[0][1].write_text(json.dumps(selection))
     with pytest.raises(ValueError, match="other than A1-B1-C1"):
         # The fixture supplies the three factorial input paths.
         pra.replicates(*factorial, repeats, tmp_path / "out.json")  # pyright: ignore[reportCallIssue]
+
+
+def test_analysis_requires_a_score_for_each_completed_run(tmp_path):
+    (rows, selection_path, notes_path), _, _ = _replicate_world(tmp_path)
+    selection = json.loads(selection_path.read_bytes())
+    selection["reruns"] = []
+    for entry in selection["final"]:
+        entry["primary_prescribing"] = {}
+    selection_path.write_text(json.dumps(selection))
+    scores = json.loads(notes_path.read_bytes())
+    scores["verifier_sha256"] = "fixture"
+    postvisit = next(
+        e for e in selection["final"] if selection["conditions"][e["config_id"]]["documentation"] == "postvisit"
+    )
+    del scores["notes"][postvisit["run_id"]]
+    notes_path.write_text(json.dumps(scores))
+    output = tmp_path / "analysis.json"
+    with pytest.raises(ValueError, match="missing its note score"):
+        pra.analyze(rows, selection_path, notes_path, output)
+    assert not output.exists()
+
+    scores["notes"][postvisit["run_id"]] = {"signed": False}
+    scores["notes"]["another-selection"] = {"signed": False}
+    notes_path.write_text(json.dumps(scores))
+    result = pra.analyze(rows, selection_path, notes_path, output)
+    contrast = next(c for c in result["primary"] if c["contrast"] == "B3 - B1")
+    assert result["assignments"] == 108
+    assert (contrast["matched_blocks"], contrast["planned_blocks"]) == (35, 36)
+
+
+def test_selection_matches_recorded_run_id():
+    row = {"case_id": "case", "config_id": "workflow", "status": "completed", "run_id": "first"}
+    with pytest.raises(ValueError, match="different runs"):
+        pra._validate_analysis_inputs([row], {"final": [{**row, "run_id": "second"}]}, {})
+
+
+@pytest.mark.parametrize("with_trace", [True, False], ids=["run-id", "untraced-batch"])
+def test_repeat_input_cannot_be_counted_twice(tmp_path, with_trace):
+    (rows, selection, notes), (_, repeat), _ = _replicate_world(tmp_path)
+    rr, rs, rn = repeat
+    if not with_trace:
+        failed = [{**r, "status": "driver_error"} for r in json.loads(rr.read_bytes())]
+        rr.write_text(json.dumps(failed))
+        sel = json.loads(rs.read_bytes())
+        sel.update(final=[], tips=["repeat-tip"])
+        rs.write_text(json.dumps(sel))
+    copied_selection = tmp_path / "same-selection.json"
+    copied_selection.write_bytes(rs.read_bytes())
+    output = tmp_path / "replicates.json"
+    with pytest.raises(ValueError, match="supplied more than once"):
+        pra.replicates(rows, selection, notes, [repeat, (rr, copied_selection, rn)], output)
+    assert not output.exists()

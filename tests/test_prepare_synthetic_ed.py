@@ -4,8 +4,16 @@ import json
 from copy import deepcopy
 from typing import cast
 
-from test_medication_names import MODELS
-from test_soap_visit import SoapActors, SoapHIS, SoapRole, diagonal, profile_for, soap_runner, visit_order_holds
+from tests.support.encounters import (
+    SoapActors,
+    SoapHIS,
+    SoapRole,
+    diagonal,
+    profile_for,
+    soap_runner,
+    visit_order_holds,
+)
+from tests.support.prescribing import MODELS
 from twinhospital.handoff import prepare_synthetic_ed as fictional
 from twinhospital.handoff.prescription_reference import PrescriptionReference, catalogue_keys
 from twinhospital.linked import soap_visit
@@ -44,7 +52,7 @@ def test_the_written_files_agree(tmp_path):
         assert (second / name).read_bytes() == (tmp_path / name).read_bytes()
 
 
-def test_the_physician_chart_withholds_the_story_and_the_closing_report(tmp_path):
+def test_physician_chart_withholds_story_and_closing_report(tmp_path):
     case = fictional.write(tmp_path)
     chart, record = soap_visit.physician_chart(case, case["his_initial"])
     charted = sum(1 for fact in case["patient_initial"]["patient_facts"] if fact.get("source_refs"))
