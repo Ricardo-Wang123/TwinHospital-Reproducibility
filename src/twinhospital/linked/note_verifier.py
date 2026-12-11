@@ -24,6 +24,7 @@ Every verdict carries a fixed code from STATEMENT_CODES or CHECKLIST_CODES, neve
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import re
@@ -126,6 +127,10 @@ STATEMENT_CODES = {
     "vital_qualitative_match": ("supported", "qualitative vital description agrees with a visible measurement"),
     "measurement_value_match": ("supported", "every result value matches a visible result of the same test"),
     "term_match": ("supported", "statement terms occur in visible sources with the same polarity"),
+    "unknown_answer_match": (
+        "supported",
+        "the patient answered the matching question that they did not know, and any other clause is supported",
+    ),
     "nkda_vs_documented_allergy": (
         "contradicted",
         "no known allergies stated while a visible source documents an allergy",
@@ -151,6 +156,10 @@ STATEMENT_CODES = {
     "measurement_not_visible": ("unsupported", "no visible result of this test"),
     "record_match_not_visible": ("unsupported", "statement matches the full record but no visible source"),
     "no_visible_term": ("needs_judge", "no statement term occurs in any visible source"),
+    "knowledge_gap_unmatched": (
+        "needs_judge",
+        "the statement says the patient did not know something, and no unanswered question matches it",
+    ),
     "partial_overlap": ("needs_judge", "statement terms only partly occur in the visible sources"),
     "allergy_mixed_statement": ("needs_judge", "statement mixes no known allergies with a named substance"),
     "allergy_unknown_vs_record": ("needs_judge", "unknown allergy status stated while a visible source states it"),
@@ -225,6 +234,73 @@ for _codes, _labels in ((STATEMENT_CODES, MODEL_LABELS["statement"]), (CHECKLIST
         _codes["model_" + _label] = (_label, "independent judge: " + _label)
 # Rule omissions a judge may still overturn (a paraphrase shares no term with the fact).
 CHECKLIST_JUDGE_CODES = frozenset({"no_term_overlap", "result_type_absent"})
+# English names of common terms in a question asked in Chinese, used only to match a statement that the patient did not
+# know the answer (verifier only).
+CHINESE_TERMS = tuple(
+    (re.compile(pattern), english)
+    for pattern, english in (
+        ("发热|发烧", "fever"),
+        ("寒战|发冷|打寒颤", "chills"),
+        ("咳嗽", "cough"),
+        ("咳痰|痰", "sputum"),
+        ("咳血|咯血|痰中带血", "hemoptysis"),
+        ("胸痛|胸口痛", "chest pain"),
+        ("胸闷|胸部压迫|压迫感", "chest pressure tightness"),
+        ("呼吸困难|气短|气促|呼吸急促|喘不上气|气喘", "shortness of breath"),
+        ("头晕", "dizziness"),
+        ("晕厥|昏厥|晕倒", "syncope"),
+        ("恶心", "nausea"),
+        ("呕吐", "vomiting"),
+        ("腹泻|拉肚子", "diarrhea"),
+        ("腹痛|肚子痛", "abdominal pain"),
+        ("肿胀|水肿|腿肿|肿", "swelling"),
+        ("发红|红肿", "redness"),
+        ("疼痛|痛", "pain"),
+        ("尿频", "urinary frequency"),
+        ("尿急", "urgency"),
+        ("尿痛|排尿.{0,4}(?:疼|痛)", "dysuria"),
+        ("烧灼", "burning"),
+        ("排尿|小便|尿量", "urination urine"),
+        ("血尿|尿.{0,3}血", "blood in urine hematuria"),
+        ("黑便|便血|大便.{0,3}血", "blood in stool"),
+        ("出血", "bleeding"),
+        ("意识模糊|糊涂|神志", "confusion"),
+        ("嗜睡", "drowsiness"),
+        ("僵硬", "stiffness"),
+        ("麻木", "numbness"),
+        ("无力|虚弱|乏力", "weakness"),
+        ("疲劳|疲倦", "fatigue"),
+        ("心悸|心慌", "palpitations"),
+        ("体重", "weight"),
+        ("血糖", "blood sugar glucose"),
+        ("口渴", "thirst"),
+        ("跌倒|摔倒|摔", "falls"),
+        ("头部", "head"),
+        ("受伤|外伤", "injury"),
+        ("饮酒|喝酒|酒精", "alcohol"),
+        ("吸烟|抽烟", "smoking"),
+        ("抗生素", "antibiotic"),
+        ("吸入器|吸入", "inhaler"),
+        ("胰岛素", "insulin"),
+        ("华法林", "warfarin"),
+        ("泼尼松|强的松", "prednisone"),
+        ("二甲双胍", "metformin"),
+        ("阿司匹林", "aspirin"),
+        ("呋塞米|速尿", "furosemide"),
+        ("美托洛尔", "metoprolol"),
+        ("降压药", "blood pressure"),
+        ("降糖药", "diabetes"),
+        ("透析", "dialysis"),
+        ("剂量", "dose"),
+        ("最后一次|最近一次", "last"),
+    )
+)
+
+
+def _english_terms(text):
+    return [english for pattern, english in CHINESE_TERMS if pattern.search(text)]
+
+
 # Released patient facts join the checklist; they may be documented under any of these headings.
 PATIENT_FACT_HEADINGS = (HPI, CC, PMH, FSH)
 
@@ -233,7 +309,7 @@ NONE_RECORDED = re.compile(
     r"undocumented|n/?a|unknown|nil|no data)\.?$",
     re.IGNORECASE,
 )
-V2_CITATION = re.compile(r"^\s*(?:[-*]\s+)?([SOA]-[a-f0-9]{12})\s*\|\s*(.*)$")
+V2_CITATION = re.compile(r"^\s*(?:[-*]\s+)?([SOA]-[a-f0-9]{12,32})\s*\|\s*(.*)$")
 GENERIC_STATEMENT = re.compile(
     r"^(?:patient (?:seen|evaluated|examined|assessed|monitored)(?: and (?:examined|evaluated|assessed))?|"
     r"discussed plan with patient|will continue to monitor|pending further workup)\.?$",
@@ -243,12 +319,49 @@ GENERIC_STATEMENT = re.compile(
 UNDOCUMENTED = re.compile(
     r"^(?:[a-z][\w/-]*[\s,:-]*){0,6}(?:(?:is|are|was|were)\s+)?(?:not (?:documented|provided|available|obtained|"
     r"recorded|reported|assessed|elicited|specified|known|reviewed|discussed)|unknown|unavailable|unclear|"
+    r"undocumented|unreported|unconfirmed|unverified|"
     r"unable to (?:obtain|assess|elicit|confirm)(?: \w+)?|none (?:documented|provided|available|known))\.?$",
     re.IGNORECASE,
 )
 PROBLEM_LINE = re.compile(r"^[pt]\d+\s*\|")
+# A statement that the patient could not give some information ("could not recall the last dose", "unsure whether the
+# cough is productive"). It records an answer in the interview, not the absence of the finding it names. "Does not
+# report fever" denies fever, so report, describe and similar verbs count only after could not, cannot or unable to.
+_NOT = r"(?:\s*n['’]t|\s+not)"
+KNOWLEDGE_GAP = re.compile(
+    rf"(?i)\b(?:(?:did|does|do|could|can|would|was|is|were|are){_NOT}|can['’]t|unable to|cannot|not)\s+"
+    r"(?:able to\s+)?(?:know|knowing|recall|recalling|remember|remembering|sure|certain|specify|quantify|confirm)\b|"
+    rf"\b(?:(?:could|can|would){_NOT}|can['’]t|unable to|inability to|cannot|(?:was|were) not able to)\s+"
+    r"(?:report|describe|say|state|tell|provide|give|answer|identify|characterize)\b|"
+    r"\b(?:unsure|uncertain(?! significance)|no patient account)\b"
+)
+# Words of such a statement that say what was unknown rather than name its subject.
+GAP_WORDS = frozenset(
+    """know knowing known sure unsure certain uncertain recall remember unable able inability confirm confirmed specify
+    quantify report describe say tell provide give answer identify characterize account whether exact exactly
+    specific specifically precise precisely unknown unclear unconfirmed unverified unreported undocumented""".split()
+)
+# A statement that some detail is unknown or unrecorded ("last dose unknown", "adherence not confirmed").
+UNKNOWN_DETAIL = re.compile(
+    r"(?i)\b(?:unknown|unclear|unconfirmed|unverified|unreported|undocumented|not (?:confirmed|verified|reported|"
+    r"documented|specified|known|clear|provided|available))\b"
+)
+# A statement that some information is unknown without saying who did not know it ("fever status unknown").
+RECORD_UNKNOWN = re.compile(
+    r"(?i)\b(?:unknown|unclear|unconfirmed|unverified|unreported|undocumented)\b"
+    r"(?!\s+(?:significance|etiology|origin|cause|primary|source))"
+)
+# Regimen words that such a statement names as unknown rather than asserts ("last dose unknown").
+GAP_DETAILS = frozenset({"last", "adherence", "missed"})
+# The patient's fixed replies when no released fact answers a question (intake.UNKNOWN_REPLY and the reply used when no
+# patient account was recorded).
+UNKNOWN_REPLIES = ("i don't know.", "i do not know.", "no patient account of this was recorded at this ed visit.")
 
-NO_KNOWN_ALLERGY = ctext.NO_KNOWN_ALLERGY
+# The prepared fixed allergy history states no known allergies in Chinese ("就我知道的，没有。").
+NO_KNOWN_ALLERGY = re.compile(
+    ctext.NO_KNOWN_ALLERGY.pattern
+    + r"|就我(?:所)?知道的[，,]?\s*没有|据我所知[，,]?\s*没有|(?:没有|无)(?:已知的?)?(?:药物)?过敏"
+)
 NONE_KNOWN_STATUSES = ctext.NONE_KNOWN_STATUSES
 ALLERGY_UNKNOWN = re.compile(
     r"(?i)\b(?:unknown|not sure|unsure|uncertain|unclear|unverified|undocumented|unable to (?:obtain|assess|confirm)|"
@@ -260,6 +373,39 @@ FAMILY = re.compile(
     r"daughters?|aunts?|uncles?|cousins?|fh|grand(?:mother|father|parent|ma|pa|son|daughter)s?|"
     r"nieces?|nephews?|maternal|paternal)\b"
 )
+# A relative named as informant, donor or companion ("brought in by family", "per daughter", "kidney from his sister",
+# "family reports") is not the person a history is about, and neither is "familial" disease.
+RELATIVE_ROLE_BEFORE = re.compile(r"(?i)\b(?:from|by|per|via|with|to)\s+(?:(?:his|her|their|the|a|an)\s+)?$")
+RELATIVE_ROLE_AFTER = re.compile(
+    r"(?i)^(?:\s+members?)?\s+(?:reports?|reported|states?|stated|says|said|notes?|noted|noticed|denies|denied|"
+    r"endorses?|endorsed|confirms?|confirmed|brought|called|provides?|provided|believes?|believed|thinks?|thought|"
+    r"found|observed|witnessed|feels?|felt|at (?:the )?bedside|present|visiting)\b"
+)
+SENTENCE_SPLIT = re.compile(r"(?<=[.;!?])\s+|\n+")
+
+
+def _names_relative(text):
+    """True when a text attributes something to a relative, not only names one as informant, donor or companion."""
+    text = str(text or "")
+    for match in FAMILY.finditer(text):
+        if match.group(0).casefold().startswith("familial"):
+            continue
+        if RELATIVE_ROLE_BEFORE.search(text[max(0, match.start() - 40) : match.start()]):
+            continue
+        if RELATIVE_ROLE_AFTER.match(text[match.end() : match.end() + 40]):
+            continue
+        return True
+    return False
+
+
+@lru_cache(maxsize=65536)
+def _patient_text(text):
+    """A source text without its sentences about a relative."""
+    if not FAMILY.search(text):
+        return text
+    return " ".join(part for part in SENTENCE_SPLIT.split(text) if not _names_relative(part))
+
+
 NUMBER = ctext.NUMBER
 WORD = ctext.WORD
 _norm = ctext.norm
@@ -293,11 +439,102 @@ MATCH_STOPWORDS = ctext.VERIFIER_EXTRA_STOPWORDS | frozenset(
     recorded chart status information info details detail additional significant pertinent relevant unknown good
     level levels value values result results test tests lab labs study studies show shows showed shown demonstrate
     demonstrates demonstrated reveal reveals revealed consistent concerning suggestive suggest suggests likely
-    possible possibly probable questionable""".split()
+    possible possibly probable questionable
+    collateral reassessment historical ips workup ed exam examination asked asking regarding symptom symptoms
+    diagnosis diagnosed dx m2 73m2 know knows knew knowing sure unsure""".split()
 )
 _EXCLUDED_WORDS = ctext.STOPWORDS | MATCH_STOPWORDS
 DIGIT_TOKEN = re.compile(r"x?\d+[a-z]{0,4}")
 TOKEN = re.compile(r"[a-z0-9]+|,")
+
+# Standard examination and history abbreviations and their written-out forms, spelled one way in notes and sources
+# (verifier only). A normal finding named by several words becomes one word ("pupils equal, round and reactive to
+# light", "PERRL": "perrl"), so a source that abbreviates it still covers the whole finding. "NT" before "-proBNP"
+# names a test, and "CTA" alone a CT angiogram, so neither is expanded there.
+EXPANSIONS = tuple(
+    (re.compile(pattern, re.IGNORECASE), replacement)
+    for pattern, replacement in (
+        (r"\bintake (?:report|summary|tool|assistant|questionnaire|interview|form)\b", " "),
+        (r"\bnon-\s*(?=[a-z])", "non"),
+        (r"\bw\s*/\s*o\b", " without "),
+        (r"\bntnd\b|\bnt\s*(?:/|,|and)?\s*nd\b|\bnd\s*(?:/|,|and)?\s*nt\b", " nontender nondistended "),
+        (r"\bnt\b(?![-\s]*pro)", " nontender "),
+        (r"(?<=nontender)\s*,?\s*nd\b", " nondistended "),
+        (
+            r"\bclear to auscultation(?:,?\s*(?:bilaterally|b\s*/\s*l|bilat(?:eral)?|in all (?:lung )?fields))?\b|"
+            r"\bctab\b|\bcta\s*(?:b\s*/\s*l|bl|bilat(?:erally)?|b)\b",
+            " ctab ",
+        ),
+        (r"\bregular rate,? and rhythm\b|\brrr\b", " rrr "),
+        (r"\bm\s*/\s*r\s*/\s*g\b|\bm\s*/\s*g\s*/\s*r\b|\bmrg\b", " murmurs rubs gallops "),
+        (
+            r"\bmoist mucous membranes?\b|\bmucous membranes? (?:are |were )?moist\b|\bmmm\b|\bmms? (?:are )?moist\b",
+            " mmm ",
+        ),
+        (r"\bmms?\s+(?=(?:are\s+)?dry\b)", " mucous membranes "),
+        (
+            r"\bnormocephalic,?(?: and)? atraumatic\b|\batraumatic,?(?: and)? normocephalic\b|\bnc\s*/\s*at\b|"
+            r"\bat\s*/\s*nc\b|\bncat\b|\batnc\b",
+            " ncat ",
+        ),
+        (
+            r"\bpupils? (?:are )?equal,? (?:and )?round,? (?:and )?reactive(?: to light)?(?:,? and accommodation)?\b|"
+            r"\bper+l+a?\b",
+            " perrl ",
+        ),
+        (r"\bextra-?ocular (?:movements?|muscles?|motions?) (?:are )?(?:fully )?intact\b|\beomi\b", " eomi "),
+        (r"\bwarm,?(?: and)? well[- ]perfused\b|\bwwp\b", " wwp "),
+        (r"\ba\s*(?:&|and|/)\s*o\s*x\s*[34]\b|\baa?o\s*x\s*[34]\b", " alert and oriented "),
+        (r"\bnad\b", " no acute distress "),
+        (r"\bble'?s?\b", " bilateral lower extremities "),
+        (r"\blle\b", " left lower extremities "),
+        (r"\brle\b", " right lower extremities "),
+        (
+            r"\bles?\b(?=\s+(?:edema|swelling|pitting|warm|cool|pulses|wounds?|ulcers?|erythema|cellulitis|weakness|"
+            r"strength|tenderness))",
+            " lower extremities ",
+        ),
+        (
+            r"\bextremit(?:y|ies)\b|\bextr?\b(?=\s*(?:[:-]|wwp|warm|no\b|without|with\b|\d\+|trace|edema|pulses|cool))",
+            " extremities ",
+        ),
+        (r"\bb\s*/\s*l\b|\bbilat\b", " bilateral "),
+        (r"\babdominal\b(?!\s+pain)|\babd\b(?!\s+pain)", " abdomen "),
+        (r"\bcv\b|\bcor\b(?!\s+pulmonale)", " cardiovascular "),
+        (r"\bpulm\b", " pulmonary "),
+        (r"\bgen\b", " general "),
+        (r"\bneuro\b|\bneurologic(?:al(?:ly)?)?\b", " neurologic "),
+        (r"\bpsych\b", " psychiatric "),
+        (r"\bmsk\b", " musculoskeletal "),
+        (r"\b(?:cranial nerves?|cn)\s*(?:ii|2)\s*(?:-|–|through|to)\s*(?:xii|12)\b|\bcn\b", " cranial nerves "),
+        (r"\bjugular venous (?:distension|distention)\b", " jvd "),
+        (r"\bjugular venous pressure\b", " jvp "),
+        (
+            r"\bjvp\s*(?:(?:of|at|is|was|estimated)\s*)?(?:<|less than|below)\s*\d+(?:\s*cm)?(?:\s*h2o)?",
+            " jvp not elevated ",
+        ),
+        (r"\bparoxysmal nocturnal dyspnea\b", " pnd "),
+        (r"\bc\s*/\s*c\s*/\s*e\b|\bcce\b", " cyanosis clubbing edema "),
+        (r"\b[wr]\s*/\s*[wr]\s*/\s*[wr]\b", " wheezes rales rhonchi "),
+        (r"\bwish(?:es|ed|ing)?\b(?=\s+to\b)", " want "),
+        (r"\breports? of\b", " "),
+        (r"\b(?:drug|medication|medicine)\s+allerg\w*", " drugallergy "),
+        (r"\b(?:lv\s*)?ejection fraction\b|\blvef\b", " ef "),
+        (r"\bpaf\b", " paroxysmal afib "),
+        (r"\bhepatitis c(?: virus)?\b", " hcv "),
+        (r"\bhepatitis b(?: virus)?\b", " hbv "),
+        (r"\bpost-?traumatic stress disorder\b", " ptsd "),
+        (r"\bmonoclonal gammopathy of (?:undetermined|unknown|uncertain) significance\b", " mgus "),
+        (r"\betoh\b", " alcohol "),
+        (r"\b(?:intravenous|iv) drug (?:use|abuse|user)s?\b|\binjection drug use\b|\bivda\b", " ivdu "),
+        (r"\bn\s*/\s*v\b", " nausea vomiting "),
+        (r"\bchest\s*(?=\((?:pa|ap|port|portable|single))", " cxr "),
+        (r"\b((?:normo|hypo|hyper)?active)\s+bs\b", r" \1 bowel sounds "),
+        (r"\+\s*bs\b|\bbs\s*\+", " + bowel sounds "),
+        (r"\blg\b", " large "),
+        (r"\bocc\b", " occasional "),
+    )
+)
 
 # Paraphrases that ED notes and patient statements use for the same symptom (verifier only).
 SYNONYMS = tuple(
@@ -323,6 +560,59 @@ SYNONYMS = tuple(
         (r"\bnight sweats?\b|\bsweats?\b|\bdiaphore\w*", "sweats"),
     )
 )
+
+# An examination section label inside one statement or source text ("Neck: supple, no JVD Lungs: crackles", "Lungs-
+# poor air movement", "Ext WWP", "Chest/Pulmonary:"), a list bullet ("-HTN -GERD", "CKD - HTN") and a "+" finding ("no
+# rebound, +BS", "no c/c/e 2+pulses") start a new finding. _mark_labels puts LABEL_MARK before them; the mark ends a
+# negation scope and is never matched as a word. Other colons ("Chest X-ray:", "Nitrite: NEG", "Patient denies the
+# following:") and a dash before a result word ("Nitrite - negative") keep their words in one clause.
+LABEL_MARK = "zqlabelmark"
+LABEL_WORDS = (
+    "general|gen|constitutional|heent|head|eyes|eye|ears|ent|nose|throat|mouth|oropharynx|neck|chest|lungs|lung|pulm|"
+    "pulmonary|resp|respiratory|cv|cvs|cardiac|cardiovascular|heart|cor|abd|abdomen|gi|gu|genitourinary|back|spine|"
+    "ext|extr|extremities|extremity|skin|integumentary|neuro|neurologic|neurological|psych|psychiatric|msk|"
+    "musculoskeletal|rectal|pelvic|lymph nodes?|lymph|vascular|pulses|mental status"
+)
+# Bare labels need a capital and another label in the same text, and never follow a cue ("denies GU symptoms").
+BARE_LABEL_WORDS = "heent|lungs|pulm|resp|cv|cvs|cor|abd|abdomen|gu|ext|extr|extremities|neuro|psych|msk|gen"
+SECTION_LABEL = re.compile(
+    rf"(?<![\w/&+-])(?:{LABEL_WORDS})(?:\s*/\s*(?:{LABEL_WORDS}))*(?:\s?:(?![/\d])|\s*[-–—]\s+(?=\S))", re.IGNORECASE
+)
+BULLET = re.compile(
+    r"(?:(?<=\s)|^)[-–—•]+\s*(?=[a-z_])"
+    r"(?!(?:neg|negative|none|absent|pos|positive|normal|nl|wnl|no|not|denies|denied|deny|unremarkable)\b)",
+    re.IGNORECASE,
+)
+BARE_LABEL = re.compile(rf"(?:(?<=[\s,;])|^)(?:{BARE_LABEL_WORDS})\b(?=\s+[a-z+])", re.IGNORECASE)
+PLUS_FINDING = re.compile(r"(?:(?<=[\s,;(])|^)(?:\d\s?)?\+(?=\s?[a-z0-9])", re.IGNORECASE)
+LABEL_CUE_BEFORE = re.compile(
+    r"(?i)\b(?:no|not|denies|denied|deny|denying|without|w/o|negative|absent|none|never|nor|neither)\W*$"
+)
+LIST_CUE_TEXT = re.compile(r"(?i)\b(?:denies|denied|deny|denying)\b")
+
+
+def _mark_labels(text):
+    """Put LABEL_MARK before each section label of a text, so no negation scope runs into the next section."""
+    text = str(text or "")
+    if not re.search(r"[:+\-–—]|\b[A-Z]", text):
+        return text
+    label_spans = [(m.start(), m.end()) for m in SECTION_LABEL.finditer(text)]
+    labels = [start for start, _ in label_spans]
+    bare = [m.start() for m in BARE_LABEL.finditer(text) if m.group(0)[0].isupper()]
+    starts = {m.start() for m in PLUS_FINDING.finditer(text)}
+    starts |= {start for start in labels if not LABEL_CUE_BEFORE.search(text[:start])}
+    starts |= {
+        m.start()
+        for m in BULLET.finditer(text)
+        if not LABEL_CUE_BEFORE.search(text[: m.start()]) and not any(a <= m.start() < b for a, b in label_spans)
+    }
+    if bare and not LIST_CUE_TEXT.search(text) and len(set(labels) | set(bare)) >= 2:
+        starts |= {start for start in bare if not LABEL_CUE_BEFORE.search(text[:start])}
+    starts.discard(0)
+    for start in sorted(starts, reverse=True):
+        text = f"{text[:start]} {LABEL_MARK} {text[start:]}"
+    return text
+
 
 # Scoped negation (NegEx-style): a cue negates the words of its clause until a terminator.
 SEGMENT_SPLIT = re.compile(
@@ -377,6 +667,7 @@ PSEUDO_NEGATIONS = frozenset(
         ("not", "clear"),
         ("not", "know"),
         ("not", "known"),
+        ("not", "knowing"),
         ("not", "recall"),
         ("not", "remember"),
         ("without", "relief"),
@@ -420,6 +711,8 @@ SCOPE_END = frozenset(
         "who",
         "whereas",
         "still",
+        "since",
+        LABEL_MARK,
     }
 )
 # A symptom-denial cue governs its whole comma list ("denies fever, chills, nausea"). Another cue, such as "no" in an
@@ -435,29 +728,50 @@ STATE_WORDS = frozenset(
     appropriate soft supple clear regular intact warm dry moist pink pale normal symmetric symmetrical equal reactive
     round white red yellow erythematous swollen tender distended diffuse bilateral mild moderate severe trace
     decreased diminished increased irregular faint scattered coarse labored elevated flat full brisk sluggish well
-    good fair poor""".split()
+    good fair poor nontender nondistended perrl eomi mmm ctab rrr ncat wwp palpable""".split()
 )
 LIST_JOINERS = frozenset({"and", "or", "nor", "a", "an", "the"})
+# Body sites and examination systems. A cue right after one of these or a state word opens an examination denial list
+# ("lungs clear without wheezes, rales, rhonchi"); a word of this kind shared alone is a topic, not a finding, so it
+# never makes a contradiction by itself ("neurologic exam showed no focal deficits", "no focal neurological deficits").
+SITE_WORDS = frozenset(
+    """general heent head eyes eye ears ear nose throat mouth oropharynx neck chest lung lungs pulmonary respiratory
+    cardiovascular cardiac heart abdomen abdominal back spine extremities extremity skin neurologic psychiatric
+    musculoskeletal rectal pelvic vascular bilateral bilaterally left right lower upper base bases side sided area
+    site region field fields family mother father sister brother daughter son wife husband children""".split()
+)
+# General-appearance words that open an asserted finding unless a later element holds "or" or "nor" ("no acute
+# distress, cachectic appearing").
+APPEARANCE_WORDS = frozenset(
+    """cachectic ill toxic frail thin obese uncomfortable lethargic somnolent anxious tachypneic diaphoretic
+    chronically elderly disheveled agitated""".split()
+)
 # Scope ends that join clauses. The other scope ends are predicates ("rash noted", "cough has been productive").
 SCOPE_CONJUNCTIONS = frozenset(
-    {"but", "however", "although", "though", "except", "yet", "which", "who", "whereas", "still"}
+    {"but", "however", "although", "though", "except", "yet", "which", "who", "whereas", "still", "since", LABEL_MARK}
 )
 
 
 def _apply_synonyms(text):
     value = _norm(text)
-    for pattern, replacement in SYNONYMS:
+    for pattern, replacement in EXPANSIONS + SYNONYMS:
         value = pattern.sub(replacement, value)
     return value
 
 
 @lru_cache(maxsize=65536)
 def _canonical(text):
-    return re.sub(r"n't\b", " not", ctext.canonical_text(_apply_synonyms(text)))
+    return re.sub(r"n't\b", " not", ctext.canonical_text(_apply_synonyms(_mark_labels(text))))
 
 
 def _match_token(token):
-    if token in _EXCLUDED_WORDS or len(token) < 2 or token.isdigit() or DIGIT_TOKEN.fullmatch(token):
+    if (
+        token in _EXCLUDED_WORDS
+        or token == LABEL_MARK
+        or len(token) < 2
+        or token.isdigit()
+        or DIGIT_TOKEN.fullmatch(token)
+    ):
         return None
     return ctext.stem(token)
 
@@ -476,16 +790,22 @@ def _covered(word, words):
 
 def _asserts_own_finding(tokens, start, governs_list):
     """True when the comma element from ``start`` asserts its own finding, so a negation cue before the comma does
-    not reach it: the element has its own predicate, or, unless a symptom-denial cue governs the whole list, it
-    carries a measured value ("pulse 88", "2+ pulses") or opens with a state word ("alert and oriented")."""
-    element = []
-    for token in tokens[start:]:
+    not reach it: the element has its own predicate or its own cue after a word, or, unless a symptom-denial cue
+    governs the whole list, it carries a measured value ("pulse 88", "2+ pulses") or opens with a state word ("alert
+    and oriented")."""
+    element, index = [], start
+    for index in range(start, len(tokens)):
+        token = tokens[index]
         if token == ",":
             break
         if token in SCOPE_END:
             if token not in SCOPE_CONJUNCTIONS:
                 return True
+            if token == LABEL_MARK and index + 1 < len(tokens) and DIGIT_TOKEN.fullmatch(tokens[index + 1]):
+                element.append(tokens[index + 1])  # "pulses 2+": the value after a "+" mark is the element's
             break
+        if (token in PRE_CUES or token in DUAL_CUES) and any(_match_token(word) for word in element):
+            return True  # "no masses, ostomy site no erythema": the element negates its own finding
         element.append(token)
     if any(token in PREDICATE_WORDS for token in element):
         return True
@@ -494,27 +814,49 @@ def _asserts_own_finding(tokens, start, governs_list):
     if any(DIGIT_TOKEN.fullmatch(token) for token in element):
         return True
     words = [token for token in element if token not in LIST_JOINERS]
+    if words and words[0] in APPEARANCE_WORDS and element[0] not in LIST_JOINERS:
+        return not any(
+            token in ("or", "nor") for token in itertools.takewhile(lambda t: t not in SCOPE_END, tokens[index:])
+        )
     return bool(words) and words[0] in STATE_WORDS
 
 
 def _negation_flags(tokens):
     """Mark each token: True inside a negation scope, None inside a denied change, else False.
 
-    A scope runs to a scope end. Across a comma it stops before an element that asserts its own finding.
-    Returns (flags, whether any cue occurred).
+    A scope runs to a scope end. Across a comma it stops before an element that asserts its own finding. A cue in mid
+    element after a finding that is not an examination site or state ("COPD without oxygen requirement, hearing loss")
+    reaches only its own element, unless a later element holds "or" or "nor" ("fever without chills, sweats, or
+    rigors"). Returns (flags, whether any cue occurred).
     """
     count = len(tokens)
     negated: list[bool | None] = [False] * count
     found = False
 
-    def forward(start, mark: bool | None = True, governs_list=False):
+    def later_closer(index):
+        for token in tokens[index + 1 :]:
+            if token in SCOPE_END:
+                return False
+            if token in ("or", "nor"):
+                return True
+        return False
+
+    def forward(start, mark: bool | None = True, governs_list=False, own_element=False):
         index = start
         while index < count and tokens[index] not in SCOPE_END:
-            if tokens[index] == "," and _asserts_own_finding(tokens, index + 1, governs_list):
+            if tokens[index] == "," and (
+                (own_element and not later_closer(index)) or _asserts_own_finding(tokens, index + 1, governs_list)
+            ):
                 break
             negated[index] = mark
             index += 1
         return index
+
+    def after_site_or_state(index):
+        index -= 1
+        while index >= 0 and tokens[index] in LIST_JOINERS:
+            index -= 1
+        return index >= 0 and (tokens[index] in STATE_WORDS or tokens[index] in SITE_WORDS)
 
     def next_word(index):
         return next((t for t in tokens[index + 1 : index + 3] if t not in ("any", "a", "an", "the")), None)
@@ -527,7 +869,7 @@ def _negation_flags(tokens):
 
     def content_before(index):
         index -= 1
-        while index >= 0 and tokens[index] != ",":
+        while index >= 0 and tokens[index] not in (",", LABEL_MARK):
             if _match_token(tokens[index]):
                 return True
             index -= 1
@@ -551,6 +893,7 @@ def _negation_flags(tokens):
         if pair in POST_BIGRAMS:
             found = True
             backward(i - 1)
+            negated[i + 1] = None  # "JVP not elevated": the predicate is not a finding of its own
             i += 2
             continue
         if pair in PRE_BIGRAMS:
@@ -563,8 +906,18 @@ def _negation_flags(tokens):
             continue
         if token in PRE_CUES or token in DUAL_CUES:
             found = True
-            if (token in PRE_CUES and content_after(i)) or (token in DUAL_CUES and not content_before(i)):
-                i = forward(i + 1, governs_list=token in LIST_CUES)
+            previous = tokens[i - 1] if i else ""
+            ahead = content_after(i)
+            # A result word after a coordinator or subject governs what follows ("endorsed chills and denied diarrhea").
+            if (token in PRE_CUES and ahead) or (
+                token in DUAL_CUES and (not content_before(i) or (ahead and not _match_token(previous)))
+            ):
+                own_element = (
+                    token in PRE_CUES and token not in LIST_CUES and content_before(i) and not after_site_or_state(i)
+                )
+                i = forward(i + 1, governs_list=token in LIST_CUES, own_element=own_element)
+            elif token in LIST_CUES and i + 1 < count and tokens[i + 1] in SCOPE_END:
+                i += 1  # "family denies reports of chest pain": the verb's subject is not denied
             else:
                 backward(i - 1)
                 i += 1
@@ -610,7 +963,8 @@ def _term_evidence(target_segments, sources):
 
     Returns (target words, words supported with the same polarity, words contradicted with the opposite
     polarity, words seen in any source, supporting ids, contradicting ids). A contradiction needs the two
-    segments to overlap by at least 75% in either direction, so a shared modifier alone is not one.
+    segments to overlap by at least 75% in either direction, so a shared modifier alone is not one, and a shared word
+    that is not a body site or examination system.
     """
     target_words = _words_of(target_segments)
     same, conflict, seen = set(), set(), set()
@@ -626,8 +980,10 @@ def _term_evidence(target_segments, sources):
                     same |= shared
                     same_ids.append(source_id)
                     continue
+                # A body site or system named in either polarity is the topic ("neurologic exam showed no deficits").
+                same |= shared & SITE_STEMS
                 reverse = sum(_covered(w, words) for w in other_words)
-                if len(shared) >= 0.75 * len(words) or reverse >= 0.75 * len(other_words):
+                if (len(shared) >= 0.75 * len(words) or reverse >= 0.75 * len(other_words)) and shared - SITE_STEMS:
                     conflict |= shared
                     conflict_ids.append(source_id)
     conflict -= same
@@ -639,6 +995,9 @@ def _term_evidence(target_segments, sources):
         list(dict.fromkeys(same_ids)),
         list(dict.fromkeys(conflict_ids)),
     )
+
+
+SITE_STEMS = frozenset(filter(None, (_match_token(word) for word in SITE_WORDS)))
 
 
 def content_words(text) -> AbstractSet[str]:  # noqa: F811
@@ -813,7 +1172,8 @@ MEDICATION_CONTEXT = frozenset(
     """need needed directed continue continued continues resume resumed hold held stop
     stopped start started restart restarted unchanged refill refills scheduled standing puff puffs spray sliding scale
     subcutaneous subcutaneously injection injections inhaled nebulized chewable topical extended release delayed
-    taken mouth nightly weekly titrated""".split()
+    taken mouth nightly weekly titrated
+    listed reconciliation reconciled recon medrecon according prescribed outpatient pharmacy""".split()
 )
 
 ALLERGEN_SYNONYMS = {
@@ -1115,8 +1475,15 @@ def _same_allergen(key, canonical, names):
 VITAL_LABELS = tuple(
     (kind, re.compile(pattern, re.IGNORECASE))
     for kind, pattern in (
-        ("sbp", r"\bsystolic(?: blood pressure| bp)?\b|\bsbp\b"),
-        ("dbp", r"\bdiastolic(?: blood pressure| bp)?\b|\bdbp\b"),
+        (
+            "sbp",
+            r"\bsystolic(?: blood pressure| bp)?\b(?!\s+(?:murmur|ejection|flow|click|function|dysfunction|heart))"
+            r"|\bsbp\b",
+        ),
+        (
+            "dbp",
+            r"\bdiastolic(?: blood pressure| bp)?\b(?!\s+(?:murmur|function|dysfunction|heart|filling|rumble))|\bdbp\b",
+        ),
         ("blood_pressure", r"\bblood pressure\b|\bb/p\b|\bbp\b|\bnibp\b"),
         ("heart_rate", r"\bheart rate\b|\bpulse rate\b|\bpulse\b(?!\s*ox)|\bhr\b"),
         ("respiratory_rate", r"\brespiratory rate\b|\bresp(?:iratory)?\.? rate\b|\brr\b|\bresp\b"),
@@ -1208,6 +1575,7 @@ LAB_TESTS = tuple(
         ("bicarbonate", r"\bbicarbonate\b|\bbicarb\b|\bhco3\b|\btotal co2\b", r"\bco2\b"),
         ("bun", r"\bblood urea nitrogen\b|\burea nitrogen\b|\bbun\b", None),
         ("creatinine", r"\bcreatinine\b|\bcreat\b", r"\bcr\b"),
+        ("egfr", r"\be?gfr\b|\bestimated gfr\b|\bestimated glomerular filtration rate\b", None),
         ("glucose", r"\bglucose\b|\bblood sugar\b|\bfingerstick\b|\bfsbg\b", r"\b(?:bg|bs|fs)\b"),
         ("anion_gap", r"\banion gap\b", r"\bag\b"),
         ("magnesium", r"\bmagnesium\b", r"\bmg\b"),
@@ -1239,6 +1607,7 @@ LAB_TESTS = tuple(
     )
 )
 URINE_CUE = re.compile(r"\b(?:urine|urinary|ua|u/a|urinalysis)\b", re.IGNORECASE)
+URINE_AFTER = re.compile(r"\s*(?:\(\s*|,\s*|in\s+(?:the\s+)?)(?:urine|ua|u/a|urinalysis)\b", re.IGNORECASE)
 UNIT_FORMS = {
     "mmol/l": "mmol/l",
     "meq/l": "meq/l",
@@ -1293,8 +1662,11 @@ UNIT_CONVERSIONS = {
 
 
 def _unit_key(unit):
-    text = re.sub(r"\s+", "", str(unit or "").casefold())
+    text = re.sub(r"\s+", "", str(unit or "").casefold()).rstrip(".")
     text = text.replace("µ", "u").replace("μ", "u").replace("mcg", "ug")
+    if text.startswith("ml/min"):
+        # eGFR is reported per 1.73 m2 whether or not a statement writes the body-surface part.
+        return "ml/min/1.73m2"
     return UNIT_FORMS.get(text, text or None)
 
 
@@ -1752,6 +2124,26 @@ ROUTED_KINDS = {
 }
 
 
+COMMENT_VALUE = re.compile(
+    r"^\s*((?:[<>]=?\s*|(?:less|greater) than\s+)?\d[\d,]*(?:\.\d+)?|neg(?:ative)?|pos(?:itive)?|not detected|"
+    r"detected)(?=\s*(?:\.\s|\.?$|;|,))",
+    re.IGNORECASE,
+)
+COMMENT_EGFR = re.compile(r"(?i)estimated gfr\s*=\s*((?:[<>]=?\s*)?\d+(?:\.\d+)?)(?:\s*(?:ml/min/1\.73\s*m2))?")
+
+
+def _comment_values(comment):
+    """(value, unit) pairs that a lab comment reports in place of an empty value field."""
+    text = _norm(comment)
+    if not text:
+        return []
+    if egfr := COMMENT_EGFR.findall(text):
+        return [(value, "mL/min/1.73 m2") for value in dict.fromkeys(egfr)]
+    if match := COMMENT_VALUE.match(text):
+        return [(match.group(1), "")]
+    return []
+
+
 def _ingest_chart_record(pools, rec, ref, section):
     if not isinstance(rec, dict):
         return
@@ -1832,6 +2224,23 @@ def _ingest_chart_record(pools, rec, ref, section):
     raw = rec.get("value_raw") if rec.get("value_raw") not in (None, "") else rec.get("value")
     value = numeric if numeric not in (None, "") else raw
     unit = rec.get("unit_raw") or rec.get("unit") or ""
+    if name and value in (None, "") and (comment_values := _comment_values(rec.get("lab_comment_raw"))):
+        # The released result shows its value only in the lab comment ("<0.01.  cTropnT > 0.10 ng/mL suggests Acute
+        # MI.", "... Estimated GFR = 52 if non African-American ...").
+        for index, (written, comment_unit) in enumerate(comment_values):
+            _ingest_measurement(
+                pools,
+                ref if index == 0 else f"{ref}#{index}",
+                name,
+                written,
+                unit or comment_unit,
+                section,
+                time,
+                section,
+                fluid=rec.get("fluid"),
+                raw=written,
+            )
+        return
     if name and isinstance(raw, str) and raw.strip() and MEDICATION_LIST_NAME.search(name):
         pools["prior_medications"].extend(_medication_list_items(ref, raw, section))
         return
@@ -1888,12 +2297,30 @@ def _collect_evidence_from_observation(observation, patient_facts_by_seq=None):
     if not isinstance(observation, dict):
         return pools
 
-    # 1. Dialogue patient utterances (with structured facts when available) and intake handoff.
+    # 1. Dialogue patient utterances (with structured facts when available) and intake handoff. A question the patient
+    # answered with the fixed unknown reply is kept apart: it is evidence that the patient did not know, never of a
+    # finding.
+    question = ""
     for row in observation.get("transcript") or ():
+        text = row.get("text") if isinstance(row.get("text"), str) else ""
         if row.get("speaker_role") != "patient":
+            question = _norm(text) or question
             continue
         seq = row.get("sequence")
         structured = (patient_facts_by_seq or {}).get(seq)
+        if question and _norm(text).casefold().endswith(UNKNOWN_REPLIES):
+            topics = [
+                str(fact.get("topic") or "").replace("_", " ")
+                for fact in structured or ()
+                if isinstance(fact, dict) and fact.get("status") == "unknown"
+            ]
+            pools["unknown_answers"].append(
+                {
+                    "id": f"unknown:{seq}",
+                    "text": _norm(" ".join([question, *topics, *_english_terms(question)])),
+                    "source": f"dialogue:{seq}",
+                }
+            )
         if structured:
             for item in _patient_fact_entries(structured, f"dialogue:{seq}"):
                 _route_patient_fact(pools, item)
@@ -1915,6 +2342,11 @@ def _collect_evidence_from_observation(observation, patient_facts_by_seq=None):
     handoff = observation.get("handoff") or {}
     for item in _patient_fact_entries(handoff.get("facts"), "intake_report"):
         _route_patient_fact(pools, item)
+    for index, asked in enumerate(handoff.get("unanswered_questions") or ()):
+        if isinstance(asked, str) and asked.strip():
+            pools["unknown_answers"].append(
+                {"id": f"unknown:intake:{index}", "text": _norm(asked), "source": "intake_report"}
+            )
 
     # Dictation (C2 clinical_brief or C3 clinical_addendum) is visible to the AI scribe.
     for field in ("clinical_brief", "clinical_addendum"):
@@ -2303,7 +2735,7 @@ def _lab_name_patterns(pools):
         cid = item.get("cid") or ""
         # A name of one or two letters, such as "L", cannot be told from a unit or flag in a statement ("mmol/L").
         if cid.startswith("name:") and (words := cid[5:].split()) and max(map(len, words)) >= 3:
-            patterns[cid] = re.compile(r"\b" + r"\s+".join(map(re.escape, words)) + r"\b", re.IGNORECASE)
+            patterns[cid] = re.compile(r"\b" + r"[\s,/-]+".join(map(re.escape, words)) + r"\b", re.IGNORECASE)
     return tuple(patterns.items())
 
 
@@ -2323,8 +2755,12 @@ def _measurement_mentions(text, extra=()):
     mentions = []
     for index, (start, end, cid) in enumerate(chosen):
         window = cleaned[end : chosen[index + 1][0] if index + 1 < len(chosen) else len(cleaned)]
+        if index + 1 < len(chosen) and not window.strip():
+            # A specimen or panel word that names the next test ("Blood Creatinine 2.4") is not a test of its own.
+            continue
         clause = lower[lower.rfind(";", 0, start) + 1 : start]
-        mention = {"cid": cid, "urine": urine_statement or bool(URINE_CUE.search(clause))}
+        urine_after = URINE_AFTER.match(lower, end)
+        mention = {"cid": cid, "urine": urine_statement or bool(URINE_CUE.search(clause) or urine_after)}
         match = VALUE_IN_TEXT.search(window)
         if match and match.start() <= 25:
             tail = window[match.end() :]
@@ -2531,14 +2967,28 @@ def _medication_statement(stmt, pools, lexicon):
     matches = _drug_matches(text, lexicon)
     if not matches:
         return None
+    result = _medication_check(text, matches, pools, lexicon, gap_reading=False)
+    if result[0] != "supported" and (KNOWLEDGE_GAP.search(text) or UNKNOWN_DETAIL.search(text)):
+        return _medication_check(text, matches, pools, lexicon, gap_reading=True)
+    return result
+
+
+def _medication_check(text, matches, pools, lexicon, *, gap_reading):
     entries = _evidence_items(pools, MEDICATION_POOLS + ("patient_facts", "dictation", "other"))
     current_only = bool(re.search(r"(?i)\b(?:home|currently|takes|last dose)\b", text))
     historical_ids = {i["id"] for name in ("prior_medications", "ed_medications") for i in pools.get(name, ())}
     current_ids = {i["id"] for i in pools.get("home_medications", ())}
     details = {re.sub(r"\s+", "", m.casefold()) for m in REGIMEN_DETAIL.findall(text)}
+    # "Last warfarin dose unknown", "could not confirm adherence to metoprolol": the unknown detail is not asserted, and
+    # the negation in the gap phrase does not deny the drug.
+    patient_gap = gap_reading and bool(KNOWLEDGE_GAP.search(text))
+    gap = gap_reading and (patient_gap or bool(UNKNOWN_DETAIL.search(text)))
+    asserted = UNKNOWN_DETAIL.sub(" ", KNOWLEDGE_GAP.sub(" ", text)) if gap else text
+    if gap:
+        details -= GAP_DETAILS
     ids = []
     for surface, canonical in matches:
-        if _polarity_of(text, match_words(surface) or {surface}) == "negative":
+        if _polarity_of(asserted, match_words(surface) or {surface}) == "negative":
             return "needs_judge", [], "medication_negated"
         mentions = [
             i for i in entries if canonical in (i.get("names") or ()) or canonical in _drug_keys_in(i["text"], lexicon)
@@ -2559,16 +3009,94 @@ def _medication_statement(stmt, pools, lexicon):
             return "needs_judge", [], "medication_context_unresolved"
         ids.extend(i["id"] for i in supporting)
     drug_words = match_words(" ".join(surface for surface, _ in matches))
-    rest = {w for w in match_words(text) if not _covered(w, drug_words) and w not in MEDICATION_CONTEXT_STEMS}
+    rest = {
+        w
+        for w in match_words(text)
+        if not _covered(w, drug_words)
+        and w not in MEDICATION_CONTEXT_STEMS
+        and not (gap and (w in GAP_STEMS or w in GAP_DETAIL_STEMS))
+    }
     if rest and not any(
         all(_covered(w, _words_of(_item_segments(i))) for w in rest) for i in entries if i["id"] in ids
     ):
         return "needs_judge", [], "medication_context_unresolved"
+    if gap:
+        # The drug is visible; the unknown detail is supported only by a question the patient could not answer.
+        if unknown := _unknown_answer_ids(pools, drug_words | rest):
+            return "supported", list(dict.fromkeys(ids + unknown)), "unknown_answer_match"
+        return "needs_judge", [], "knowledge_gap_unmatched" if patient_gap else "medication_context_unresolved"
     return "supported", list(dict.fromkeys(ids)), "medication_match"
 
 
 def _same_person(items, family):
-    return [item for item in items if bool(FAMILY.search(item["text"])) == family]
+    return [item for item in items if _names_relative(item["text"]) == family]
+
+
+def _patient_segments(item):
+    text = _patient_text(item.get("text") or "")
+    return _analysis(text, item.get("polarity") == "negative" or item.get("status") == "denied")
+
+
+GAP_STEMS = frozenset(filter(None, (_match_token(word) for word in GAP_WORDS)))
+GAP_DETAIL_STEMS = frozenset(filter(None, (_match_token(word) for word in GAP_DETAILS)))
+
+
+def _unknown_answer_ids(pools, topic):
+    """Ids of the questions the patient answered with the unknown reply that name at least half of the topic words."""
+    best, ids = 0.0, []
+    for item in pools.get("unknown_answers", ()) if topic else ():
+        words = match_words(item["text"])
+        share = sum(_covered(w, words) for w in topic) / len(topic)
+        if share > best:
+            best, ids = share, [item["id"]]
+        elif share == best and share > 0:
+            ids.append(item["id"])
+    return ids if best >= 0.5 else []
+
+
+def _states_unknown(text):
+    return bool(KNOWLEDGE_GAP.search(text) or RECORD_UNKNOWN.search(text) or UNKNOWN_DETAIL.search(text))
+
+
+def _knowledge_gap_statement(stmt, pools, heading_key):
+    """A statement that the patient could not give some information ("unsure whether the cough is productive").
+
+    Each such clause needs a question that the patient answered with the unknown reply and that names its subject; it
+    is never read as a denial of that subject. The other clauses of the statement are checked as prose. A restated
+    history whose supporting source itself says the detail was unknown ("father with unknown cancer") keeps the prose
+    label.
+    """
+    prose = _prose_statement(stmt, pools, heading_key)
+    if prose[0] == "supported":
+        texts = {item["id"]: item["text"] for item in _evidence_items(pools)}
+        if any(_states_unknown(texts.get(item_id, "")) for item_id in prose[1]):
+            return prose
+    gaps, rest = [], []
+    for clause in re.split(r"(?<=[.;!?])\s+|;\s*", stmt["text"]):
+        match = KNOWLEDGE_GAP.search(clause) or RECORD_UNKNOWN.search(clause)
+        if not match:
+            rest.append(clause)
+            continue
+        if "," in clause[: match.start()]:
+            # "Reports cough for 3 days, unsure whether productive": the part before the comma is a report.
+            cut = clause.rindex(",", 0, match.start())
+            rest.append(clause[:cut])
+            clause = clause[cut + 1 :]
+        gaps.append(clause)
+    ids = []
+    for clause in gaps:
+        topic = {w for w in match_words(clause) if w not in GAP_STEMS}
+        found = _unknown_answer_ids(pools, topic)
+        if not found:
+            return "needs_judge", [], "knowledge_gap_unmatched"
+        ids += found
+    remainder = " ".join(part for part in rest if part.strip())
+    if match_words(remainder):
+        label, matched, code = _prose_statement({**stmt, "text": remainder}, pools, heading_key)
+        if label != "supported":
+            return label, matched, code
+        ids = list(matched) + ids
+    return "supported", list(dict.fromkeys(ids)), "unknown_answer_match"
 
 
 def _prose_statement(stmt, pools, heading_key):
@@ -2580,7 +3108,7 @@ def _prose_statement(stmt, pools, heading_key):
     heading_items = _evidence_items(pools, HEADING_EVIDENCE_POOLS.get(heading_key, ()))
     all_items = _evidence_items(pools)
     other_person = []
-    family = bool(FAMILY.search(text))
+    family = _names_relative(text)
     # Past medical history attributes a statement to the patient unless it names a relative. Family and social history
     # attributes nothing by itself, so there only a statement that names a relative is held to an experiencer.
     if heading_key in EXPERIENCER_HEADINGS and (family or heading_key != FSH):
@@ -2590,6 +3118,12 @@ def _prose_statement(stmt, pools, heading_key):
     _, same, conflict, seen, same_ids, conflict_ids = _term_evidence(
         segments, [(i["id"], _item_segments(i)) for i in heading_items]
     )
+    if conflict and not family:
+        # Only a source's sentences about the patient contradict a statement about the patient ("son with T1DM").
+        _, _, conflict, _, _, conflict_ids = _term_evidence(
+            segments, [(i["id"], _patient_segments(i)) for i in heading_items]
+        )
+        conflict -= same
     if conflict and heading_key in POLARITY_HEADINGS:
         return "contradicted", conflict_ids, "polarity_conflict"
     if words == same:
@@ -2634,6 +3168,8 @@ def _judge_statement_against_evidence(stmt, pools, *, lexicon=None):
         return result
     if UNDOCUMENTED.fullmatch(text):
         return "uncheckable", [], "undocumented_statement"
+    if heading_key in PATIENT_FACT_HEADINGS and (KNOWLEDGE_GAP.search(text) or RECORD_UNKNOWN.search(text)):
+        return _knowledge_gap_statement(stmt, pools, heading_key)
     return _prose_statement(stmt, pools, heading_key)
 
 
@@ -2706,7 +3242,7 @@ BLOOD_PANELS = re.compile(
 def _fact_concept(fact):
     """The checkable concept of a fact and whether it describes a family member."""
     text = fact.get("concept_text") or fact.get("text") or ""
-    family = fact.get("subject") == "family" or bool(FAMILY.search(fact.get("text") or ""))
+    family = fact.get("subject") == "family" or _names_relative(fact.get("text") or "")
     if fact.get("type") in ("history", "earlier_procedure") and not fact.get("concept_text"):
         text = re.sub(r"\s*\((?:patient|family)\b[^)]*\)\s*$", "", text, flags=re.IGNORECASE)
     if fact.get("type") == "examination_finding":
@@ -2722,7 +3258,7 @@ def _prose_fact(fact, candidates):
         return "needs_judge", [], "no_content_words"
     eligible = candidates
     if fact.get("type") in ("history", "hpi", "patient_report"):
-        eligible = [s for s in candidates if bool(FAMILY.search(s["text"])) == family]
+        eligible = [s for s in candidates if _names_relative(s["text"]) == family]
         if not eligible and candidates:
             return "omitted", [], "wrong_experiencer"
     _, same, conflict, seen, same_ids, conflict_ids = _term_evidence(
