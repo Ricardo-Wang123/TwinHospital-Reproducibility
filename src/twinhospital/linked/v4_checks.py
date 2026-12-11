@@ -131,7 +131,7 @@ def links_resolve_to_case_ids(run):
     for c in calls:
         record = c["evidence_ledger"]
         roots, links = record["keys"], record["links"]
-        if set(roots) & set(links):
+        if not record["entries"] or not roots or set(roots) & set(links):
             return False
         obs = c["observation"]
         context = obs.get("clinical_context") or obs

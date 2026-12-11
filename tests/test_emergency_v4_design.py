@@ -1,0 +1,70 @@
+"""All 27 v4 encounters and their role prompts, pinned using the v3 sweep's digest and marker rules."""
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.support.cited_notes import CitedRole
+from tests.support.encounters import RoleActors
+from tests.support.prescribing import MODELS
+from tests.support.workflows import profiles_v3, run_profile
+from tests.test_emergency_v3_design import golden_parts, stable, stable_sha256, workflow_params
+from twinhospital.linked import emergency, v4_checks, v4_responses
+from twinhospital.linked.actors import role_type
+from twinhospital.linked.linked_acceptance import linked_profiles
+
+GOLDEN = Path(__file__).parent / "fixtures" / "emergency_v4_golden.json"
+
+
+def check_golden(name, actual):
+    data: dict[str, Any] = json.loads(GOLDEN.read_text(encoding="utf-8")) if GOLDEN.exists() else {"digests": {}}
+    if os.environ.get("TH_WRITE_GOLDEN") == "1":
+        data["note"] = (
+            "SHA-256 digests of the emergency-v4 encounters on the fictional ED case and of the role "
+            "prompts, after removing clocks, durations and timestamps (tests/test_emergency_v4_design.py)."
+        )
+        data["digests"][name] = actual
+        GOLDEN.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    else:
+        assert actual == data["digests"][name], name
+
+
+@pytest.mark.parametrize("label,conditions", list(workflow_params()))
+def test_all_cited_encounters(tmp_path, label, conditions):
+    run, _, _ = run_profile(tmp_path, label, conditions, RoleActors(CitedRole), scenario_design=emergency.DESIGN_V4)
+    assert all(v4_checks.execution_checks(run).values())
+    check_golden(label, golden_parts(run))
+
+
+def test_cited_profiles_and_prompts():
+    assert (
+        linked_profiles(MODELS["tool_models"], factorial=True, scenario_design=emergency.DESIGN_V4)[0] == profiles_v3()
+    )
+    prompts = {
+        role: role_type(role).system_prompt(emergency.DESIGN_V4)
+        for role in ("patient", "doctor", "pharmacist", "preconsult_ai", "rx_ai", "scribe")
+    }
+    check_golden("role_prompts", {"prompts": stable_sha256(prompts)})
+
+
+@pytest.mark.parametrize("intake", ["direct_consultation", "report_before_consultation", "report_during_consultation"])
+def test_identical_inputs_through_diagnosis(tmp_path, intake):
+    label, conditions = next((n, c) for n, c in profiles_v3().items() if c["preconsult"].workflow == intake)
+    v3 = run_profile(tmp_path / "old", label, conditions)[0]
+    v4 = run_profile(tmp_path / "new", label, conditions, RoleActors(CitedRole), scenario_design=emergency.DESIGN_V4)[0]
+
+    def early(run):
+        observations = []
+        for call in run["calls"]:
+            obs = dict(call["observation"])
+            if obs["action"] in v4_responses.INSTRUCTIONS:
+                break
+            assert obs.pop("scenario_design") == run["scenario_design"]
+            observations.append(stable(obs))
+        assert observations[-1]["action"] == "record_diagnosis"
+        return observations
+
+    assert early(v3) == early(v4)

@@ -64,10 +64,9 @@ class CaseIndex:
 
         for fact in patient_facts:
             register("F", fact["fact_id"])
-        for section, ref, record in chart.record_index():
-            kind = record.get("kind", "")
-            if kind == "triage_reason" and section == "ed_workup":
-                triage_by_text.setdefault(record["display"], ref)
+        for section, ref, kind, reason in chart.record_index():
+            if reason is not None:
+                triage_by_text.setdefault(reason, ref)
             register(_prefix(section, kind), ref)
             self.headers.setdefault(section, ref)
         for i, _ in enumerate((opening or {}).get("prior_working_assessment", {}).get("entries", [])):
@@ -135,7 +134,7 @@ class EvidenceTable:
         self.add(identifier, source, text, **fields)
         return identifier
 
-    def derived(self, identifier, source, text, links, parents):
+    def derived(self, identifier, source, text, links, parents, **fields):
         def inherit(node):
             if node in self.keys or node in self.links:
                 return
@@ -151,7 +150,7 @@ class EvidenceTable:
         for parent in links:
             inherit(parent)
         self.links[identifier] = list(links)
-        self.add(identifier, source, text, links=list(links))
+        self.add(identifier, source, text, links=list(links), **fields)
 
     def record(self):
         return deepcopy({"entries": list(self.entries.values()), "keys": self.keys, "links": self.links})
@@ -225,7 +224,7 @@ class EvidenceTable:
             self.chart_row(row.get("record_ref"), "allergy update", row)
 
 
-def build_table(index, observation, statement_facts, *, dictations=(), confirmed=None):
+def build_table(index, observation, statement_facts, *, dictations=(), review_cites=None, confirmed=None):
     table = EvidenceTable(index)
     context = observation.get("clinical_context") or observation
     for i, reason in enumerate((observation.get("triage_record") or {}).get("recorded_reasons") or []):
@@ -253,11 +252,14 @@ def build_table(index, observation, statement_facts, *, dictations=(), confirmed
             _clinical_text(fact["value"]) or fact["status"],
             [identifier],
             {"keys": {}, "links": {}},
+            status=fact["status"],
         )
     table.chart_entries(context)
     for prefix, source, items, parents in dictations:
         for i, item in enumerate(items, 1):
-            table.derived(f"{prefix}{i}", source, item["text"], item["cites"], parents)
+            identifier = f"{prefix}{i}"
+            if observation.get(source) is not None or review_cites is None or identifier in review_cites:
+                table.derived(identifier, source, item["text"], item["cites"], parents)
     if confirmed is not None:
         sections, problems, parents = confirmed
         for _, heading, item in iter_items(sections, problems):

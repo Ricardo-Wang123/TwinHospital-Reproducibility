@@ -186,6 +186,12 @@ def _v3_output_limits_observed(run):
         ):
             return False
     accepted = completed_calls(run)
+    if run.get("scenario_design") == emergency.DESIGN_V4:
+        from twinhospital.linked.v4_responses import canonical_response
+
+        for call in accepted:
+            if v3_output_limits(call["observation"]):
+                canonical_response(call["observation"], call["response"])
     bounded = {c["observation"]["action"] for c in accepted if v3_output_limits(c["observation"])}
     return {"document", "finalize_note", "review_medication_names"} <= bounded and all(
         not v3_output_errors(c["observation"], c["response"]) for c in accepted

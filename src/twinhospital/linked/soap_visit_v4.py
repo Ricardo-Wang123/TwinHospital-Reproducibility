@@ -31,12 +31,18 @@ def prepare_call(ex: _Execution, obs, role):
     if action not in v4_responses.INSTRUCTIONS:
         return None
     problems = ex.result["artifacts"]["recorded_problems"]
+    draft = obs.get("content") or obs.get("previous_draft") or {}
+    review_cites = (
+        {ref for _, _, item in note_fields.iter_items(draft["items"], problems) for ref in item["cites"]}
+        if "items" in draft
+        else set()
+    )
     dictations = []
     for request, field, prefix in (
         ("write_brief", "clinical_brief", "BR"),
         ("dictate_addendum", "clinical_addendum", "AD"),
     ):
-        if obs.get(field) is not None or (role == "doctor" and action in ("finalize_note", "document")):
+        if obs.get(field) is not None or (role == "doctor" and any(ref.startswith(prefix) for ref in review_cites)):
             call = next(
                 (c for c in reversed(ex.calls) if c["observation"]["action"] == request and c["status"] == "completed"),
                 None,
@@ -59,11 +65,18 @@ def prepare_call(ex: _Execution, obs, role):
         content = ex.result["artifacts"]["confirmed_soa_note"]["content"]
         confirmed = content["items"], problems, review["evidence_ledger"]
     table = evidence_ledger.build_table(
-        ex.evidence_index, obs, ex.patient_statement_facts, dictations=dictations, confirmed=confirmed
+        ex.evidence_index,
+        obs,
+        ex.patient_statement_facts,
+        dictations=dictations,
+        review_cites=review_cites,
+        confirmed=confirmed,
     )
     obs["evidence"] = deepcopy(table["entries"])
     instructions = v4_responses.INSTRUCTIONS[action]
-    if action == "document":
+    if action in ("propose_medication_names", "sign_medication_names"):
+        instructions = obs["required_response"]["shape_description"] + "\n" + instructions
+    elif action == "document":
         instructions += "\n" + v4_responses.MODES[obs.get("input_mode", "manual")]
     elif action == "finalize_note":
         entries = {e["id"]: e for e in table["entries"]}

@@ -758,10 +758,12 @@ class HistoryChart:
         }.get(section, [])
 
     def record_index(self):
-        """Yield the case-ordered keys and kinds for the private evidence index."""
+        """Yield stable row metadata for the private evidence index in case order."""
         for section, rows in self._sections.items():
             for row in rows:
-                yield section, row["record_ref"], row["record"]
+                kind = row["record"].get("kind", "")
+                triage = row["record"].get("display") if section == "ed_workup" and kind == "triage_reason" else None
+                yield section, row["record_ref"], kind, triage
 
     def record_refs(self, section):
         """The record references that query() returns for this section, in query order."""

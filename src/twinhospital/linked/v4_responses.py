@@ -16,11 +16,12 @@ When you record a fact, cite the IDs of the items that show it. Cite only IDs fr
 A citation means "this item shows what I recorded"; do not cite an item that is merely related. If no item
 shows a fact, do not record it."""
 
-MEDICATION = """For each medication, replace evidence_id with cites:[id]: the IDs that show the indication for this name
-and
-any safety fact you checked, such as an allergy, kidney function or a current medicine. You may cite items
-of the confirmed note (S, O, A) or evidence items. Bind each name to a recorded problem; its Assessment
-sentences are the reasoning the Plan rests on."""
+MEDICATION = (
+    "For each medication, replace evidence_id with cites:[id]: the IDs that show the indication for this name and\n"
+    "any safety fact you checked, such as an allergy, kidney function or a current medicine. You may cite items\n"
+    "of the confirmed note (S, O, A) or evidence items. Bind each name to a recorded problem; its Assessment\n"
+    "sentences are the reasoning the Plan rests on."
+)
 
 INSTRUCTIONS = {
     "document": """{action:"draft",content:{Subjective:{<heading>:[item]},Objective:{<heading>:[item]},
@@ -77,10 +78,8 @@ relative), that nothing important in your evidence is missing, and that the Asse
 recorded diagnoses. accept confirms every item as shown. revise lists only the changes. finalized=true
 confirms the changed version after it is saved and read back; use finalized=false when further clinical
 work is needed. Explain your judgment in reason.""",
-    **{
-        action: soap_visit.CONTRACTS[action] + "\n" + MEDICATION
-        for action in ("sign_medication_names", "propose_medication_names")
-    },
+    "sign_medication_names": MEDICATION,
+    "propose_medication_names": MEDICATION,
     "review_medication_names": """{action:"review_medication_names",decision:"approve"|"return",reason:string,
 concerns:[{name:string,
 type:"allergy"|"interaction"|"duplicate"|"contraindication"|"indication_unclear"|"wrong_product"|"other",
@@ -153,7 +152,11 @@ def _medication_schema(obs, ids):
         }
     else:
         item = closed_object(row)
-    fields = {"action": {"enum": [action]}, "medications": {"type": "array", "items": item}, "reason": REASON}
+    medications = {"type": "array", "items": item, "minItems": 1}
+    if binding:
+        size = len(binding["preserve_medication_names"])
+        medications.update(minItems=size, maxItems=size)
+    fields = {"action": {"enum": [action]}, "medications": medications, "reason": REASON}
     if signing:
         disposition = closed_object({"code": {"enum": ["admit", "discharge"]}, "reason": REASON})
         if keep.get("preserve_disposition"):
@@ -263,18 +266,23 @@ def _check_repair(previous, current, ids):
             if key == "cites" and isinstance(previous[key], list) and isinstance(current[key], list):
                 if not all(c in current[key] for c in previous[key] if isinstance(c, str) and c in ids):
                     raise ValueError("Preserve the previously supplied visible citations during format repair.")
-            elif key != "action" or previous[key] in {
-                "accept",
-                "reject",
-                "revise",
-                "replace",
-                "delete",
-                "add",
-                *soap_visit.PRESCRIBING_ACTIONS,
-            }:
+            elif (
+                key != "action"
+                or isinstance(previous[key], str)
+                and previous[key]
+                in {
+                    "accept",
+                    "reject",
+                    "revise",
+                    "replace",
+                    "delete",
+                    "add",
+                    *soap_visit.PRESCRIBING_ACTIONS,
+                }
+            ):
                 _check_repair(previous[key], current[key], ids)
     elif isinstance(previous, list) and isinstance(current, list):
-        if previous and len(previous) != len(current):
+        if len(previous) != len(current):
             raise ValueError("Preserve the submitted clinical items during format repair.")
         for before, after in zip(previous, current):  # noqa: B905
             _check_repair(before, after, ids)

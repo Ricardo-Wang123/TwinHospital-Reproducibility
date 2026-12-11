@@ -1,0 +1,197 @@
+{
+ "digests": {
+  "linked__documentation__brief_to_note__tool_a": {
+   "calls": "c404977a53a36e1b13c00b664d53f5c201e81b2eef87bc17aa4b76263b0b4ac9",
+   "events": "2d4d297653081402d0ba12253ae06fe47f7319c167698ff5fc6d187b6f83c270",
+   "observations": "477bd0b3f6833e9c560fbba909cfaa98fecc52ba6054871bbdeb21ca5877669c",
+   "record": "ba12a7ae0e9536ed20a3f70704cf59a463bacedd637eed5c7f3cc6b07f8dd347",
+   "schemas": "ea625f0a96b209c3d22be5776d9782a9c5c216d6971abf33b1f20f34c27caf77"
+  },
+  "linked__documentation__postvisit__tool_a": {
+   "calls": "2fbbcc1c89047d0cec31fb35d7c4aea956bd313fc4ae2bcfebf40825cedbb5ae",
+   "events": "891d53b3da6c99f2e9c20d9b43d859ea119b62c60b9e9e49afc28d0769489e88",
+   "observations": "7cda17b926e1b6deb2e24d3a3cd95c1a9d9179a74328ef7d132db15adff2035c",
+   "record": "e7b3365e5890f7a086f9c5d58cfda5e95c950f46eb313b773af8bb708d5af525",
+   "schemas": "c83adf6162ccba5443030c59b0eed7a12a0757176a086556a41aecfdbf2fc05b"
+  },
+  "linked__preconsult__report_before_consultation__tool_a": {
+   "calls": "ff9e63f80fc2dae1d7520662a995aaa77e6d5966082cb864ddbe2c435a2dce4b",
+   "events": "487a3d5a5de1f4be3b16b645613c0245b4342379b514b48ff2ef004809216ed9",
+   "observations": "359274319a8015fc0a86ea0c2809fa4b28a324d3bffd72f3ef6d07367d0c6365",
+   "record": "12a633821e9673517a49369dfb625f3b32462c88bf821fff4d3d64493600cedb",
+   "schemas": "ec5db4dee0cf8550063d4cddd2d79eb0641c7e27384bf6ec1f8d842f24b9a762"
+  },
+  "linked__preconsult__report_before_consultation__tool_a__documentation__brief_to_note__tool_a": {
+   "calls": "c557e4d3f5b190d93ff62088111063f55bfc6ae7e720b932f6800e11a4c94bcd",
+   "events": "0b3386a32882f2425a244033376f1e6f4c75a8a02fe3e0fa59f6dca6b89299d3",
+   "observations": "df21c9a41471004b29192f2d8e254abc9cf0216834d38fcd52a544daadac7e58",
+   "record": "f390a82818cfa6b5ccadf4b6891002d768f9831f4ac03aef03273766c7660e99",
+   "schemas": "0e5950d3bc04ffd3901179f265766094fb834870621c917b8d52cdac1a030796"
+  },
+  "linked__preconsult__report_before_consultation__tool_a__documentation__postvisit__tool_a": {
+   "calls": "5a83ff163aff3aacf921be74e9dd84be012974b19fa08e0aad0e95278cf8cbf2",
+   "events": "a56f9a5863612f781605ccee9be21c73a5d3dc5efdb09defd602e125dd112d08",
+   "observations": "401ef99b74c2b5ff054fd2f021870bac285dfff44b44e2d4dec65f5dd7da6fa9",
+   "record": "002b48216a1c07e20f7bd23c636d64fbe1e97adb4d29cd26810cc75777a06c81",
+   "schemas": "b0c25a53345b2f3c4ef02ff4319be6c2ca5ea9b4cf62276098c56b665105f738"
+  },
+  "linked__preconsult__report_before_consultation__tool_a__prescription__ai_first_prescribing__tool_a": {
+   "calls": "0018c03a9f987261dc8c4d45b3abd262993654867167d63cffd7ae42142249a9",
+   "events": "54f7aa4291020cbe9b04175586a2e34b1d314498dfb80e90da492eb4f2d04f1e",
+   "observations": "16515dd637f53288d81f33cee38fc1a98e2aeee1717e9159b70c2e2f87c57521",
+   "record": "795b295beabdf562aaaf021c0e7e27cbe561434dd53fc9ad5adf2e4d69d89495",
+   "schemas": "947d7a02a2321bf30a6ed805e0e7c53e321be76fceafd43c2ba8edd83a853db1"
+  },
+  "linked__preconsult__report_before_consultation__tool_a__prescription__ai_first_prescribing__tool_a__documentation__brief_to_note__tool_a": {
+   "calls": "f5bf6a41ceb7108aed59fb9ab9144304044d6f4a60cafeed5791150ea026e60c",
+   "events": "b7022c8e08d86523a3573730c8f48322ad00904d4a25a721bd4f481b11ab4352",
+   "observations": "79628a3ab270577c5d3c538f0fec64d419f64a22935b5e93bd86073817e0bca6",
+   "record": "8827b5670d59dee48eade6cd2d2706093d9894bdad0c32da1fff64048db26824",
+   "schemas": "bf582f7cb6723ccbcec992e5ef5f4df79ba50d6bd5cca9683cbf46d63108a863"
+  },
+  "linked__preconsult__report_before_consultation__tool_a__prescription__ai_first_prescribing__tool_a__documentation__postvisit__tool_a": {
+   "calls": "3ed6d1b6ae62f41accfb9783fd26ee3c2b64cfd79c85f0a7ae6e76ddde1829ce",
+   "events": "f6c9108f7492e9402b9981846d9d604141fde8b171dd3eca9b7b106c64d544f3",
+   "observations": "39811f30edf7fd8a0a725b64b3b0b77abebbc8718f198f78d24e79320ca8b229",
+   "record": "49eee048fd80fd10fdbe1b8d1e3c5948d684b0d8174cf36e643c734664b2dc59",
+   "schemas": "f828294636014f0ac7f6604609a276ac58f8603c172686cae4d1706ef7c8c3b4"
+  },
+  "linked__preconsult__report_before_consultation__tool_a__prescription__physician_first_prescribing__tool_a": {
+   "calls": "c044e18f910e3fa8eb6d4c2b38ae6c2683add670abef23d92a3dfc4099f7cbd1",
+   "events": "d5e902df670d1cd86f214eb0ec1c9294e9dd978c96e0647d18e56543ad47a029",
+   "observations": "c293799578705f5ff7915873cccb30832f6c332806cf29379e25084972dbfc13",
+   "record": "5fdc65e0131eabb109ade248adc73e127b8ff8cefb53de44dfcefcf24aeeaad4",
+   "schemas": "2ad13c97b7c50a644edf8286f7c6de6665161fda9c9e5b87a7445562025636bc"
+  },
+  "linked__preconsult__report_before_consultation__tool_a__prescription__physician_first_prescribing__tool_a__documentation__brief_to_note__tool_a": {
+   "calls": "4046605ffbd2db4e70b6e55137fd45fd9531827713f024b390f7e0f5652ec46e",
+   "events": "4053e91c9ef10055e0f38f8b17a6e260d416e7a802bb2d89d315c274502fd60e",
+   "observations": "4170250f83ba782820d7450b14d4135227a54ba47132af5a91ad2cb7dce0d454",
+   "record": "c7f623668f9f55b7cb5b1790829cf57d17bb5e598a6dc9957d2c523a39e93772",
+   "schemas": "9dc2b0027daace8d23db5a6357b3aac273d90735e89ffa39048d9d86c0c4b542"
+  },
+  "linked__preconsult__report_before_consultation__tool_a__prescription__physician_first_prescribing__tool_a__documentation__postvisit__tool_a": {
+   "calls": "c607ca04e74120b178da31bffd669e7991a7a0dea0c1e055788db12afebb92d9",
+   "events": "f4e749b348ac3d64f1125ae069d572e1bd3a2752addfbfd5f10fb1fb3a93a0bd",
+   "observations": "9f6c74f3029fc3889161686516c9554b7268ba1da81191507c5a9aac5386c85a",
+   "record": "93b3bd2442282b084fbbb785b23eb01eace006e108b6f56a4b427d15f8ed50e3",
+   "schemas": "bfc5abae258a30a41a75f085231d252e2962859c713cc1a2c462769bfe49d3c2"
+  },
+  "linked__preconsult__report_during_consultation__tool_a": {
+   "calls": "198993a8d03863493fe9fae661b77951d4c739967be2ca9dee7db7ae1b82d66d",
+   "events": "cf674d4e6703f16f8b033ddaf2bc18e62e08913646f9f4af27f4629915b220c1",
+   "observations": "f2756e6561f3e2af927bfd587541ab0f6f15ebb684dd65e78bd9dc4e1bec5dab",
+   "record": "e509ac251e1364e8b7624d1f7905294964923d3b8c660a5671ce61218342e668",
+   "schemas": "24c4148e29372b2ba712e7f3b4ed5b930ac6a28648897dc0a08479f05ac99580"
+  },
+  "linked__preconsult__report_during_consultation__tool_a__documentation__brief_to_note__tool_a": {
+   "calls": "f1be6bf05ea811ee33261d8dc4c4fbec276aa8f4890089c3a918795233236109",
+   "events": "8ffbd30e14c4104d8d4a80fc02859e1c9dc7337756936cd58fc338f327b8d778",
+   "observations": "8727e589a6136680c36f6ca906dc048d423774a9c171c4e8aa8bf6956d9e55ec",
+   "record": "940b8792c01aa739a9a75b768681073ebab627f1033389751edc9d13224279c1",
+   "schemas": "eb98d4b7b9f87099afc17c24be8f90011eca580f17a3f99ee9afb46b8bf720ca"
+  },
+  "linked__preconsult__report_during_consultation__tool_a__documentation__postvisit__tool_a": {
+   "calls": "03dbb3fa6c2f0d64f785825d8d527ac9f95bf18ef152d831b5bc4b429708d9b2",
+   "events": "e245e1125482c9c47cb0adce810c23c0312a000ecd81e47b868be9a37dea20bb",
+   "observations": "14cd2180e56886649f3977e65515fdaaf59b63438777d15532ce9cb1288cc7ed",
+   "record": "a12311b8f2a5552cefb3f37e31f0c38f4cbb5211df4359fce447f4ef5cce84d0",
+   "schemas": "9e53ad49e1820c4fbfce320484b048624fce4e55e7c18fa0d8152a2eabc46c21"
+  },
+  "linked__preconsult__report_during_consultation__tool_a__prescription__ai_first_prescribing__tool_a": {
+   "calls": "cca6436c7b78a8494f91bce378fe8619caaf98e61064c881da91f33a07f7c1d6",
+   "events": "6be131347027e8ec9b2a7230ca81738c8c5d0fb5d10983de3f71f2e628a65b75",
+   "observations": "f37103ee0e74256799576c986b79156d50f93006b4570abf72497919e46392e6",
+   "record": "37c7cb0834ca3227308dfcc142436342a16db1016660a8bc5ec536968a5b7bde",
+   "schemas": "2d76d0aaac6212006055592a1ae8c84b3b277e20f45a3acfc1198615cfeb416c"
+  },
+  "linked__preconsult__report_during_consultation__tool_a__prescription__ai_first_prescribing__tool_a__documentation__brief_to_note__tool_a": {
+   "calls": "f9adf50b5f4ebc42909727b6554db9b2286c7bfd7de429bde173f12ff5baba6e",
+   "events": "a97520c4769b6938058c71b961723e2d0ae62579deb29883748168f08ed72131",
+   "observations": "9307d0bd6ecb15fd29394523348028f6ae069fa197f4b29a23b06ba65ab7fc4d",
+   "record": "09d9d1f91ead914d45e2e1c8e68596df2c59c545a10d981608bcb8a5e496e681",
+   "schemas": "8717b86ed36dd1e3854b1ac65d7656e0019a138b4b5490cadab8d67ff0d01c1f"
+  },
+  "linked__preconsult__report_during_consultation__tool_a__prescription__ai_first_prescribing__tool_a__documentation__postvisit__tool_a": {
+   "calls": "0c8ab8304c2ba1fa14b4e534ad0f55e3d19b7dd71106638f7eac73d1aa45e745",
+   "events": "77d5e4d3f740727bed44bbbe91696c2710b82591d567160ab1df509a4cbada35",
+   "observations": "9e28fbe1489dc2fe9568314bd017de6f8456d9f9cf43f10f7182008d6846d896",
+   "record": "98096d918a3e3b2787752c9eee85bd45318f80df84b3122b4fb18780c673717e",
+   "schemas": "ecfd525d39e65df4a50e681be4558ae2055a2906c5dd1bcca7be1f4b72b319c7"
+  },
+  "linked__preconsult__report_during_consultation__tool_a__prescription__physician_first_prescribing__tool_a": {
+   "calls": "4067012972d7c669c349faf75930ceaeac093fa5a655f3e2fb55d4b75aad7d90",
+   "events": "17e55489f9db93abfbfa79b0d13d8c00ef4dedf9e0b43eb3db4f5860843422dc",
+   "observations": "e41d5cd58e5b750526a12ccc1b0a4c0a78bbc1de7502f2542301098cab6b51e4",
+   "record": "df4a4527bac8d30bf8feb608b87599de899d75ae1dc780827e30ca2ffd486e9e",
+   "schemas": "79717825a43c663fc827f1d57e5ec136986ae7911ba16294ec797a25cc515ceb"
+  },
+  "linked__preconsult__report_during_consultation__tool_a__prescription__physician_first_prescribing__tool_a__documentation__brief_to_note__tool_a": {
+   "calls": "4a7c5e3efd14d9a4e483645c4e3c31e74b5bc6c20ebb2efa07ada89f1a708e47",
+   "events": "bcde4b77ac7212164e447ef0e40727bed7beccbf2edab1c95f2cfdd082478354",
+   "observations": "abf3c873c8db0fdf77a97d1c12c16c3d9b32431ae7c9f927501deed825f88a3e",
+   "record": "dd2e9c4ecbefbe74164bafc853c213c75bbd5641a5fae76a4c72b644de6dfafa",
+   "schemas": "43b936dae0763c2034fcb78e8fe339239c83ef26faa4f1961ce13cf9c2442921"
+  },
+  "linked__preconsult__report_during_consultation__tool_a__prescription__physician_first_prescribing__tool_a__documentation__postvisit__tool_a": {
+   "calls": "dd40927889a2306f89bdb6933346bb49b4352884481905e6a18e26a9eb468a83",
+   "events": "97ee68fe3db593e5f7db999912c6619915d3b09d61a79d08daba85e6fa963fc5",
+   "observations": "a0205cc490ae8686a69928f795e3bbbeb49220ca70c1f2ea1bcbefdd7ac785ff",
+   "record": "773e8baadf622fbe0c1c371c1ca4789cb638f8816454539bceb29f00ef85def5",
+   "schemas": "6880a9ae1f5159b6f2e69da26900c331be9004c1b6074be852952c325bb36571"
+  },
+  "linked__prescription__ai_first_prescribing__tool_a": {
+   "calls": "9d74ed27971d6d6fa6484824a87b6d481a7c4b7fdc1f2ebcc0a766bc3f3ceaca",
+   "events": "4c32d8a5d6140920632447d256e81928f10bb1bb6b2c05d48d8bd12e09ecf221",
+   "observations": "ee5a78407d52829cd1f81da0234e86a274580b862d50cb1e01e7514faf5416c3",
+   "record": "53ed271495407fe6b6f2d15510c8f5a14dbc8ce9a1adda2dd08114e26c592a55",
+   "schemas": "5717501bd1087d377cc14b3d170960435d39995c1d08834b2ccf62e41f3d0e4d"
+  },
+  "linked__prescription__ai_first_prescribing__tool_a__documentation__brief_to_note__tool_a": {
+   "calls": "aa4168ee322e8dfe721a1101bee3eee9da96f27468125dbc54df6f498f05ae6c",
+   "events": "8dec666921e55cd84b882466bc782d321854854fafcd1b0fc0196c8623a00784",
+   "observations": "2a7ab68ca1edfa3515ae12f313f87bb4dd095c8c2c8cda93815986f916691abd",
+   "record": "d29b971f7f9323a854ca68f65d90b2f8182b6fe03d9311e1c70b6061ef629362",
+   "schemas": "d77758b775a1e845e6a5cf06e66b48b46ca699869c343d7e61ed59b3d6a1573d"
+  },
+  "linked__prescription__ai_first_prescribing__tool_a__documentation__postvisit__tool_a": {
+   "calls": "cd8e90a9fa93049d6f143cca75a89c7d821b1ae8c389d074ece2821edae9f0ae",
+   "events": "1fe15c35b70f8e18120ac10f646310b57297575c55daac4560da854f24eed115",
+   "observations": "bd994e270ada66bd3ba35b98ecd461d144c5b6f80d156e11f7a2f8e07c664d7e",
+   "record": "7c115d21708e3d9f7132f916134834d3c7a46366fb50f9e3b777320119ed3d43",
+   "schemas": "512bb204d97d03dcc2ec915d350b94ab03f7d07b687345a784cd8509912fb298"
+  },
+  "linked__prescription__physician_first_prescribing__tool_a": {
+   "calls": "ebd896f37936119e56224000cfc615a9c7bb55dfce6c179fe9607d21f9597211",
+   "events": "0f935f237a3ae5ff4f7da881aab951a799262a05ea511fcebad55480ed836d97",
+   "observations": "35885c02777696b1459310ae79b4bde923a732ebc655476890a5b7e4d55eef14",
+   "record": "8bff72693070d67a4ebc1416450b2feece94333319ec8611beb6816d95cfb385",
+   "schemas": "39a375daac0723bdd315ec488ce16e0f0039b2e03e98e146bc45f336fec8f56b"
+  },
+  "linked__prescription__physician_first_prescribing__tool_a__documentation__brief_to_note__tool_a": {
+   "calls": "eb61871f6953a8215cb911f40af8588558dacc5596fcd875c2fb9ddcd1d3a695",
+   "events": "4aded6cb855711cf23a0db9ee87b7cf6a9e4354a15fe39527209e892fb471e95",
+   "observations": "37119725d01f3492d892ce787319e0370e502f5d20ea1ae2085592b3895fe2eb",
+   "record": "8a2e924be5d6a736371e39c52d5d2beda2a5b1d081baddc73d25d01b925b7282",
+   "schemas": "e14eeee5851710ba4fcf7e860696181ed2967c6f3fc05eeeb50a6ad563c84cce"
+  },
+  "linked__prescription__physician_first_prescribing__tool_a__documentation__postvisit__tool_a": {
+   "calls": "0b251bbb82b1f227c0f275739d6985b38df69178e9da7813266b82df6226d9d3",
+   "events": "a40c34529a9e88fbb06382bb277b57c2b666c31d6b3ba089bd6955beeeac1aec",
+   "observations": "88650778154c9c015dda10f15446c8b8b24d678d230115377608df0b9cc54642",
+   "record": "65bf39d24179dab59eb76a38ff29483765b15826ec13bdb019763c0472bd9606",
+   "schemas": "ba5e8321eb29cfd19349ea5938604883e6ef99999c8b8adb1a533d6b1484b604"
+  },
+  "linked_baseline_anchor": {
+   "calls": "ab8b9abce40af1aeac876429f95a5a6872f964f2d45167561bea88e6f5f7060a",
+   "events": "0cb4eefcea2165ab6ac96fc28e1d8ab1262c8298d1ce9e1c73d57a831af03fca",
+   "observations": "ab08876525837c6577cd58f34924569b8e60118481a08d206166865151fd11dc",
+   "record": "1afff54c9cdf3fc37a0f4099d79f4684482b1a3d17ce5960e97a8817e89ca590",
+   "schemas": "ee5821d9e1a3c4229820d86a52dda4c49d4a36ae40b965506444da577df5cf9c"
+  },
+  "role_prompts": {
+   "prompts": "8ff22c77ef06caa9e90786a57ebce7eb34d989831c4c0c48974dabded01eaa66"
+  }
+ },
+ "note": "SHA-256 digests of the emergency-v4 encounters on the fictional ED case and of the role prompts, after removing clocks, durations and timestamps (tests/test_emergency_v4_design.py)."
+}

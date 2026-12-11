@@ -1267,10 +1267,11 @@ class _Execution:
             base["evidence_use"] = (
                 "Use the current IPS, patient account and eligible chart. Missing facts remain unknown."
             )
-        elif role == "doctor" and base["action"] == "sign_medication_names" and self.design != emergency.DESIGN_V4:
-            base["medication_rationale_sources"] = medication_rationale.visible_sources(base)
-            if not base["medication_rationale_sources"]:
-                raise WorkflowFailure("No clinical source is visible for the medication decision")
+        elif role == "doctor" and base["action"] == "sign_medication_names":
+            if self.design != emergency.DESIGN_V4:
+                base["medication_rationale_sources"] = medication_rationale.visible_sources(base)
+                if not base["medication_rationale_sources"]:
+                    raise WorkflowFailure("No clinical source is visible for the medication decision")
             if base.get("require_medication_name_decision"):
                 base["required_response"]["shape_description"] = (
                     "Sign a nonempty list using the sign_medication_names response shown below. You may "
@@ -1595,7 +1596,12 @@ class _Execution:
                 current["schema_correction"].update(
                     preserve_medication_names=names,
                     instruction="Keep those exact selected names in the same order. Supply the signed "
-                    "medications rows with a short reason and an evidence ID for every name.",
+                    "medications rows with a short reason and "
+                    + (
+                        "one to four visible citations for every name."
+                        if ledger is not None
+                        else "an evidence ID for every name."
+                    ),
                 )
                 current["allowed_response_actions"] = ["sign_medication_names"]
                 kept = (
