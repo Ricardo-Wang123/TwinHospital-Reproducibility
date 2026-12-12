@@ -1,6 +1,8 @@
 # Emergency-v4 simulation
 
-`emergency-v4` runs the 27 SOAP workflows with item-level citations. The physician interviews the patient, records the diagnoses, confirms the Subjective, Objective and Assessment sections, then signs medication names and the ED disposition. The pharmacist reviews each signed version. After approval, the system writes the Plan and locks the note under the physician's account. The order, disposition and locked note must match their OpenHIS readbacks. The analysis plan is not yet written. [Visit order](SOAP_WORKFLOW.md) · [Workflow conditions](README.md) · [Operator guide](../docs/simulator.md#run-emergency-v4)
+`emergency-v4` runs the 27 SOAP workflows with item-level citations. This guide uses the code letters A for consultation, B for prescribing and C for documentation. The [study letters](EMERGENCY_V3.md#factor-letters) reverse B and C.
+
+The physician interviews the patient, records the diagnoses, confirms the Subjective, Objective and Assessment sections, then signs medication names and the ED disposition. The pharmacist reviews each signed version. After approval, the system writes the Plan and locks the note under the physician's account. The order, disposition and locked note must match their OpenHIS readbacks. The analysis plan is not yet written. [Visit order](SOAP_WORKFLOW.md) · [Workflow conditions](README.md) · [Operator guide](../docs/simulator.md#run-emergency-v4)
 
 ## Registered server comparison
 
@@ -10,7 +12,7 @@ Each partition must pass the full native reader comparison preflight with medica
 
 ## What changes from v3
 
-V3 records Subjective and Objective statements under fixed headings and collects dialogue references for the whole draft. V4 records typed facts and cited narrative sentences. The physician reviews the saved version and submits only edits. The physician and scribe receive the typed-note instructions on documentation calls. The designs share the clinical role prompts for other actions, the case format, result releases and workflow factors. Every input up to the recorded diagnosis is identical to v3. After it, `linked/v4_wording.py` replaces whole shared sentences that do not fit the cited, names-only visit. Those inputs are the cited actions and the sessions of the scribe, the prescribing tool and the pharmacist. A product is chosen by its exact listed name, and the interview has ended. The pharmacist approves the signed names or returns them with a cited concern. Only the treating physician diagnoses, signs and chooses the disposition. Note reviewers see the writer's item fields. Recorded diagnoses stay fixed during note review. In B3 the tool reviews the physician's selection and reason. The code letters are A for consultation, B for prescribing and C for documentation. [Factor letters](EMERGENCY_V3.md#factor-letters)
+V3 records Subjective and Objective statements under fixed headings and collects dialogue references for the whole draft. V4 records typed facts and cited narrative sentences. The physician reviews the saved version and submits only edits. The physician and scribe receive the typed-note instructions on documentation calls. The designs share the clinical role prompts for other actions, the case format, result releases and workflow factors. Every input up to the recorded diagnosis is identical to v3. After it, `linked/v4_wording.py` replaces whole shared sentences that do not fit the cited, names-only visit. Those inputs are the cited actions and the sessions of the scribe, the prescribing tool and the pharmacist. A product is chosen by its exact listed name, and the interview has ended. The pharmacist approves the signed names or returns them with a cited concern. Only the treating physician diagnoses, signs and chooses the disposition. Note reviewers see the writer's item fields. Recorded diagnoses stay fixed during note review. In B3 the tool reviews the physician's selection and reason.
 
 ## Evidence IDs
 
@@ -33,7 +35,11 @@ The private call record stores the delivered table in `evidence_ledger.entries`,
 
 Every item carries one to four visible IDs in `cites`. Each heading holds one item per relevant fact the author records from the visible evidence. A single result panel, medication list or dictated sentence may support several distinct items. Empty Subjective and Objective headings render as “None recorded”. Each recorded problem needs at least one Assessment sentence. The physician can add items during review under the same rules. The first v4 pilot recorded fixed heading sizes in its call inputs and replays with those limits.
 
-The limits on authored text are 1,800 characters across Assessment and 12,000 across the note. Each item has a 400-character limit. For Objective Results, `v4_result_fields_v1` applies the 400-character limit separately to the test, value, unit and finding. The full joined text counts toward the note limit. The earlier validator also applied the item limit to the joined text, so adding a test name to an allowed value could reject the whole draft. The amendment preserves the recorded fields and citations. [Recovery and technical repeats](../docs/simulator.md#recover-an-interrupted-comparison)
+The limits on authored text are 1,800 characters across Assessment and 12,000 across the note. Each item has a 400-character limit. For Objective Results, `v4_result_fields_v1` applies the 400-character limit separately to the test, value, unit and finding. The full joined text counts toward the note limit. The earlier validator also applied the item limit to the joined text, so adding a test name to an allowed value could reject the whole draft. The amendment preserves the recorded fields and citations.
+
+A separate amendment, `v4_note_item_cutoff_v1`, treats an authored item field that reaches the 400-character decoding limit as potentially truncated. The [response validator](../src/twinhospital/linked/v4_responses.py) requests a shorter version of that field during format correction. This applies to dictation, addenda, drafts and new or replacement items in physician edits. A 399-character field can pass this check. A 400-character field triggers correction even when the joined Results row is otherwise valid. The check uses length alone and cannot establish that text was actually lost.
+
+Under the same amendment, an unfinalized edit that leaves a saved note unchanged adds `previous_revision_unchanged` to the next review. The physician still has to confirm the note. This review saves no new S/O/A version. After approval, the system separately appends a version with the Plan (`plan_from_approved_order_and_disposition`). Count saved physician edits using `note_reviews[].revision_saved`, not the total number of note versions. Check the release and amendment recorded for each batch before applying these rules to historical traces. [Recovery and technical repeats](../docs/simulator.md#code-amendments)
 
 | Section | Heading | Fields besides citations |
 | --- | --- | --- |
@@ -67,7 +73,7 @@ During physician review, each item points into one evidence table. Unchanged row
 
 The default prescribing setting is `own_assessment`. In the `assigned` control, `t1` becomes visible at prescribing. Its code and coding system must match a recorded problem with Assessment sentences. An unmatched target leaves the encounter clinically incomplete before signing.
 
-The v4 prescribing schema accepts a typed name. The catalogue resolves an exact entry or presents matches for a new decision. The v3 vLLM schema limits name selection to the available candidates. Cross-design comparisons of prescribing include this difference in the selection process.
+While formulary search is open, v4 accepts a medication name as free text. The catalogue resolves an exact entry or presents matches for a new decision. The v3 vLLM schema limits name selection to the available candidates. Cross-design comparisons of prescribing include this difference in the selection process.
 
 Within a v4 prescribing decision, each turn shows the latest formulary results and earlier pages by query and offset. The prescriber can select any returned product, search a different name or request the displayed next page.
 
@@ -77,7 +83,7 @@ The wire schema requires at least one citation per item, one Assessment sentence
 
 ## Execution checks
 
-The encounter retains the v3 visit-order, readback, output-limit, binding and formulary checks. The following checks read the private trace. Missing proof fails a check.
+The encounter retains the v3 visit-order, readback, output-limit, binding and formulary checks. The [trace validators](../src/twinhospital/linked/v4_checks.py) add seven clinical checks and two separate account and dispensing checks. The runner records the latter under `pharmacy_checks`. A missing proof fails an applicable check. The two-person check runs only for completed dispensing. Neither pharmacy check changes the clinical outcome.
 
 | Check | Evidence |
 | --- | --- |

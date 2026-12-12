@@ -89,6 +89,7 @@ PROTOCOL_KEYS = frozenset(
         "output_limits",
         "prescribing_scope",
         "previous_review_index",
+        "previous_revision_unchanged",
         "question_recipients",
         "remaining_history_queries",
         "remaining_interactions",

@@ -149,6 +149,13 @@ RESULT_CHANGE = (
     "rendered row toward the note limit. Preserve the stored fields and citations. A registered recovery "
     "controller may run from the pinned amendment release."
 )
+NOTE_CUTOFF = "v4_note_item_cutoff_v1"
+NOTE_CUTOFF_FILES = (*RESULT_FILES, "soap_visit.py", "v4_responses.py", "src/twinhospital/handoff/timeline.py")
+NOTE_CUTOFF_CHANGE = (
+    RESULT_CHANGE + " An emergency-v4 note item field that reaches the 400-character decoding limit is "
+    "rejected as cut off, and its one format correction may rewrite only that field, shorter. A physician "
+    "revision that leaves the note unchanged is reported in the next review."
+)
 
 
 def _result_overflow(batch, attempt):
@@ -203,6 +210,13 @@ AMENDMENTS = {
         ),
         "preconsult_workflows": None,
         "attempt_affected": _result_overflow,
+    },
+    NOTE_CUTOFF: {
+        "files": NOTE_CUTOFF_FILES,
+        "change": NOTE_CUTOFF_CHANGE,
+        "rerun": "Prospective recovery only. Retain all terminal outcomes and their historical retry counts.",
+        "preconsult_workflows": None,
+        "attempt_affected": None,
     },
     "report_reading_fact_excerpt_v1": {
         "files": ("batch_recovery.py", "emergency.py"),
@@ -624,8 +638,8 @@ def _plan(batch: Path, amendment: str | None, *, allow_empty: bool, release: Pat
     if not summary_path.is_file():
         raise ValueError("The batch has no summary. If its runner exited, close it first.")
     spec, summary = _read(spec_path), _read(summary_path)
-    if amendment in (RESULT_FIELDS, RESULT_SUPPLEMENT) and spec.get("scenario_design") != "emergency-v4":
-        raise ValueError("The result-field amendments apply only to emergency-v4.")
+    if amendment in (RESULT_FIELDS, RESULT_SUPPLEMENT, NOTE_CUTOFF) and spec.get("scenario_design") != "emergency-v4":
+        raise ValueError("The emergency-v4 note amendments apply only to emergency-v4.")
     if spec.get("mode") != "linked-acceptance" or not spec.get("medication_names_only"):
         raise ValueError("Recovery batches apply to ED medication-name comparisons.")
     observation = summary.get("native_observation")

@@ -1037,6 +1037,7 @@ def document_soa(
     if not manual and ex.post_signature_review:
         versions[-1]["origin"] = "AI generated for treating physician review"
     accepted = False
+    unchanged = None
     for review_index in ex.work_steps("max_note_revisions", scope=stop):
         ex.activity("doctor", "note_review")
         review = ex.respond(
@@ -1057,9 +1058,11 @@ def document_soa(
                     }
                     for r in ex.note_review_history
                 ],
+                **({"previous_revision_unchanged": unchanged} if unchanged else {}),
             },
             phase=f"note_review_{stop}_{review_index}",
         )
+        unchanged = None
         record = {
             "reviewed_version": version,
             "content_hash": digest(content),
@@ -1117,6 +1120,11 @@ def document_soa(
         if not cited or _with_allergy_history(ex, deepcopy(edited)) != content:
             content = save(edited, "doctor", "physician_revision", transcript)
             artifacts["note_reviews"][-1]["revision_saved"] = True
+        elif review.get("finalized") is not True:
+            from twinhospital.linked.v4_responses import UNCHANGED_REVISION
+
+            # Without this notice the next review repeats the same input and, often, the same edit.
+            unchanged = {"version": version, "instruction": UNCHANGED_REVISION}
         if review.get("finalized") is True:
             accepted = True
             ex.event(

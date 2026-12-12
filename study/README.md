@@ -26,13 +26,13 @@ All three conditions use one prescribing decision and the same hospital formular
 
 | Condition | Workflow |
 | --- | --- |
-| C1 · Physician writing | The physician writes and signs the note. |
-| C2 · Physician dictation | The physician dictates a summary of the consultation, after the diagnosis. AI drafts the note from that summary and the permitted structured records. The physician edits and signs. |
-| C3 · Encounter transcript | AI drafts the note from the complete physician–patient dialogue, the same permitted records and any exam findings or decisions the physician adds after the consultation. The addendum comes before the medication and disposition decisions, so it adds findings only. The physician edits and signs. |
+| C1 · Physician writing | The physician drafts and confirms S/O/A. |
+| C2 · Physician dictation | After diagnosis the physician dictates a summary. AI drafts S/O/A from the summary and permitted records. The physician reviews the draft, edits it if needed and confirms it. |
+| C3 · Encounter transcript | AI drafts S/O/A from the physician–patient dialogue, permitted records and the physician's addendum. The physician reviews the draft, edits it if needed and confirms it. |
 
 ### Documentation inputs
 
-The documentation tool in C2 receives only the physician's dictation and the permitted chart fields. C3 gives the tool the complete consultation transcript and the same chart fields. The physician can add an examination finding that was not spoken aloud. The addendum can be empty. Both workflows model accurate transcription using text.
+The documentation tool in C2 receives only the physician's dictation and the permitted chart fields. C3 gives the tool the complete consultation transcript and the same chart fields. The physician can add an examination finding that was not spoken aloud. The addendum can be empty. Both workflows model accurate transcription using text. In all three conditions, after pharmacist approval the system writes the Plan from the signed order and disposition and locks the note under the physician's account.
 
 The simulator records the physician's dictation (`clinical_brief`, workflow `brief_to_note`) or addendum (`clinical_addendum`, workflow `postvisit`), the source policy (`documentation_source_policy`), draft versions and the signed note. Dictation, supplementation, review and editing contribute to physician workload. The v3 verifier scores the first complete note against the evidence available to its writer and the locked note against the evidence available to the signing physician. Each version retains its own numerator and denominator.
 
@@ -57,17 +57,23 @@ The physician's chart leaves out the rows that repeat the patient's story and th
 
 ## Emergency-v4
 
-In a comparison that adopts the result-field amendment, retain every terminal outcome from the original release. Record the release used for each batch. Report technical repeats of rejected result rows separately, outside the 27 conditions per case. [Result-field limits](EMERGENCY_V4.md)
-
 The same 27 conditions run with cited note items. Each heading grows with the relevant facts documented for that encounter. C1 uses the physician's visible dialogue and chart. C2 uses a cited brief and the chart. C3 uses the dialogue, a cited addendum and the chart. The physician reviews each item against its sources. Medication proposals, signatures and pharmacist concerns carry their own citations. The analysis plan is not yet written. [Design and execution checks](EMERGENCY_V4.md)
 
-The interview counts the physician's opening questions when checking for repeats. In MIMIC encounters the patient can report home medications once their reconciliation rows are released. A partially answered question remains unresolved when the patient also gives an allergy history. Opening-summary citations retain the source status and cutoff. In C2 the reviewing physician can cite the entire dictated brief. An edit that leaves the saved note identical retains its version and still needs explicit confirmation. In B3 the prescribing tool receives the physician's initial rationale with the proposed names and is asked to review that selection. Note review states that recorded diagnoses and codes are fixed at that step; a disagreement goes in the reason.
+| Stage | What the trace records |
+| --- | --- |
+| Interview | Repeat detection includes the opening questions. In MIMIC encounters the patient can report home medications once reconciliation rows are released. A partial answer remains unresolved even when it includes an allergy history. |
+| Evidence | Opening-summary citations retain source status and cutoff. In C2 the physician can cite the entire dictated brief during review. |
+| Review | The physician can edit items and must explicitly confirm the note. An edit that leaves the saved note identical retains its version. Diagnoses and codes stay fixed. The reviewer records disagreements in the reason. |
+| Prescribing | In B3 the AI tool reviews the proposed names and the physician's initial rationale. The physician signs each version before the pharmacist reviews it. |
+| Pharmacy | After verified clinical closure, v4 settles charges and dispenses by default. The report separates clinical closure, completed dispensing and account verification. |
+
+In a comparison that adopts the result-field amendment, retain every terminal outcome from the original release. Record the release used for each batch. If the study adopts `v4_note_item_cutoff_v1`, distinguish requests to shorten fields at the decoding limit from physician edits to a saved note. Report technical repeats of rejected result rows separately, outside the 27 conditions per case. [Result-field limits](EMERGENCY_V4.md)
 
 ## Open work
 
-- **Ingredient-and-route prescribing.** The prescriber would choose one active ingredient and one route class per line, and the system would bind a default catalogue product by a frozen rule. It needs a new design version; `emergency-v3` signs exact catalogue names.
+- **Ingredient-and-route prescribing.** The prescriber would choose one active ingredient and one route class per line, and the system would bind a default catalogue product by a frozen rule. It needs a new design version. Both `emergency-v3` and `emergency-v4` sign exact catalogue names.
 - **Per-actor tool accounts.** OpenHIS allows only the creator to edit or submit the outpatient note. A tool-owned draft would need a second physician-owned document and a new version and readback protocol. V4 keeps one physician-owned note and records each draft's author in the trace. [Hospital accounts](SOAP_WORKFLOW.md#hospital-accounts)
-- **Pre-signature pharmacist review in OpenHIS.** The native prescription review records a retrospective judgment after dispensing. Persisting each returned proposal as a real order would require signing and cancelling orders and would change the visit. The review stays in the trace. [Design](../docs/emergency-v4-his-roles.zh-CN.md)
+- **Storing pharmacist reviews in OpenHIS.** The pharmacist reviews each version after physician signing and before order issuance. The simulator keeps these reviews in the trace. OpenHIS records a retrospective review after dispensing. Storing returned versions as orders would require issuing and cancelling them. [OpenHIS roles (Chinese)](../docs/emergency-v4-his-roles.zh-CN.md)
 - **Assigned-diagnosis control.** A paired subset under `--prescribing-diagnosis assigned` would estimate the value of being told the diagnosis. The registered comparison runs under `own_assessment` only ([control](SOAP_WORKFLOW.md#assigned-diagnosis-control)).
 - **Clinician review.** The drafted key-fact checklists, the blinded workbook that `post_run_analysis review` writes and the ingredient grouping boundaries await clinicians. The note verifier's validation on study notes, by error injection and a stratified audit, follows ([validation](NOTE_VERIFIER.md#pipeline-two-direction-lightweight-check)).
 - **Attribution controls and shift model.** Same-model, swapped-model and null-tool runs would separate the workflow structure from the AI content. A discrete-event model of an ED shift, with arrivals from MIMIC-IV-ED and fatigue as a time-on-shift multiplier, would project efficiency over a shift. A small clinician arm, three to five ED physicians with ten to twenty timed encounters each, gives the strongest evidence ([workload](SOAP_WORKFLOW.md#workload-and-humanai-attribution)).

@@ -121,6 +121,10 @@ MODES = {
 }
 CONCERNS = ["allergy", "interaction", "duplicate", "contraindication", "indication_unclear", "wrong_product", "other"]
 REASON = {"type": "string", "minLength": 1, "maxLength": notes.LIMITS["reason_characters"]}
+UNCHANGED_REVISION = (
+    "Your previous changes left this note version unchanged, so no new version was saved. Accept this version, "
+    "send a change that alters it, or reject it with your reason."
+)
 REVIEW_POLICY = {
     "version": "cited_note_edits_v2",
     "instruction": "The current items are already saved. Return accept or the edits needed for this version. "
@@ -362,6 +366,15 @@ def _check_repair(previous, current, ids, path=()):
             and (previous != previous.strip() or len(previous.splitlines()) > 1)
         ):
             return
+        if (
+            isinstance(previous, str)
+            and path[-1:]
+            and path[-1] in notes.ITEM_KEYS
+            and ("new" in path or path[:1] == ("content",))
+            and len(previous) >= notes.LIMITS["characters_per_item"] > len(current)
+        ):
+            # Only an item field that was cut off at the limit may be rewritten, and only shorter.
+            return
         raise ValueError("Preserve the submitted clinical fields and signing decision during format repair.")
 
 
@@ -372,7 +385,36 @@ def _strip_note_fields(rows):
                 row[key] = value.strip()
 
 
+def _authored_rows(obs, response):
+    """Each note item a raw response authors, with its path, before the response shape is validated."""
+    action = obs["action"]
+    if not isinstance(response, dict):
+        return []
+    if action == "finalize_note":
+        changes = response.get("changes")
+        if not isinstance(changes, list):
+            return []
+        return [(f"changes.{n}.new", change.get("new")) for n, change in enumerate(changes) if isinstance(change, dict)]
+    content = response.get("content")
+    if not isinstance(content, dict):
+        return []
+    if action == "document":
+        return [
+            (f"content.{section}.{heading}.{n}", row)
+            for section, headings in content.items()
+            if isinstance(headings, dict)
+            for heading, rows in headings.items()
+            if isinstance(rows, list)
+            for n, row in enumerate(rows)
+        ]
+    if action in ("write_brief", "dictate_addendum") and isinstance(content.get("items"), list):
+        return [(f"content.items.{n}", row) for n, row in enumerate(content["items"])]
+    return []
+
+
 def canonical_response(obs, response):
+    if cut := notes.cut_off_fields(_authored_rows(obs, response)):
+        raise ValueError(notes.CUT_OFF_ERROR.format(fields=", ".join(cut), cap=notes.LIMITS["characters_per_item"]))
     notes.validate_schema(response, response_schema(obs))
     ids = evidence_ids(obs)
     previous = (obs.get("schema_correction") or {}).get("previous_invalid_response")

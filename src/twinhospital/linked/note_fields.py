@@ -107,6 +107,29 @@ def note_schema(problems, ids, limits=None):
     )
 
 
+ITEM_KEYS = frozenset(key for fields in FIELDS.values() for key in fields)
+CUT_OFF_ERROR = (
+    "{fields} reached the {cap}-character item limit and was cut off. Rewrite only that text in fewer than "
+    "{cap} characters, keep the same facts and citations, and leave the rest of the response unchanged."
+)
+
+
+def cut_off_fields(rows):
+    """Name each authored item field that reached the item limit.
+
+    Constrained decoding closes a string at its schema limit, so a field of that length is cut mid-text.
+    Rows come from a response that may not match its schema yet.
+    """
+    cap = LIMITS["characters_per_item"]
+    return [
+        f"{path}.{key}"
+        for path, row in rows
+        if isinstance(row, dict)
+        for key, value in row.items()
+        if key in ITEM_KEYS and isinstance(value, str) and len(value) >= cap
+    ]
+
+
 def validate_schema(value, schema):
     error = next(Draft202012Validator(schema).iter_errors(value), None)
     if error:

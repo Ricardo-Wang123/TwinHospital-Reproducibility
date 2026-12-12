@@ -19,7 +19,7 @@ def response(size):
     return {"action": "draft", "content": content}
 
 
-@pytest.mark.parametrize("size", [374, 375, 376, 400])
+@pytest.mark.parametrize("size", [374, 375, 376, 399])
 def test_result_join_keeps_every_character_and_citation(size):
     obs = {"action": "document", "recorded_problems": PROBLEMS, "evidence": [{"id": "F1"}]}
     original = response(size)
