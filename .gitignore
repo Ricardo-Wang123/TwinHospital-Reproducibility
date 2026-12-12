@@ -2,6 +2,8 @@
 /data/ED-100*
 /private/
 /outputs/
+# Protect old browser artifacts if a tool still writes to the legacy directory.
+output/
 /CLAUDE.local.md
 /report-phase*.md
 /runs/
@@ -16,7 +18,6 @@
 /openhis/*.tar.gz
 model_calls/
 runtime/
-output/
 logs/
 *.log
 *.private.*

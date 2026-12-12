@@ -100,9 +100,10 @@ Server addresses, logins and GPU allocations are in `AGENTS.private.md` in the r
 | Local path | Purpose |
 | --- | --- |
 | `private/` | Restricted inputs, approved local archives, private replays and operational records. Keep recovery inputs and original references intact. |
-| `outputs/` | Generated local deliverables, including fictional demos and aggregate summaries. Check content and embedded links before sharing a file. |
-| `output/` | Browser tooling may write screenshots and test snapshots here. Treat these as local testing artifacts. |
+| `outputs/` | The only local export directory. Keep the current fictional demos and aggregate summaries here. Check content and embedded links before sharing a file. |
 | `src/twinhospital/tools/ward_replay/` | Tracked replay source, assets and fictional walkthrough. Use the [operator guide](docs/simulator.md#ward-replay) for private exports. |
+
+For Playwright checks, use a temporary directory and remove it after verification. If screenshots are requested as deliverables, save only the selected files under `outputs/`. Do not create a second top-level `output/` directory. Keep scripts, source copies and caches out of the deliverables.
 
 ## Data and privacy rules
 
