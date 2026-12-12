@@ -1,6 +1,6 @@
 # TwinHospital
 
-The ED study is the registered server comparison of [emergency-v3](study/EMERGENCY_V3.md). An earlier laptop pilot served for discovery only.
+The [emergency-v3 study](study/EMERGENCY_V3.md) reports a registered comparison of 27 emergency department workflows. [Emergency-v4](study/EMERGENCY_V4.md) adds cited note items and post-closure pharmacy operations in a separately registered comparison. The earlier laptop pilot served for discovery only.
 
 TwinHospital is a hospital simulation framework that combines virtual hospital modeling and multi-agent simulation with the data flows of a running hospital information system (HIS). The emergency department (ED) study follows each selected visit in linked MIMIC-IV and MIMIC-IV-ED records through prescribing, signed documentation and the recorded ED disposition. CAMEL coordinates the clinical roles and an isolated OpenHIS instance stores their signed outputs.
 
@@ -24,7 +24,7 @@ TwinHospital is a hospital simulation framework that combines virtual hospital m
 
 ## Emergency department visit
 
-The registered study uses `emergency-v3`, the default design. Both runnable designs follow the same SOAP decision order. The v4 simulation records typed note items and evidence citations for each author. [Emergency-v4](study/EMERGENCY_V4.md)
+Both designs follow the same clinical decision order. The default is `emergency-v3`. Select `--scenario-design emergency-v4` explicitly for the cited visit. [V3 results and v4 configuration in Chinese](docs/emergency-v3-case-and-verifier.zh-CN.md) · [Fictional ward replay](docs/simulator.md#ward-replay)
 
 1. Select the index ED visit and freeze separate views. The patient view contains source-reported facts, and the physician starts with prior history and triage. The evaluator-only references stay outside every input: the source ED diagnosis and disposition, a clinician medication form, and arrival key facts from MIMIC-Note-Extract. The one exception is the control setting `--prescribing-diagnosis assigned`, which gives the prescribing steps the source ED diagnosis.
 2. Register the encounter. Cross the three consultation, documentation and prescribing conditions. Each configuration gets its own encounter and role memory.
@@ -32,7 +32,9 @@ The registered study uses `emergency-v3`, the default design. Both runnable desi
 4. The S, O and A sections of the note are written under the documentation condition, and the physician confirms them.
 5. The physician selects medication names for the recorded problems under the prescribing condition and signs them with the decision to admit or discharge. The pharmacist reviews them. A return goes to the same physician.
 6. After approval, the system writes the Plan from the approved order and the disposition, and the note is locked. Completion requires matching readbacks of the order, the locked note and the disposition for this encounter.
-7. With `--verify-document-facts`, the facts in the intake report and the note are checked during the visit against the sources available to each author. After closure, the report compares the diagnosis with the source ED diagnosis, the signed names with a reference and the disposition with the source disposition, and reports encounter completion and agreement separately. For `emergency-v3`, `uv run twinhospital-run --config RUN report` accepts `--reference` (source diagnosis and disposition) together with `--medication-reference` (clinician medication form).
+7. In v4 the cashier can settle charges after clinical closure. The dispensing pharmacist names a separate preparer, submits preparation and dispenses. The report separates dispensing readback from account verification.
+
+With `--verify-document-facts`, the report checks intake evidence and the locked note. V3 records run-time fact checks and uses a separate [offline verifier](study/NOTE_VERIFIER.md) for the study. V4 checks item structure and visible citations, flags selected field discrepancies for review and leaves clinical support unscored. The registered comparison reports clinical closure separately from agreement with the source diagnosis, disposition and clinician medication reference.
 
 [Document verification and denominators](results/README.md#document-fact-verification) · [Data and source boundaries](data/README.md) · [Workflow conditions](study/README.md) · [Run the ED comparison](docs/simulator.md#run-an-experiment) · [Outcomes](results/README.md)
 

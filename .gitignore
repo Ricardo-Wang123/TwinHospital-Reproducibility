@@ -2,6 +2,8 @@
 /data/ED-100*
 /private/
 /outputs/
+/CLAUDE.local.md
+/report-phase*.md
 /runs/
 /src/twinhospital/private/
 /src/twinhospital/runs/

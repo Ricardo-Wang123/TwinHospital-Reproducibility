@@ -1,12 +1,18 @@
 # AGENTS.md
 
-Guidance for coding agents working in the TwinHospital repository. `CLAUDE.md` imports this file, so shared guidance belongs here.
+This is the shared project guide. `CLAUDE.md` imports it. Keep tool-specific notes in the importing file and machine details in the ignored `AGENTS.private.md`.
+
+## Before working
+
+- Read the study document for the requested design. The [v3 protocol](study/EMERGENCY_V3.md) and the [v4 workflow](study/EMERGENCY_V4.md) have separate registrations and reports. Identify a study by its full tag and frozen commit. A matching suffix or a newer checkout is insufficient.
+- For a live study, read the local handoff if present. Check the current registration, runner state, watcher and timestamped receipts before taking action. Preserve the frozen release. A running watcher owns recovery. Never start a second dispatcher or manually reissue an assignment.
+- Use the [verification guide](.agents/skills/verify-twinhospital/SKILL.md) for fictional tests. Keep credentials, real inputs, operational reports and machine-specific instructions out of commits.
 
 ## Project
 
-TwinHospital is the software for an ACL submission; the current draft title is *TwinHospital: Simulating Hospitals with Real HIS Data Flow*. On the author's machine the ignored `paper/` folder holds the draft PDF and LaTeX source. The draft is a reference only; the study follows the designs in `study/`. CAMEL agents play the patient, the treating physician and the pharmacist. Three AI tools assist with intake, prescribing and documentation. Each clinical action is written to an isolated OpenHIS 2.0.5 instance through a FHIR R4 operation bridge and then read back.
+TwinHospital is the software for the ACL submission *TwinHospital: Simulating Hospitals with Real HIS Data Flow*. The ignored draft in `paper/` is a reference. Follow the designs in `study/`. CAMEL agents play the patient, treating physician and pharmacist. Three AI tools assist with intake, prescribing and documentation. A FHIR R4 operation bridge submits hospital transactions to isolated OpenHIS instances and verifies readbacks. Dialogue, intake handoffs and pharmacist review decisions remain in the simulator.
 
-The runnable designs are `emergency-v3` (default) and `emergency-v4`. V4 adds typed note items and citations from each author’s visible evidence. Each case has 27 SOAP workflows. The ED cohort has 100 MIMIC-IV cases, 20 in each of five groups (`type2_diabetes`, `heart_failure`, `copd`, `pneumonia`, `uti`). `--mode comparison` runs every case under all 27 workflows, 2,700 encounters, with `--medication-names-only --verify-document-facts`. The physician records the diagnosis, confirms Subjective, Objective and Assessment, then signs medication names and the disposition. The Plan follows pharmacist approval. A per-part route pins its provider and data policy. A routed plan with an explicit v3 selection or release root also pins the partition inputs. The reported server comparison uses a frozen release. Recover its batches with their registered code and amendment. [Server protocol](study/EMERGENCY_V3.md)
+The runnable designs are `emergency-v3` (default) and `emergency-v4`. The ED cohort has 100 MIMIC-IV cases, 20 in each of five groups (`type2_diabetes`, `heart_failure`, `copd`, `pneumonia`, `uti`). The study uses `--mode comparison --medication-names-only --verify-document-facts` for all 27 workflows per case, totalling 2,700 encounters. Each registered partition pins its inputs, provider and data policy. Use the registration's code and any applicable amendment for recovery.
 
 The README files are the design record: `README.md`, `data/README.md`, `docs/simulator.md`, `openhis/README.md`, `study/README.md` and `results/README.md`. When a change alters behavior, update the matching README in the same change.
 
@@ -17,7 +23,8 @@ The README files are the design record: `README.md`, `data/README.md`, `docs/sim
 | `data/preparation/` | Builds the cohort from local MIMIC (`freeze_ed_protocol.py`, `freeze_single_prescription.py`, `prepare_fixed_allergies.py`, `bind_medication_directory.py`). Trims MIMIC-Note-Extract to arrival fields (`trim_note_extract.py`) and drafts clinician-reviewed key-fact checklists (`draft_key_facts.py`). |
 | `src/twinhospital/agents/` | CAMEL roles (`doctor_agent.py`, `patient_agent.py`, `pharmacist_agent.py`), AI tools (`ai_tools.py`) and visit order (`coordinator.py`). |
 | `src/twinhospital/linked/` | The encounter engine: stages (`clinical.py`), conditions and execution checks (`scenario_design.py`), ED closure (`emergency.py`), name-based prescribing (`medication_names.py`), the `emergency-v3` visit (`soap_visit.py`), HIS adapters, model transport and verification. |
-| `src/twinhospital/linked/soap_visit_v4.py` | Cited SOAP visit. `evidence_ledger.py` maps visible IDs to case keys. `note_fields.py` renders typed items and applies edits. `v4_responses.py` defines the seven action contracts. `v4_checks.py` verifies the trace. |
+| `src/twinhospital/linked/soap_visit_v4.py` | Cited SOAP visit. `evidence_ledger.py` maps visible IDs to case keys. `note_fields.py` renders typed items and applies edits. `v4_responses.py` defines the seven action contracts. `v4_checks.py` verifies the trace. `v4_field_audit.py` flags fields for review at report time. |
+| `src/twinhospital/handoff/pharmacy_fulfilment.py` | Combines eligible post-closure pharmacy records with their signed clinical closure for reports and replay. `linked/fulfilment.py` checks the dispensed lines. |
 | `src/twinhospital/visibility.py` | The input boundary shared by execution and the hospital adapter. |
 | `src/twinhospital/handoff/` | Command-line entry points: `inputs.py` (pack, configure) and `run.py` (provision through report). Also scoring (`ed_metrics.py`, `medication_name_results.py`, `prescription_reference.py`), clinician review (`clinician_review.py`), the fictional ED case (`prepare_synthetic_ed.py`) and the post-hoc physician-time reconstruction (`timeline.py`). |
 | `src/twinhospital/config/` | Provider, data-policy and workflow templates, and the human-speed parameters of the time reconstruction (`timing_parameters.json`). |
@@ -53,18 +60,20 @@ Below, a bare module name such as `clinical.py` is in `src/twinhospital/linked/`
 2. `preconsult()` runs the intake condition (A1–A3).
 3. The coordinator selects `soap_visit.run_visit` or `soap_visit_v4.run_visit` after intake.
 
-1. `consult()` runs the interview (action `interview`). From its start, every input of the physician, the documentation and prescribing tools and the pharmacist shows the triage vital signs and the released ED results with their values (`soap_visit.release_results`); the intake tool and the patient see none. `end_interview` releases the reassessment wave, and the physician records the diagnosis alone (action `record_diagnosis`).
-2. `document_soa()` drafts S and O as itemized statement lists (`list[string]` per fixed heading) and A as prose under the documentation condition, and the physician confirms them.
-3. `medication_names.sign_and_review()` binds each name to a recorded problem, or to the assigned diagnosis `t1` under `assigned`, and signs the names with the disposition. A name missing from the listed names is accepted if it is an exact catalogue name; any other name is looked up once, and the prescriber decides again. On approval it issues the order and records the disposition (`encounter.record_disposition`).
-4. `lock_note()` writes the Plan from the approved order and the disposition, then locks the note.
-5. `close_ed_encounter()` verifies the result (`soap_visit.verified_closure`).
-6. In v4, the cashier settles the signed medication charges. The dispensing pharmacist names the independent preparer, submits the reserved lots and dispenses. `fulfilment.py` verifies every line from OpenHIS. `--no-pharmacy-npc` disables this stage. A closed batch can finish eligible encounters with `twinhospital-run --config RUN fulfil`.
+The selected visit then runs these stages.
 
-`soap_visit.execution_checks` adds ten trace checks (`soap_visit.CHECKS`). V4 also verifies item citations, source links and physician edits. [Cited visit](study/EMERGENCY_V4.md)
+1. `consult()` runs the interview. The physician, documentation and prescribing tools and pharmacist see the triage vital signs and released results from the start of the interview. The intake tool and patient do not see them. `end_interview` releases the reassessment wave. The physician records the diagnosis alone.
+2. The physician confirms the Subjective, Objective and Assessment sections. V3 uses lists of S/O statements and assessment prose. V4 uses typed items with citations from the author's visible evidence and records the physician's edits.
+3. `medication_names.sign_and_review()` binds each name to a recorded problem, or to `t1` in the assigned-diagnosis control. The physician signs the names and disposition. Exact catalogue names are accepted even when absent from the displayed list. Other names trigger a lookup and another decision. Approval issues the order and records the disposition.
+4. `lock_note()` writes the Plan from the approved order and disposition and locks the note.
+5. `close_ed_encounter()` verifies clinical closure against OpenHIS.
+6. By default in v4, the cashier settles the signed medication charges. The dispensing pharmacist submits the reserved lots, names a distinct preparer and dispenses. The preparer does not log in. `--no-pharmacy-npc` disables this stage. A closed batch can finish eligible encounters with `twinhospital-run --config RUN fulfil`.
+
+`soap_visit.execution_checks` adds ten trace checks. V4 also verifies item citations, source links and physician edits. A valid citation identifies visible evidence. Clinical support remains unscored. Report field-review flags, clinical closure, dispensing completion and verified accounts separately. Pharmacy failures alone never trigger clinical reruns. [Cited visit](study/EMERGENCY_V4.md) · [Report denominators](results/README.md)
 
 ## Run and test
 
-Run `uv sync` from the repository root to install the package and its development tools. Use `uv run ruff check`, `uv run ruff format --check` and `uv run pyright` to check the sources. Use the instructions at the registered tags when reproducing a frozen release.
+Run `uv sync --frozen` from the repository root to install the package and its development tools. In WSL, set `UV_PROJECT_ENVIRONMENT` outside the checkout first. See the [verification commands](.agents/skills/verify-twinhospital/SKILL.md) for pytest, Ruff and Pyright. Use the instructions at the registered tags when reproducing a frozen release.
 
 - Supported runtime: Python 3.12 on macOS or Linux and Docker Compose v2. `pyproject.toml` pins `camel-ai==0.2.90`. Full commands are in `docs/simulator.md#run-an-experiment`.
 - Tests: from the repository root, run `uv run pytest -q tests` for the full suite, or `uv run pytest -q -m "not slow and not camel" tests` for a fast `emergency-v3` development loop. The tests use fixtures, fake clients and mock HTTP. They need the packages in `pyproject.toml`, but no OpenHIS, model endpoint or MIMIC data.
@@ -88,6 +97,13 @@ Run `uv sync` from the repository root to install the package and its developmen
 
 Server addresses, logins and GPU allocations are in `AGENTS.private.md` in the repository root, which is not committed. Read it before you use a remote machine, if it exists. Never copy its contents into a committed file.
 
+| Local path | Purpose |
+| --- | --- |
+| `private/` | Restricted inputs, approved local archives, private replays and operational records. Keep recovery inputs and original references intact. |
+| `outputs/` | Generated local deliverables, including fictional demos and aggregate summaries. Check content and embedded links before sharing a file. |
+| `output/` | Browser tooling may write screenshots and test snapshots here. Treat these as local testing artifacts. |
+| `src/twinhospital/tools/ward_replay/` | Tracked replay source, assets and fictional walkthrough. Use the [operator guide](docs/simulator.md#ward-replay) for private exports. |
+
 ## Data and privacy rules
 
 These are hard constraints.
@@ -96,7 +112,8 @@ These are hard constraints.
   - source records, prepared cases or references;
   - traces, reports or model-call logs.
 
-  `.gitignore` excludes `data/ED-100*`, `/private/`, `/outputs/`, `model_calls/`, `runtime/`, `*.private.*`, `*.sqlite*`, `.env` and `*.key`. Do not weaken these patterns.
+  `.gitignore` excludes `data/ED-100*`, `/private/`, `/outputs/`, `output/`, `model_calls/`, `runtime/`, `*.private.*`, `*.sqlite*`, `.env` and `*.key`. Do not weaken these patterns.
+- Apply these rules to tools and delegated tasks as well. Never send case-level content to web search, connectors or published artifacts. Use fictional examples and aggregate counts in handoffs. Check the full outgoing commit range before pushing to a shared remote.
 - MIMIC-derived text may go only to model endpoints that the run's data policy covers. Set the policy with `--data-policy` (template: `src/twinhospital/config/data_policy.example.json`). `camel_provider.py` checks it with `check_data_policy` (in `provider.py`) whenever it opens a role session. Do not bypass this check. Real cases go only to a locally served model: the server study uses an authorized local vLLM endpoint ([models and data handling](study/SOAP_WORKFLOW.md#models-and-data-handling)).
 - Evaluator-only content must never reach a role or tool input. This covers `evaluation` fields, `reference.private.json`, the historical medication reference, the clinician medication form and MIMIC-Note-Extract. Route any new input through the case and visibility boundary (`cases.py`, `visibility.py`).
 - Examples, tests and documentation use fictional fixtures (`handoff.prepare_synthetic_ed`), never real case content.
