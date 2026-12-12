@@ -14,7 +14,7 @@ The native registration service creates an ambulatory OpenHIS registration for t
 | `openhis-backend-source-2.0.5.tar.gz` | Java and Maven source corresponding to the packaged backend, with upstream notices. |
 | [Deployment configuration](../deploy/openhis-experiment/compose.yaml) | Docker Compose services for the isolated backend, database and gateway. |
 
-The ACL source ZIP contains the deployment configuration and bridge. Supply the OpenHIS runtime from your installation. Set `OPENHIS_RUNTIME_ARCHIVE` to its archive when following the simulator setup guide.
+This repository includes the deployment configuration and bridge. Obtain the OpenHIS 2.0.5 backend source separately for source inspection. Supply the OpenHIS runtime from your installation. Set `OPENHIS_RUNTIME_ARCHIVE` to its archive when following the simulator setup guide.
 
 ## Start OpenHIS
 
@@ -29,10 +29,10 @@ python3 deploy/openhis-experiment/manage.py status
 
 The default gateway address is `127.0.0.1:28081`. If the default TwinHospital deployment is already running, use a separate checkout and set an unused project name and port before configuring, starting, or auditing the new run.
 
-~~~sh
+```sh
 export TH_OPENHIS_PROJECT=twinhospital-exp-smoke-reader
 export TH_OPENHIS_PORT=28082
-~~~
+```
 
 One instance holds one batch's observation session at a time; a second batch stops with `An observation session already owns the instance`. Each instance has its own observation write lock, so batches on separate instances do not wait for one another's OpenHIS writes.
 
@@ -44,7 +44,7 @@ The startup database uses the matching OpenHIS schema, software terminology, fre
 
 The reader runtime includes five simulated products and a diagnosis catalogue. Product entries distinguish dose units from dispensing units. Prices and stock belong to the simulated institution. Inputs that add products or diagnoses also supply matching catalogue entries and provisioning fixtures. [Product mappings](../deploy/openhis-experiment/catalog_mapping.json) · [Diagnosis mappings](../deploy/openhis-experiment/diagnosis_mapping.json)
 
-OpenHIS creates new patient and encounter identifiers for each assignment. [Encounter records and read-back](#records-supported-across-protocols) · [OpenHIS connector](../src/twinhospital/linked/native_his.py)
+OpenHIS creates new patient and encounter identifiers for each assignment. [Encounter records and readback](#records-supported-across-protocols) · [OpenHIS connector](../src/twinhospital/linked/native_his.py)
 
 ## Hospital interfaces
 
@@ -56,9 +56,9 @@ The ED comparison uses `--his-interface fhir-r4`. The native adapter also accept
 
 ### FHIR R4 workflow operations
 
-The FHIR R4 bridge receives `application/fhir+json` at `POST [base]/$th-…` on an assignment-scoped loopback endpoint. `GET [base]/metadata` returns the `CapabilityStatement`. `GET [base]/OperationDefinition/{id}` describes each operation's parameters and cardinalities. Requests carry `Parameters` with logical `Patient` and `Encounter` references and identifiers for the case, assignment, actor, and target objects. Historical FHIR collections enter as a `Bundle` resource parameter on the project-defined `$th-history-fhir-import` operation. The encounter study store supplies the physician’s chart pages. Other structured workflow artifacts use JSON `Attachment` fields. The response is a `Parameters` receipt with the read-back or an `OperationOutcome` on rejection or error. Reconcile transport uncertainty before retrying. [Bridge implementation](../src/twinhospital/linked/fhir_his.py)
+The FHIR R4 bridge receives `application/fhir+json` at `POST [base]/$th-…` on an assignment-scoped loopback endpoint. `GET [base]/metadata` returns the `CapabilityStatement`. `GET [base]/OperationDefinition/{id}` describes each operation's parameters and cardinalities. Requests carry `Parameters` with logical `Patient` and `Encounter` references and identifiers for the case, assignment, actor, and target objects. Historical FHIR collections enter as a `Bundle` resource parameter on the project-defined `$th-history-fhir-import` operation. The encounter study store supplies the physician’s chart pages. Other structured workflow artifacts use JSON `Attachment` fields. The response is a `Parameters` receipt with the readback or an `OperationOutcome` on rejection or error. Reconcile transport uncertainty before retrying. [Bridge implementation](../src/twinhospital/linked/fhir_his.py)
 
-| Workflow step | FHIR R4 project operations | OpenHIS action and read-back |
+| Workflow step | FHIR R4 project operations | OpenHIS action and readback |
 | --- | --- | --- |
 | Registration and reception | `$th-registration-create`, `$th-encounter-begin-consultation` | Create the patient and registration, then start reception and verify the bound encounter and physician. |
 | Diagnosis | `$th-diagnosis-catalogue`, `$th-consultation-save` | Read the hospital diagnosis catalogue, save selected diagnoses, and verify the resulting diagnosis records. The consultation narrative and transcript stay with the simulator. |
@@ -68,7 +68,7 @@ The FHIR R4 bridge receives `application/fhir+json` at `POST [base]/$th-…` on 
 | Cash settlement (v4) | `$th-charge-settle` | Read the signed requests' charge items, pre-settle and confirm payment. Verify the settled charges, cashier, payment ID, paid amount and recorded cash channel. |
 | Pharmacy (v4) | `$th-dispense-prepare`, `$th-dispense-issue`, `$th-dispense-read` | Check the preparer directory, submit the reserved lots, issue and join the completed slips to the dispensing records. |
 
-These are TwinHospital workflow operations over FHIR R4. The adapter checks authorization, identity, version, idempotency, and read-back, then translates the operations into OpenHIS application requests. The read-only FHIR exporter supplied with OpenHIS runs as a separate service. A connector for another HIS needs equivalent operations, mappings, role permissions, and receipts.
+These are TwinHospital workflow operations over FHIR R4. The adapter checks authorization, identity, version, idempotency, and readback, then translates the operations into OpenHIS application requests. The read-only FHIR exporter supplied with OpenHIS runs as a separate service. A connector for another HIS needs equivalent operations, mappings, role permissions, and receipts.
 
 ### Records supported across protocols
 
@@ -78,9 +78,9 @@ OpenHIS reads back the encounter, signed medication order, locked disposition an
 
 For a source build, use JDK 17 and Maven from the extracted backend source directory. The resulting JAR is `whale-health/health-app/target/health-app-2.0.5.jar`.
 
-~~~sh
+```sh
 mvn -B -ntp -pl whale-health/health-app -am -DskipTests package
-~~~
+```
 
 ## Licenses
 

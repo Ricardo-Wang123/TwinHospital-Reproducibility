@@ -2,7 +2,7 @@
 
 The simulator runs each visit as a sequence of decisions by the patient, physician, and pharmacist. The frozen case determines what each role can see. The hospital adapter submits clinical actions to OpenHIS and reads the resulting records. [Case format](../data/README.md) · [OpenHIS backend and interfaces](../openhis/README.md)
 
-[Run an experiment](#run-an-experiment) · [Configuration templates](../src/twinhospital/config/) · [v3 病例、角色输入输出与病历核验（中文）](emergency-v3-case-and-verifier.zh-CN.md)
+[Run an experiment](#run-an-experiment) · [Configuration templates](../src/twinhospital/config/) · [V3 results and v4 configuration in Chinese](emergency-v3-case-and-verifier.zh-CN.md)
 
 ## Clinical roles
 
@@ -15,6 +15,8 @@ The simulator runs each visit as a sequence of decisions by the patient, physici
 The encounter runner schedules these roles and their AI tools. The adapter registers the patient and verifies the signed orders and locked chart. The ED episode closes when the physician’s disposition is read back with that chart. [Encounter coordinator](../src/twinhospital/agents/coordinator.py) · [Shared CAMEL session](../src/twinhospital/agents/base_agent.py)
 
 ## AI tools
+
+The commands and recorded workflows use A for consultation, B for prescribing and C for documentation. The [paper and ward replay](../study/EMERGENCY_V3.md#factor-letters) reverse B and C.
 
 | Tool | Role in the visit |
 | --- | --- |
@@ -42,7 +44,7 @@ The selected workflow controls when the physician sees each tool's output. [AI t
 | Hospital operations | [FHIR R4 bridge](../src/twinhospital/linked/fhir_his.py) · [OpenHIS connector](../src/twinhospital/linked/native_his.py) |
 | Case input and reporting | [Input preparation](../src/twinhospital/handoff/inputs.py) · [Experiment runner](../src/twinhospital/handoff/run.py) · [ED reports](../src/twinhospital/handoff/medication_name_results.py) · [Workflow audit](../src/twinhospital/tools/audit_linked_workflows.py) |
 
-The source setting is the ED. This OpenHIS distribution uses its ambulatory registration and document services to persist the simulation. Its administrative registration transaction creates the visit identifier. The ED endpoint measures the signed clinical record, orders and destination. Ward admission and medication settlement are outside the measured episode.
+The source setting is the ED. This OpenHIS distribution uses its ambulatory registration and document services to persist the simulation. Its administrative registration transaction creates the visit identifier. The ED endpoint measures the signed clinical record, orders and destination. The measured clinical episode ends at verified closure. Ward admission remains outside the simulation. V4 reports subsequent settlement and dispensing separately.
 
 New runs fingerprint every Python source file under `src/twinhospital/`. Recover frozen runs with their tagged release.
 
@@ -54,7 +56,7 @@ A comparison uses Python 3.12 on macOS or Linux, Docker Compose v2, the OpenHIS 
 
 ### Install the runtime
 
-Start in the TwinHospital root directory extracted from the software archive. Set `OPENHIS_RUNTIME_ARCHIVE` to your OpenHIS 2.0.5 runtime archive. Keep the same shell open for the remaining steps. [OpenHIS deployment](../openhis/README.md)
+Start at the root of the TwinHospital repository or extracted archive. Set `OPENHIS_RUNTIME_ARCHIVE` to your OpenHIS 2.0.5 runtime archive. Keep the same shell open for the remaining steps. [OpenHIS deployment](../openhis/README.md)
 
 ```sh
 WORK="$HOME/twinhospital-work"
@@ -63,7 +65,7 @@ tar -xzf "$OPENHIS_RUNTIME_ARCHIVE" -C "$WORK"
 OPENHIS="$WORK/openhis-reader"
 export TZ=Asia/Shanghai
 
-uv sync
+uv sync --frozen
 ```
 
 ### Pack the cases
@@ -120,15 +122,28 @@ uv run twinhospital-run --config "$RUN" report --reference "$ED_COHORT/reference
 
 Enter the API key at the hidden prompt. A loopback endpoint without authentication accepts a local placeholder. Keep OpenHIS running through the state audit, which reads each signed order, locked note and disposition record back from OpenHIS. The ED summary and private encounter comparisons appear under `$WORK/ed_01/ed_results/`. [Report contents and denominators](../results/README.md)
 
-Timeline v1.4 also reconstructs the v4 physician’s item edits and records how many citations were displayed during review. Timeline v1.3 classifies every emergency-v3 input. The server study keeps v1.2, which reads four v3 inputs as chart text ([outcomes](../study/EMERGENCY_V3.md)).
+#### Reconstruct physician time
 
-The report charges fixed seconds per activity. To rebuild physician time from the traces at measured human speeds, run `uv run python -m twinhospital.handoff.timeline "$WORK/ed_01" --output "$WORK/ed_01/timeline.json"` after the audit. Its parameters are in [config/timing_parameters.json](../src/twinhospital/config/timing_parameters.json), and it compares workflows within cases. `--calibrate FITTED` fits the calibration parameters on the A1–B1–C1 runs to the ED audit-log medians and writes them as a parameter file for `--parameters`. With `--output` in the same command, the report uses the fitted values. For a complete comparison split across recovery chains, supply the terminal directories (`<output>/batches/<batch>` for each part) and add `--final-batches` to select each final trace once. Keep its output with the run outputs. [Post-hoc timeline reconstruction](../study/SOAP_WORKFLOW.md#post-hoc-timeline-reconstruction)
+The report assigns fixed seconds to each activity. After the audit, use the timeline to estimate physician time from recorded actions and [human-speed parameters](../src/twinhospital/config/timing_parameters.json). It compares workflows within each case.
+
+```sh
+uv run python -m twinhospital.handoff.timeline "$WORK/ed_01" --output "$WORK/ed_01/timeline.json"
+```
+
+- `--calibrate FITTED` fits parameters to ED audit-log medians using A1–B1–C1 encounters. Reuse the file with `--parameters FITTED`. Supplying `--output` during calibration applies the fitted values immediately.
+- For a comparison split across recovery chains, supply one terminal directory (`<output>/batches/<batch>`) per part with `--final-batches`. Use `--partition-plan PLAN` for a routed comparison. Keep the timeline with the run outputs.
+
+The frozen v3 study uses timeline v1.2, which treats four inputs as chart text. Version 1.3 classifies every v3 input. Version 1.4 also replays v4 physician edits and counts citations displayed during review. [Reconstruction method](../study/SOAP_WORKFLOW.md#post-hoc-timeline-reconstruction) · [Frozen study](../study/EMERGENCY_V3.md)
+
+The [v4 methods guide in Chinese](emergency-v4-methods.zh-CN.md) walks through a fictional timing example, within-case comparisons and the limits of agreement between roles using the same model.
+
+#### Verify documents
 
 For v3, the flag `--verify-document-facts` enables source citations at drafting and review, preserves a receipt for the assisted intake report, and scores the first note and native locked note separately. It requires `--medication-names-only`. The citation instructions change the draft text.
 
-The ED design defaults to `emergency-v3`. The prescriber uses the physician’s recorded diagnoses under `own_assessment` or the assigned ED diagnosis under `assigned`. For dual-reference scoring pass `--reference "$ED_COHORT/reference.private.json" --medication-reference "$CLINICIAN_FORM"`. [Server protocol](../study/EMERGENCY_V3.md)
+The ED design defaults to `emergency-v3`. The prescriber uses the physician’s recorded diagnoses under `own_assessment` or the assigned ED diagnosis under `assigned`. For dual-reference scoring pass `--reference "$ED_COHORT/reference.private.json" --medication-reference "$CLINICIAN_FORM"`. [Server protocol](../study/EMERGENCY_V3.md) For v4, see [cited note checks and field review](../results/README.md#emergency-v4-runs).
 
-For offline note verification, run `uv run python -m twinhospital.linked.note_verifier RUN_DIRECTORY --output PRIVATE_VERDICTS.json` from the repository root. Add `--key-facts REVIEWED.json` for the clinician-reviewed checklist. The command prints counts for each note version and saves detailed verdicts in the private output. [Scoring rules and denominators](../study/NOTE_VERIFIER.md#offline-scoring-policy)
+For offline v3 note verification, run `uv run python -m twinhospital.linked.note_verifier RUN_DIRECTORY --output PRIVATE_VERDICTS.json` from the repository root. Add `--key-facts REVIEWED.json` for the clinician-reviewed checklist. The command prints counts for each note version and saves detailed verdicts in the private output. [Scoring rules and denominators](../study/NOTE_VERIFIER.md#offline-scoring-policy)
 
 ### Recover an interrupted comparison
 
@@ -198,11 +213,11 @@ The recovery batch reruns, as new encounters, only assignments without a final r
 | A technical failure within the retry limit whose fresh retry did not finish, or was never queued because the batch ended first. An OpenHIS reply with an HTTP error status counts as a technical failure (`openhis_request_refused`). | Yes |
 | `completed`, `failed`, `incomplete_clinical_decision`, `driver_error`, or `waiting_retry` at its retry limit | No |
 
-An assignment with a final result is never rerun, including a failed one. Choosing reruns by outcome would bias the comparison.
+Ordinary recovery retains every final result, including failures. Only a registered [code amendment](#code-amendments) can specify additional repeats. Choosing reruns by outcome would bias the comparison.
 
 The retry limit covers the whole chain. Each plan row records `prior_technical_attempts`, the assignment's technical failures in earlier batches. A rerun after a technical failure is that assignment's one fresh retry, so a second technical failure is final. Plans written before this count existed get it from the chain's batch summaries.
 
-The dispatcher holds one encounter directory lock while it opens the journal, runs the encounter, handles a failure and records the attempt. A forked helper can keep its descriptor open while the owning process releases the lock.
+The dispatcher holds an exclusive encounter directory lock from journal opening through failure handling and attempt recording. A second dispatcher is refused. The owner explicitly unlocks the directory so that a forked helper cannot prolong the lock by retaining a descriptor. A process resuming after a fork opens its own journal and follows the replay checks.
 
 **Previewing the selection**
 
@@ -222,25 +237,19 @@ The release is hashed with this checkout’s fingerprint rule, which covers ever
 - It copies the source batch's frozen intake reports, so all workflows of a case keep one shared report.
 - The runner refuses a recovery batch whose specification differs from the source in anything other than the batch name and the dispatch window. That includes the code hashes, so do not change the code between a batch and its recovery, except through a registered code amendment. [Module](../src/twinhospital/linked/batch_recovery.py)
 
-**Code amendments**
+#### Code amendments
 
-For emergency-v4, `v4_result_fields_v1` continues only unfinished assignments. It checks the four fields of an Objective result independently and retains the full rendered text. The original release still determines the terminal outcomes recorded before the change. Record the release boundary when reporting the comparison.
-
-For a separate technical check, register `v4_result_fields_supplement_v1` against the same release. Use `plan-recovery --amendment v4_result_fields_supplement_v1` on the closed **pre-amendment** batch, with a separate batch name and output directory. It selects only final failures with a recorded rejection of an overlong joined result whose individual fields fit. Inspect the supplemental batch's own attempts. The chain controller and report merger reject this branch as a primary replacement.
-
-The `ed_continuation_journal_v1` amendment changes how new encounters persist. Each encounter appends its request intent before dispatch and records its response before continuing. The JSON Lines journal compresses large records independently when compression saves space. Replay validates each committed record. A partial final record leaves the preceding durable state in effect. Recovery reads the journal in order and refuses an unresolved business write under the existing reconciliation rules. Recover older snapshot batches with their original code release. The native and protocol adapters write their private state as one-line JSON. Recovery retains the existing final assignments across the switch.
-
-The encounter journal holds an exclusive directory lock through each dispatch and persists a successful response before releasing it. A second dispatcher that opens the encounter during the operation receives an error. The holder explicitly unlocks its completed operation so that an idle subprocess inheriting the descriptor during `fork` cannot prolong the lock. A process resuming after `fork` opens its own journal and follows the ordinary replay checks.
+The table lists amendments supported by this checkout. An entry here does not establish that a study adopted it. Each registered amendment defines the permitted code changes and the assignments eligible for recovery. Check the [selection rules](../src/twinhospital/linked/batch_recovery.py) for the release that will run the batch.
 
 - `plan-recovery --amendment NAME` plans a recovery batch that runs under a code change registered in `batch_recovery.AMENDMENTS`.
 - `plan-recovery` refuses the amendment if the current code differs from the source batch in any file the amendment does not list, or does not differ at all.
 - The plan records the amendment and the old and new hashes of its files. The runner and `report` accept that code difference and no other.
 - A recovery of a batch that ran under an amendment continues under it: plain `plan-recovery` carries the declaration forward and refuses other code. Declaring the amendment again is refused, because it would rerun assignments the amendment batch already finished.
-- The plan covers every assignment of the chain's first batch and reads each one's latest record anywhere in the chain. Besides the usual reruns, it reruns every assignment whose attempts in the chain the change could have altered, whatever their result. Every other result stays final.
+- The plan covers every assignment in the first batch and reads its latest record across the chain. The table lists additional selections. A technical supplement uses a separate branch and cannot replace a primary result.
 - Technical failures before the first altered attempt still count against the retry limit. The failures before a recovery batch count as that batch's plan recorded them, so a later amendment keeps an earlier amendment's count.
 - `plan-recovery` stops if an assignment outside the amendment completed only after more technical retries than the limit. A person decides how to count those assignments.
 - An amendment may change only how recorded attempts are classified, or which assignments are dispatched. It then alters no attempt, and its plan applies the current rules to every assignment's latest record in the chain.
-- In the registered server study, the amendment release is installed in its own directory. Its receipt and manifest go in `chains/TAG/amendments/NAME/`, and `python -m twinhospital.linked.native_partition register-amendment --plan PLAN --amendment NAME`, run from that release, pins its record in the chain state. It refuses a release that differs from the registered one beyond the amendment's files, documentation and tests.
+- In the registered server study, the amendment release is installed in its own directory. Its receipt and manifest go in `chains/TAG/amendments/NAME/`, and the release's `native_partition register-amendment --plan PLAN --amendment NAME` command pins its record in the chain state. Use `python -m twinhospital.linked.native_partition` on main and the [frozen package path](#frozen-emergency-v3-server-run) for the registered v3 release. It refuses a release that differs from the registered one beyond the amendment's files, documentation and tests.
 - The recovery batch then runs its code from the amendment release on the registered OpenHIS deployment: the inherited `deploy` folder and the registered `docker` stand-in on `PATH`. Any other batch outside the registered release is refused.
 
 | Amendment | Change | Reruns |
@@ -248,10 +257,19 @@ The encounter journal holds an exclusive directory lock through each dispatch an
 | `report_reading_fact_excerpt_v1` | A report-reading receipt that selects an intake fact and quotes a verbatim excerpt of it is accepted. The excerpt ignores case and spacing, and may not start or end inside a Latin word or a number. Earlier code accepted only the whole fact value. The retry limit counts across the chain. | Every A2 or A3 assignment with a rejected physician report-reading reply in any attempt of the chain |
 | `openhis_quarantine_recovery_v1` | A failure only because another request had quarantined OpenHIS is an interruption. An OpenHIS reply with an HTTP error status is a technical failure. Earlier code kept both as final failures. Earlier technical failures count as each batch's plan recorded them. | None beyond the usual reruns, applied to the latest record of every assignment in the chain |
 | `encounter_anomaly_dispatch_v1` | Batches dispatch under `encounter_anomalies_per_assignment_v1` (**Workflow halts** above): an encounter's own anomaly, including a model call that returned an unusable response, is recorded instead of halting, and a rate breaker halts. The run records the reason code of a failed model call. Earlier code halted at the first classified anomaly and counted every failed model call as a model service interruption. | None beyond the usual reruns, applied to the latest record of every assignment in the chain |
-| `continuation_lock_release_v1` | The encounter continuation releases its file locks explicitly (above). Earlier code only closed the descriptor, and a helper forked in that window kept the lock, so the next step of the encounter failed with `Another dispatcher is using this encounter continuation`. Registered for `ed100_v3_srv03` but never run: its rule missed the refusals recorded as driver errors. | Every assignment with an attempt that failed with that refusal, as a new isolated encounter |
-| `continuation_lock_release_v2` | The same code change, replacing `continuation_lock_release_v1`. | Every assignment with an attempt that ended with that refusal, as a new isolated encounter: a `failed` attempt whose failure reason, in its record or saved run, is the refusal, or a `driver_error` dispatch with that failure reason and no saved run |
+| `continuation_lock_release_v1` | Explicitly release the encounter lock. This declaration for `ed100_v3_srv03` missed driver errors and was replaced before use. | Attempts classified as failed because another dispatcher held the lock |
+| `continuation_lock_release_v2` | Same lock fix with corrected selection. | Rerun each affected assignment as an isolated encounter. Include a `failed` attempt with the lock refusal in the record or saved run, or a `driver_error` with the refusal and no saved run. |
+| `ed_continuation_journal_v1` | Append durable requests, responses and workflow events. | Ordinary recovery only. Keep final results and replay committed records in order. |
+| `v4_result_fields_v1` | Apply the length limit separately to each Objective result field and retain the full rendered text. | Unfinished assignments only. Keep terminal outcomes and prior retry counts. Record the release boundary in the report. |
+| `v4_note_item_cutoff_v1` | Retain separate result-field limits. Request a shorter field at the decoding limit and tell the physician when an unfinalized revision has left the note unchanged. | Unfinished v4 assignments only. Preserve final results and historical retry counts. |
+| `v4_result_fields_supplement_v1` | Same field validation in a separate technical comparison. | Only terminal failures with a confirmed rejection of an overlong joined result whose individual fields fit. Exclude completed and unfinished assignments. |
 
-**Reports and audits**
+**Journal recovery.** The journal stores intent before dispatch and the response before continuing. It compresses individual JSON Lines records when useful. Replay validates committed records, ignores a partial final record and refuses to proceed past an unresolved business write until reconciliation. The native and protocol adapters save compact JSON. Recover older snapshot batches with their own release.
+
+**Technical supplement.** Register `v4_result_fields_supplement_v1` against the same amended release. Run `plan-recovery --amendment v4_result_fields_supplement_v1` on the closed **pre-amendment** batch with a fresh batch name and output directory. Inspect the supplemental attempts separately. The chain controller and report merger reject this branch as a primary replacement.
+
+#### Reports and audits
+
 - `report` on the recovery configuration merges the chain. Each assignment's row comes from the last batch that ran it.
 - The summary's `interruption_recovery` lists the batches, what each recovery batch reran and any code amendment it ran under.
 - A recovery batch can itself be closed and recovered.
@@ -289,6 +307,20 @@ uv run twinhospital-run --config "$RUN" status
 
 The private `run.json` holds each author's table beside its call, each note version and the signed medication and review records. Citations are part of the v4 contracts. The verification flag also retains the assisted intake receipt and checks the locked native note. The report counts distinct assisted intake receipts and labels completed cited-note checks `structurally_verified`. Inspect `cited_field_review` for measurement and narrative discrepancies. Clinical support remains unscored. [V4 fields and checks](../study/EMERGENCY_V4.md) · [Report denominators](../results/README.md)
 
+#### Post-closure pharmacy
+
+V4 settles and dispenses after verified clinical closure by default. Add `--no-pharmacy-npc` to `configure` or to `run --execute` to freeze `pharmacy_npc: false` in the batch specification. The private run records the pharmacy status separately from clinical completion.
+
+To complete disabled or retryable pharmacy work after the batch closes, run `fulfil` with its original configuration and hospital instance.
+
+```sh
+uv run twinhospital-run --config "$RUN" fulfil
+```
+
+The command rechecks each eligible encounter's locked note, disposition and signed order. It uses the original operation keys, verifies each step and stores results in `fulfilment.private.sqlite` beside the batch summary. Completed run files retain their original contents. The report reads the private file automatically. If the runner exited during a pharmacy write, run `close` first to index the saved clinical closure.
+
+An order signed hours earlier can still be fulfilled. OpenHIS 2.0.5 counts a reservation against stock only while `limit_time` is in the future (`MedicationDispenseQueryService.sumDispenseExeReserveQuantityInSplitUnit`). Settlement checks the charge and request states. Its `promoteToPreparation` step advances a draft slip and gives it a twelve-hour reservation. Preparation checks the slip's `PREPARATION` status, amount and current stock. The original two-hour draft window can already have elapsed.
+
 ### Registered emergency-v4 comparison
 
 Prepare the 12 routed partitions with `--scenario-design emergency-v4` and `--release-root` pointing to the frozen release. Once the release and preparation receipts are in place, register the plan from that release before configuring or starting any part.
@@ -301,23 +333,11 @@ Configure each part with its chain environment and the full comparison flags sho
 
 To produce the cross-endpoint report, pass the first partition's terminal configuration with `--config` and each of the other eleven with `--merge`. Supply `--partition-plan "$PLAN"`, both registered references (`--reference` and `--medication-reference`), and a separate `--output` directory. The report checks each tip against the design, membership and route in its plan.
 
-V4 settles and dispenses after verified clinical closure by default. Add `--no-pharmacy-npc` to `configure` or to `run --execute` to freeze `pharmacy_npc: false` in the batch specification. The private run records the pharmacy status separately from clinical completion.
-
-After the batch closes, run `fulfil` with its original configuration and hospital instance.
-
-```sh
-uv run twinhospital-run --config "$RUN" fulfil
-```
-
-The command rechecks each eligible encounter's locked note, disposition and signed order. It uses the original operation keys, verifies each step and stores results in `fulfilment.private.sqlite` beside the batch summary. Completed run files retain their original contents. The report reads the private file automatically. If the runner exited during a pharmacy write, run `close` first to index the saved clinical closure.
-
-An order signed hours earlier can still be fulfilled. OpenHIS 2.0.5 counts a reservation against stock only while `limit_time` is in the future (`MedicationDispenseQueryService.sumDispenseExeReserveQuantityInSplitUnit`). Settlement checks the charge and request states. Its `promoteToPreparation` step advances a draft slip and gives it a twelve-hour reservation. Preparation checks the slip's `PREPARATION` status, amount and current stock. The original two-hour draft window can already have elapsed.
-
 ### Frozen emergency-v3 server run
 
-Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed plan pins the provider and data policy of each part. Giving `--scenario-design emergency-v3` or `--release-root` also binds the source manifest, per-part bundle receipts and runtime case hashes for partition reporting. Study registration requires the frozen release. For the 100-case paper comparison, run `python -m sandbox.experiments.linked.native_partition register-study --plan PLAN` from the installed release's simulator directory before starting any part. Supply the same `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)
+Use `--scenario-design emergency-v3`, a single frozen release and a native OpenHIS instance per runner. A routed plan pins the provider and data policy of each part. Giving `--scenario-design emergency-v3` or `--release-root` also binds the source manifest, per-part bundle receipts and runtime case hashes for partition reporting. Study registration requires the frozen release. For the 100-case paper comparison, run `python -m sandbox.experiments.linked.native_partition register-study --plan PLAN` from the installed release's simulator directory before starting any part. That module path belongs to `acl-software-20261210-ed100-v3-srv03` (`6a92a3c`). On main use `twinhospital.linked.native_partition`. Supply the same `plan.json` with `--partition-plan` when combining the terminal batches for reporting or time reconstruction. [Server protocol](../study/EMERGENCY_V3.md)
 
-After `final` and the reports, compute the [analysis plan](../study/EMERGENCY_V3.md#analysis-plan) with `twinhospital.handoff.post_run_analysis` from the installed package.
+Once the final batches finish and their reports are available, run the analyses in the [confirmed plan](../study/EMERGENCY_V3.md#analysis-plan) with `twinhospital.handoff.post_run_analysis` from the installed package.
 
 ```sh
 A=twinhospital.handoff.post_run_analysis
@@ -349,11 +369,11 @@ uv run python -m "$W" render --events replay-events.private.json --output privat
 
 - `events` keeps role actions and decisions, OpenHIS operations with their readback flags, visit markers and the disposition category. For each pharmacist return, the event card compares the exact catalogue names in the returned version and the doctor's next signed version. It lists additions and removals or reports that the names match. Older event files without this comparison show a missing-data message. Regenerate them with `events` to include the changes.
 - `render` refuses a flow that misses or repeats a visit stage, runs its stages out of order or has an OpenHIS write that was not read back. `--record-page URL` links each step to `URL#flow/WORKFLOW/STAGE`.
-- The page opens on the full floor. Use **跟随** to follow the active room and **全部标注** to show more labels. Staff positions, equipment and paths illustrate the workflow. **推断账号** marks the expected session. **核验账号** requires v4 write evidence. Registration uses the cashier session. The dispensing pharmacist submits the preparation slip naming a separate preparer.
+- The page opens on the full floor. Use **跟随** (follow) to follow the active room and **全部标注** (all labels) to show more labels. Staff positions, equipment and paths illustrate the workflow. **推断账号** (inferred account) marks the expected session. **核验账号** (verified account) requires v4 write evidence. Registration uses the cashier session. The dispensing pharmacist submits the preparation slip naming a separate preparer.
 - The OpenHIS ledger excludes the simulator queue and intake handoffs, including in older v3 exports. A v4 record claiming completed dispensing must pass both the account and two-person dispensing checks. It adds settlement, preparation, issue and a final read. A disabled or incomplete pharmacy stage is labelled at clinical closure. It does not change that outcome.
-- For v4, keep each run under the batch directory named in the selection. When that batch contains `fulfilment.private.sqlite`, extraction checks the signed closure before applying an eligible backfill and marks it **事后补做**. A copied run without its batch or database shows only the original visit.
+- For v4, keep each run under the batch directory named in the selection. When that batch contains `fulfilment.private.sqlite`, extraction checks the signed closure before applying an eligible backfill and marks it **事后补做** (backfilled). A copied run without its batch or database shows only the original visit.
 - The selectors use study order (A consultation, B documentation, C prescribing). Changing workflows first matches the same actor and action within the stage, up to the last available occurrence. If there is no match, it uses relative progress through the stage. The role timeline shows one mark per event in log order. Its spacing does not measure elapsed time.
-- Use **时间轨** to inspect the timeline without losing the current step. Click a mark to return to the floor. A fragment such as `#A3-B2-C1/return` opens the first pharmacist return, or step one if there is none. Numeric steps start at one.
+- Use **时间轨** (timeline) to inspect the timeline without losing the current step. Click a mark to return to the floor. A fragment such as `#A3-B2-C1/return` opens the first pharmacist return, or step one if there is none. Numeric steps start at one.
 - The export embeds the assets and data, removes the fictional example and pins the script hash. It makes no network requests. Keep the exported file in the authorized environment and never publish it or copy it into the source directory.
 
 ### Run a comparison as recovery chains
@@ -375,8 +395,8 @@ Preparation verifies each part's bundle against the current source file hashes. 
 
 | Command | Effect |
 | --- | --- |
-| `prepare TAG --manifest M --parts N --first-port P [--inherit-native B] [--split interleave\|contiguous] [-- OPTIONS]` | Splits the manifest's cases into N parts and packs one bundle per part, `inputs-TAG-pK`. `interleave`, the default, gives case i to part i mod N, which spreads the groups over the parts. `contiguous` gives ranges. Part K uses port P+K−1, which must lie in 28082–28199 and belong to no other chains. OPTIONS go to `uv run twinhospital-inputs configure`. |
-| `start TAG [--no-watch]` | Runs each new part's first batch, `TAG_pK`, and starts the watcher in the background. |
+| `prepare TAG --manifest M --parts N --first-port P [--scenario-design DESIGN] [--release-root ROOT] [--part-route PART PROVIDER_JSON POLICY_JSON] [--inherit-native B] [--split interleave\|contiguous] [-- OPTIONS]` | Splits the manifest's cases into N parts and packs one bundle per part, `inputs-TAG-pK`. `interleave`, the default, gives case i to part i mod N, which spreads the groups over the parts. `contiguous` gives ranges. Part K uses port P+K−1, which must lie in 28082–28199 and belong to no other chains. OPTIONS go to `uv run twinhospital-inputs configure`. |
+| `start TAG [--only PART ...] [--no-watch]` | Start the first batch (`TAG_pK`) for all new parts or just those selected by `--only`. The watcher starts in the background unless disabled. |
 | `watch TAG [--interval 60]` | The watcher. One runs per tag. It exits when every part is done or held. |
 | `status TAG [--detail]` | One line per part: state, current batch, assignments the batch started with, assignments left after its last ended batch and hold code. `--detail` adds the hold details. |
 | `stop TAG` | The watcher exits after its current tick. Running batches continue. |
@@ -420,8 +440,8 @@ physician and prescribing AI see exact catalogue names. The physician signs a no
 and the pharmacist reviews it. The adapter resolves each approved name to the first exact match in the
 frozen catalogue. OpenHIS receives the product identifier and one catalogue unit for its internal
 simulated billing. The readback records this quantity as a system default and scoring excludes it.
-The physician supplies only the drug name. Dose, route and frequency are left blank.
-Completion requires readback of the issued prescription and the locked note.
+The physician signs exact names with problem bindings, reasons and disposition. Dose, route and frequency are left blank.
+Completion requires readback of the issued prescription, locked note and disposition.
 If the working diagnosis code cannot be verified, the physician can reformulate the catalogue
 lookup and explicitly confirm a returned code for the same clinical diagnosis.
 Report these runs with the MIMIC reference file to compare the recorded primary-order names. Supply a
@@ -433,14 +453,14 @@ With either reference, the report also scores the signed catalogue names by acti
 `catalogue-ingredients-v2`. Name-only orders carry no signed route. Use a fresh `--output` directory
 to rescore an older report. [Ingredient agreement and denominators](../results/README.md#emergency-department-study)
 
-Adding `--quick` to `uv run twinhospital-inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The command above selects the full comparison. `--assignment-plan PLAN` runs only the plan's assignments, for example repeated runs of chosen cases and workflows. Its rows name the case, workflow, configuration and source trace (`twinhospital.same-assignment-rerun/1`, `assignment_repeat.py`). A registered study partition refuses a plan. Set `--workers` at configuration time to select parallelism. With more than five workers, a remote endpoint must space request starts at least one second apart. A loopback endpoint, such as a locally served vLLM endpoint, is not paced. [Workflow definitions](../study/README.md)
+Adding `--quick` to `uv run twinhospital-inputs configure` selects three complete workflows per case (`A1–B1–C1`, `A2–B2–C2` and `A3–B3–C3`). The configuration in [Run the comparison](#run-the-comparison) selects all 27 workflows. `--assignment-plan PLAN` runs only the plan's assignments, for example repeated runs of chosen cases and workflows. Its rows name the case, workflow, configuration and source trace (`twinhospital.same-assignment-rerun/1`, `assignment_repeat.py`). A registered study partition refuses a plan. Set `--workers` at configuration time to select parallelism. With more than five workers, a remote endpoint must space request starts at least one second apart. A loopback endpoint, such as a locally served vLLM endpoint, is not paced. [Workflow definitions](../study/README.md)
 
 ### Development tests
 
 Run the checks from the repository root after installing uv and Python 3.12.
 
 ```sh
-uv sync
+uv sync --frozen
 uv run pytest -q tests
 uv run pytest -q -m "not slow and not camel" tests
 uv run ruff check
@@ -456,7 +476,7 @@ Each design has a golden sweep of the assigned conditions, SOAP record and readb
 
 The test fixtures exercise spreadsheet answers, alternative medication names, source-only catalogue entries and the patient reply schema. Report fixtures retain unobserved assignments and check the archived workflow against the frozen assignment plan.
 
-The installation check packs one fictional ED case without model calls or credentialed data. It has the same layout as a prepared ED case: a patient story that the chart repeats, three report waves and one prescribing checkpoint at ED departure. Its formulary uses generic names (`FICT-` codes), and its diagnosis list uses public ICD-10-CM titles. Its reference is a plausible answer for the invented case, not a clinician judgement.
+The installation check packs one fictional ED case without model calls or credentialed data. It has the same layout as a prepared ED case: a patient story that the chart repeats, three report waves and one prescribing checkpoint at ED departure. Its formulary uses generic names (`FICT-` codes), and its diagnosis list uses public ICD-10-CM titles. Its reference is a plausible answer for the invented case, not a clinician judgment.
 
 ```sh
 uv run python -m twinhospital.handoff.prepare_synthetic_ed --output "$WORK/fict-ed"

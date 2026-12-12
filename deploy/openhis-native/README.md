@@ -39,7 +39,7 @@ The first `manage.py provision` after database startup also initializes the shar
 
 After an interrupted first provision, rerun the same command. The operating system releases the lock when the process exits. The next provision can reuse complete account credentials from the private staging directory. Keep the release's runtime directory with the databases it provisioned. On older releases without this account lock, finish one project's full provision before provisioning the remaining projects in parallel.
 
-Native observation runs each SQL statement as three Docker calls: `docker ps` and `docker inspect` for the ownership check in `manage.py`, then `compose exec psql`. `bin/docker` answers these three forms in the shell, from the one-line files `config_file` and `pg_port` that `docker_shim.py` writes beside `project.json`; any other call goes to `docker_shim.py`. This avoids three Python starts and a password login over TCP for each statement: on the GPU server a statement takes about 14 ms instead of about 98 ms.
+Native observation runs each SQL statement as three Docker calls: `docker ps` and `docker inspect` for the ownership check in `manage.py`, then `compose exec psql`. `bin/docker` answers these three forms in the shell, from the one-line files `config_file` and `pg_port` that `docker_shim.py` writes beside `project.json`; any other call goes to `docker_shim.py`. This avoids three Python starts and a password login over TCP for each statement: in a Linux server benchmark, the time per statement fell from about 98 ms to 14 ms.
 
 A service counts as running only while its pid file names a process whose command line holds the project's own folder (`pgdata`, `backend/tmp` or `nginx`). A stale pid file whose pid now belongs to another process is ignored, and `stop` never signals that process.
 
@@ -81,12 +81,12 @@ Projects other than `twinhospital-exp` need a name `twinhospital-exp-smoke-*` an
 
 One batch runs in one runner process, which uses at most about one CPU core. One instance holds one batch's observation session. For more throughput, run several batches at once, each on its own instance and port.
 
-Both launchers set `PATH` before their first command lookup. Each batch saves that path in `openhis.env`.
+`native_batch.sh` and `native_concurrency_test.sh` set `PATH` before their first command lookup. Each batch saves that path in `openhis.env`.
 
 | Ubuntu 24.04 package or location | Programs the launchers and stand-in use |
 | --- | --- |
 | Stand-in directory | `docker` |
-| `coreutils` in `/usr/bin` | `chmod`, `date`, `dirname`, `install`, `mkdir`, `nohup`, `seq`, `sort`, `tail`, `touch`, `tr`. Both launchers call `/usr/bin/dirname` to locate the checkout. |
+| `coreutils` in `/usr/bin` | `chmod`, `date`, `dirname`, `install`, `mkdir`, `nohup`, `seq`, `sort`, `tail`, `touch`, `tr`. `native_batch.sh` and `native_concurrency_test.sh` call `/usr/bin/dirname` to locate the checkout. |
 | `bash`, `dash`, `findutils`, `grep`, `sed` in `/usr/bin` | `bash`, `sh`, `find`, `grep`, `sed`. The stand-in runs the release's `openhis-seed/run-upgrades.sh` with `sh`. |
 | `util-linux` | `/usr/bin/setsid`, `/usr/sbin/runuser` |
 | System Python and simulator virtual environment | `python3` for batch setup and load sampling, `/usr/bin/python3` for the stand-in, `.venv/bin/python` for the handoff commands |
@@ -96,6 +96,6 @@ Both launchers set `PATH` before their first command lookup. Each batch saves th
 
 ### Starting partitions in stages
 
-For a routed comparison, prepare every part once with `--scenario-design emergency-v3`. Give each part its own OpenHIS port. Several parts may use the same GPU endpoint. Use `--part-route PART PROVIDER_JSON POLICY_JSON` for each part and optionally `--release-root REPOSITORY` to pin the execution checkout. Preparation records hashes of the source manifest, the bundle receipt and manifest, the runtime cases, and each route's provider and policy. The plan stores policy provenance separately for each part.
+For a routed comparison, prepare every part once with the same design, either `--scenario-design emergency-v3` or `--scenario-design emergency-v4`. Give each part its own OpenHIS port. Several parts may use the same GPU endpoint. Use `--part-route PART PROVIDER_JSON POLICY_JSON` for each part and optionally `--release-root REPOSITORY` to pin the execution checkout. Preparation records hashes of the source manifest, the bundle receipt and manifest, the runtime cases, and each route's provider and policy. The plan stores policy provenance separately for each part.
 
-Start the available parts with `uv run python -m twinhospital.tools.batch_chains start TAG --only p1 p5 p9` from the chosen checkout root. The remaining parts stay new. The same command can be repeated safely, and `start TAG` starts all remaining new parts. Each routed v3 part receives its own partition identity from the plan when it runs or recovers. Use that same plan for the merged report.
+Start the available parts with `uv run python -m twinhospital.tools.batch_chains start TAG --only p1 p5 p9` from the chosen checkout root. The remaining parts stay new. The same command can be repeated safely, and `start TAG` starts all remaining new parts. Each routed v3 or v4 part receives its own partition identity from the plan when it runs or recovers. Use that same plan for the merged report.

@@ -1,6 +1,6 @@
 # Case data
 
-The three-stage ED study uses the aligned single-prescription cohort, its shared directory and its frozen historical reference. Each patient has one case-specific principal-condition prescribing target; `emergency-v3` gives it to the prescriber only under `--prescribing-diagnosis assigned`. `emergency-v3` scores names against a clinician medication form via `--medication-reference` alongside `--reference` for diagnosis and disposition ([Evaluation references](#evaluation-references-for-emergency-v3)). [Study design](../study/README.md) · [Run instructions](../docs/simulator.md)
+Both `emergency-v3` and `emergency-v4` use the aligned single-prescription cohort, a shared formulary and frozen [evaluation references](#evaluation-references). Only the `--prescribing-diagnosis assigned` control reveals the case's principal prescribing target to the prescriber. [Study design](../study/README.md) · [Run instructions](../docs/simulator.md)
 
 ## Index ED encounter
 
@@ -55,13 +55,15 @@ uv run python -m twinhospital.handoff.physician_sheet \
   --directory "$NEW_COHORT/formulary_directory.json" --workbook "$CLINICIAN_CATALOGUE"
 ```
 
-## Evaluation references for `emergency-v3`
+## Evaluation references
 
-`emergency-v3` adds two evaluator-only inputs. Neither enters the input bundle or a role or tool input. Keep both in the credentialed environment. `uv run twinhospital-run --config RUN report` reads the clinician medication form via `--medication-reference` alongside `--reference` (`reference.private.json`). [Key-fact drafting](preparation/draft_key_facts.py) aligns the trimmed Note-Extract rows against `emergency-v3`'s released sources to build the clinician review sheet, which the offline note verifier (`src/twinhospital/linked/note_verifier.py`) reads after review. [Evaluation](../study/SOAP_WORKFLOW.md#references) · [Note verifier](../study/NOTE_VERIFIER.md#gold-key-facts)
+Both designs use `--reference` (`reference.private.json`) for the source ED diagnosis and disposition and `--medication-reference` for the clinician's medication choices. Supply both to `uv run twinhospital-run --config RUN report` for a registered comparison. The two inputs below stay outside the input bundle and all role and tool inputs. Keep them in the credentialed environment.
+
+For v3, [key-fact drafting](preparation/draft_key_facts.py) aligns trimmed Note-Extract rows with released sources. The [offline verifier](../study/NOTE_VERIFIER.md#gold-key-facts) reads the checklist after clinician review. The [v4 field review](../results/README.md#emergency-v4-runs) uses the note's cited evidence and does not score it against this checklist.
 
 | Input | Contents | Use |
 | --- | --- | --- |
-| Clinician medication form | A workbook with sheet `最终用药` and columns `序号`, `病例编号`, `疾病分组`, `最终用药（填写）` and `最终用药（中文对照）`. Each answer gives the drugs a clinician would give for the named principal disease at the prescribing time, as a list or an `and`/`or` expression of catalogue names. | Medication reference. `physician_sheet.read_answers` reads it. The report refuses a name outside the frozen catalogue. |
+| Clinician medication form | A workbook with sheet `最终用药` (final medications) and columns `序号` (row number), `病例编号` (case ID), `疾病分组` (disease group), `最终用药（填写）` (clinician's entry) and `最终用药（中文对照）` (Chinese translation). Each answer gives the drugs a clinician would give for the named principal disease at the prescribing time, as a list or an `and`/`or` expression of catalogue names. | Medication reference. `physician_sheet.read_answers` reads it. The report refuses a name outside the frozen catalogue. |
 | MIMIC-IV-Ext MIMIC-Note-Extract 1.0 | A language model's structuring of each MIMIC-IV discharge summary into tables keyed by admission, under the PhysioNet credentialed health data license. [Dataset](https://physionet.org/content/mimic-iv-ext-note-extract/1.0/) | Draft key facts for the note verifier, after trimming. |
 
 - **Form corrections.** Keep the received workbook unchanged. Correct a working copy, and record each change with the checksums of both files.
@@ -86,7 +88,7 @@ uv run python data/preparation/trim_note_extract.py --archive "$NOTE_EXTRACT_ZIP
 To collect further medication judgments inside the authorized environment, run `uv run python -m twinhospital.handoff.clinician_review` from the repository root. Give it `--cohort`, a fresh `--output` directory and a private `--sheet-inputs` path. [Review packets](../src/twinhospital/handoff/clinician_review.py)
 
 - The source-blinded pages show the principal-condition stratum, the clinical evidence before prescribing, the medication history and the fixed allergy record. The tabular inputs list the same orderable products as the simulator.
-- The opening medication section lists documented entries. An undocumented opening list is labeled `No medication record`. Medication records released later become queryable at their recorded availability time.
+- The opening medication section lists documented entries. An undocumented opening list is labelled `No medication record`. Medication records released later become queryable at their recorded availability time.
 - Reviewers independently enter whether medication is indicated, the indicated formulary names, complete reasonable alternatives, and the clinical basis or missing information. Preserve independent judgments for adjudication.
 - Case packets and reviewer annotations stay in the credentialed environment with the cohort.
 

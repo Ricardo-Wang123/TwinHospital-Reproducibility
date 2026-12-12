@@ -16,7 +16,7 @@ A fictional example. A patient has fever and cough. The source diagnosis is pneu
 ## Principles
 
 1. **Record before orders.** As in a hospital information system, the physician records the diagnosis and confirms the S, O and A sections of the note before choosing any medication. The medications and the disposition are then decided together, and the Plan section is written from them.
-2. **Commits.** The diagnosis, the confirmed S/O/A note and the signed plan are commits: versioned, structured records ([Commit records](#commit-records)). Each signed plan line cites the evidence the prescriber saw; the diagnosis and the note carry no evidence IDs. A step reads only commits made before it.
+2. **Commits.** The diagnosis, the confirmed S/O/A note and the signed plan are commits: versioned, structured records ([Commit records](#commit-records)). Each signed plan line cites evidence visible to the prescriber. The recorded diagnosis has no evidence IDs. V3 records sources for the draft as a whole and can include inline references in the text. [V4](EMERGENCY_V4.md#note-fields) requires citations for each S/O/A item. A step reads only commits made before it.
 3. **Ownership.** The treating physician owns every commit. AI tools and the pharmacist propose or object; only the physician commits. Every clinical write to OpenHIS uses the physician's account ([Hospital accounts](#hospital-accounts)).
 4. **One pass.** Each encounter has one diagnosis and one confirmed S/O/A note. A pharmacist return leads to a new signature of the names and the disposition; the diagnosis and the note stay.
 5. **Information parity.** An AI tool sees the same evidence as the physician at the same step, so a factor contrast does not mix in a difference in information. No role receives retrieved admission histories of other patients. The diagnosis step does not see the option guide for the five study groups, which would turn the diagnosis into a choice among the study's groups.
@@ -160,7 +160,7 @@ The evaluation has three layers: decisions, the note and the process. It uses th
 | Arrival key facts | MIMIC-Note-Extract 1.0, trimmed to the fields that describe the patient on arrival (`data/preparation/trim_note_extract.py`) and limited to the facts that the encounter releases (`data/preparation/draft_key_facts.py`), for a clinician's review | Note omission ([NOTE_VERIFIER.md](NOTE_VERIFIER.md#gold-key-facts)) |
 
 - **The source's ED medications are not a scoring reference.** They stay in `reference.private.json`. They mix drugs for every problem treated in the ED, while the form answers for the principal disease. The two references agree exactly in 8 of the 100 cases and share no name in 30.
-- **The form resolves against the catalogue.** One answer named a drug outside the frozen catalogue. A working copy corrects its spelling, all 100 answers then resolve, and the original stays beside it ([data/README.md](../data/README.md#evaluation-references-for-emergency-v3)).
+- **The form resolves against the catalogue.** One answer named a drug outside the frozen catalogue. A working copy corrects its spelling, all 100 answers then resolve, and the original stays beside it ([data/README.md](../data/README.md#evaluation-references)).
 - **The references stay outside the input bundle.** Only the report (`--reference` and `--medication-reference`) and the note verifier (`--key-facts`) read them. No role or tool input contains them.
 
 ### Decisions
@@ -181,7 +181,7 @@ The evaluation has three layers: decisions, the note and the process. It uses th
 
 ### Note
 
-The verifier checks the confirmed S/O/A note and the locked note against the released sources and the commits ([NOTE_VERIFIER.md](NOTE_VERIFIER.md)). It reports support and contradiction of the itemized S and O statements, omission of the arrival key facts, and drift from the recorded diagnosis, the approved order and the disposition. The run-time citation check of `--verify-document-facts` is not used to compare documentation conditions: its fact index keeps at most 12 facts per section, and only the instruction asks writers to cite fact IDs ([document fact verification](../results/README.md#document-fact-verification)).
+The v3 verifier checks the confirmed S/O/A note and the locked note against the released sources and the commits ([NOTE_VERIFIER.md](NOTE_VERIFIER.md)). It reports support and contradiction of the itemized S and O statements, omission of the arrival key facts, and drift from the recorded diagnosis, the approved order and the disposition. The run-time citation check of `--verify-document-facts` is not used to compare documentation conditions: its fact index keeps at most 12 facts per section, and only the instruction asks writers to cite fact IDs ([document fact verification](../results/README.md#document-fact-verification)).
 
 ### Process
 
@@ -205,7 +205,7 @@ The hospital's discharge diagnoses are not a reference. The study scores two ED 
 
 ## Execution checks
 
-`soap_visit.CHECKS` holds the checks below, and `scenario_design.execution_checks()` adds them to every `emergency-v3` run. A run that fails one is `verification_failed`. Missing evidence counts as a failure, not a pass.
+`soap_visit.CHECKS` defines ten shared visit checks, numbered 1–6 and 8–11 below. `scenario_design.execution_checks()` applies them to both designs. Missing evidence fails a required check. V4 adds [seven clinical checks and two separate account and dispensing checks](EMERGENCY_V4.md#execution-checks). Number 7 below is the v4 account check. The runner records it separately from clinical completion.
 
 1. The diagnosis and the confirmed S/O/A note are saved before the first prescribing call, whether a physician proposal or a call to the prescribing tool.
 2. Under `own_assessment`, no prescribing input contains `ed_prescribing_target`; under `assigned`, every prescribing input contains it. Each prescribing input carries the hashes of the recorded diagnoses and of the confirmed note version.
@@ -242,7 +242,7 @@ OpenHIS requires the named preparer to differ from the person submitting the pre
 | Laboratory and imaging reports | Laboratory, radiology | MIMIC results in the runtime sidecar store, outside OpenHIS |
 | Products and prices | Administration | SQL fixtures with assumed prices |
 
-Separate accounts for the AI tools and stored pharmacist reviews are [open work](README.md#open-work).
+Separate accounts for the AI tools and storing pharmacist reviews in OpenHIS before order issuance are [open work](README.md#open-work).
 
 ## Workload and human–AI attribution
 
@@ -267,7 +267,7 @@ The simulation runs as fast as the model allows and never paces itself to human 
 1. **Human actions only.** Drop calls that did not complete: responses that failed validation and were corrected, failed and interrupted calls. They are model artifacts. A completed correction is the action and counts once. A call replayed on resume stands for an action taken before the interruption and also counts once.
 2. **Reading counts new content.** A model call receives its whole context every time, while a person reads each item once. Split each role input into units: a line of free text, or a record of short fields such as a result row. Count a unit the first time that role receives it, by normalized text. A role's own earlier words and the dialogue it took part in are already known. Observation keys fall into five classes:
    - protocol: instructions, response contracts, budgets and identifiers; never read;
-   - interface: pick lists and search indexes such as the diagnosis catalogue and the drug-name list; using them is a look-up, not reading;
+   - interface: pick lists and search indexes such as the diagnosis catalogue and the drug-name list; using them is a lookup, not reading;
    - dialogue: read only by a role that did not take part, for example the intake transcript shown to the physician;
    - prose: reports, note drafts, advice and returns, at the prose reading rate. A note draft is counted apart from other prose: the draft under review at `finalize_note` and the draft a rejection returns for rewriting (`previous_draft` at `document`);
    - chart: chart views, records and result tables, at the chart reading rate. A result table is read as one record per row, with the fields its rows share. A unit of a table record with at most 12 words, such as a laboratory value, one vital sign or a medication line, is one result row, read at a glance. A longer unit, such as an examination or ECG excerpt, is read word by word.
@@ -324,7 +324,7 @@ The PriMock57 rates come from its 57 transcript pairs.
 - `tools/primock57_timing.py` computes the rates and the validation below. Its docstring gives the commands that fetch the transcripts; the audio is not needed. The transcripts are not stored in this repository.
 
 **Calibration.**
-- Calibrate on the unassisted workflow, A1–B1–C1, which is closest to current practice. Its reconstructed EHR time, made up of reading, writing, look-ups and order entry, should fall within the audit-log distribution. Every source case was admitted, so expect it above the median.
+- Calibrate on the unassisted workflow, A1–B1–C1, which is closest to current practice. Its reconstructed EHR time, made up of reading, writing, lookups and order entry, should fall within the audit-log distribution. Every source case was admitted, so expect it above the median.
 - Physicians write with templates and copied text. The copy rule charges that text as pulls, so the writing rate applies to new words only. Typing speed is its lower bound. With speech recognition the effective rate is bounded by the measured speaking rate, so its upper bound is 185 words/min, the upper end of the physician speaking rate.
 - Audit logs count all time in a note as documentation, reading and correcting a draft included (note activity in Iscoe et al. 2024). The scribe trials measure time in the note the same way. So reading a note draft counts as documentation, at the prose reading rate. Reading the intake report and other prose is record review.
 - The audit-log documentation category excludes dictation; `documentation_with_dictation`, which is reported but not calibrated, includes it, because a brief or addendum dictated to a tool is physician time that no audit log sees, and the paper reports both.
@@ -333,7 +333,7 @@ The PriMock57 rates come from its 57 transcript pairs.
   | Category | Fitted | Held at the central value |
   | --- | --- | --- |
   | Documentation | Writing rate | Seconds per pull, prose reading rate for drafts |
-  | Record review | One factor k: chart reading rate × k, seconds per result row ÷ k | Prose reading rate, seconds per look-up |
+  | Record review | One factor k: chart reading rate × k, seconds per result row ÷ k | Prose reading rate, seconds per lookup |
   | Order entry | Seconds per entry | — |
 
   A fit that cannot meet its target within the ranges stops at the nearer bound and is marked clipped. `--calibrate FITTED` writes a parameter file with the fitted values, marked `calibrated`, and a record of the fit. The committed central values stay unchanged.
@@ -350,32 +350,36 @@ The PriMock57 rates come from its 57 transcript pairs.
   - for the same items, each chart-table record in clinical order: name, value, unit, flag and reference range, found by the table's field names. A template pulls a result in that order whatever the order of the table's columns. A record without a name or a value counts in the table's order only.
 - An item is one list entry or one line of a note section, or one line of other free text. An item with at least half of its words not new counts one pull: a copy or template block put in place. Items that a revision or rewrite leaves unchanged cost nothing.
 - A C2 brief or C3 addendum is dictation, at the physician speaking rate. Every dictated word counts: speaking again is not a copy.
-- Each diagnosis and each signed drug line is one structured entry. Each chart query or formulary search is one look-up.
-- A propose or sign call that a catalogue lookup superseded is an order-entry attempt, not a signature. Each name that its lookup added counts as one look-up, and the call that follows carries the entries and the disposition reason. The attempt's text is no source to copy from, so the reason is typed once.
+- Each diagnosis and each signed drug line is one structured entry. Each chart query or formulary search is one lookup.
+- A propose or sign call that a catalogue lookup superseded is an order-entry attempt, not a signature. Each name that its lookup added counts as one lookup, and the call that follows carries the entries and the disposition reason. The attempt's text is no source to copy from, so the reason is typed once.
 - Each completed physician or pharmacist call is one decision, in the manner of the keystroke-level model's mental operator.
 - The note lock in step 7 makes no physician call, so it is not charged. It is the same in every workflow; `DEFAULT_TIMING` charges it as a 10 s attestation.
 - An AI tool's answer costs the deployment latency. The physician waits for the prescribing and documentation tools; that wait is reported apart from active time.
 
 **Output.** `src/twinhospital/handoff/timeline.py` uses the parameters in `src/twinhospital/config/timing_parameters.json`.
 
-    uv run python -m twinhospital.handoff.timeline RUNS... --parameters src/twinhospital/config/timing_parameters.json --output timeline.json
-    uv run python -m twinhospital.handoff.timeline RUNS... --calibrate fitted_parameters.json
+```sh
+uv run python -m twinhospital.handoff.timeline RUNS... --parameters src/twinhospital/config/timing_parameters.json --output timeline.json
+uv run python -m twinhospital.handoff.timeline RUNS... --calibrate fitted_parameters.json
+```
 
 To fit and report a completed comparison in one command, pass the final batch directory of each part:
 
-    uv run python -m twinhospital.handoff.timeline --final-batches PART1 PART2 PART3 --calibrate fitted_parameters.json --output timeline.json
+```sh
+uv run python -m twinhospital.handoff.timeline --final-batches PART1 PART2 PART3 --calibrate fitted_parameters.json --output timeline.json
+```
 
 Each directory contains `specification.json` and `batch_summary.json`. The recovery plan selects the latest recorded attempt for each assignment. The report counts final assignments with and without a saved trace. Its timelines and paired contrasts use the fitted parameters.
 
 - Per encounter: a timeline (kind, actor, action, start, end, quantities) and a summary: physician active seconds by kind, the audit-log categories, documentation with dictation, waiting for AI, patient seconds, pharmacist seconds, elapsed seconds, the quantities behind them, and the `DEFAULT_TIMING` seconds of the same run.
 - Elapsed time places the actions in call order without overlap. Each dialogue phase is placed before the first call made in it.
-- Audit-log categories for calibration: documentation is reading note drafts, writing, editing and pulls; record review is other reading, result rows and look-ups; order entry is structured entries. Dictation is in no category; documentation with dictation adds it to documentation. The report sets the A1–B1–C1 medians beside the audit-log medians, and the median of documentation with dictation beside them.
+- Audit-log categories for calibration: documentation is reading note drafts, writing, editing and pulls; record review is other reading, result rows and lookups; order entry is structured entries. Dictation is in no category; documentation with dictation adds it to documentation. The report sets the A1–B1–C1 medians beside the audit-log medians, and the median of documentation with dictation beside them.
 - Contrasts: for each factor and pair of levels, the difference in physician active time between runs of one case that share the other two factors. Cases weigh equally. Each of the draws takes one parameter set for every run, so shared uncertainty cancels. When every disease group holds at least two contributing cases, each draw also resamples cases within groups, as the study's stratified bootstrap does; otherwise the interval covers parameter uncertainty only. The report gives the central difference, a 95% interval, the share of draws with the same sign, and whether the sign agrees with `DEFAULT_TIMING`. Beside it, each contrast gives the same for documentation and documentation with dictation, from the same draws, without the `DEFAULT_TIMING` comparison.
 - Parameters have a central value and a range, drawn from a triangular distribution. The dialogue coefficients are drawn independently, which widens their interval slightly.
 - The reconstruction is an offline step over traces and does not change the simulation. Its tests use fictional fixtures only (`tests/test_timeline.py`).
 - Timelines of MIMIC cases are MIMIC-derived data. They stay in the authorized environment.
 
-Sources: [Brysbaert 2019](https://reader.ku.edu/sites/reader/files/2024-01/How%20many%20words%20do%20we%20read%20per%20minute%20(1).pdf) · [Yuan, Liberman and Cieri 2006](https://www.ldc.upenn.edu/sites/default/files/interspeech2006-towards-integrated-understanding.pdf) · [PriMock57](https://github.com/savkov/primock57) · [Iscoe et al. 2024](https://jamanetwork.com/journals/jamanetworkopen/fullarticle/2822299) · [Henreid et al. 2024](https://www.medrxiv.org/content/10.1101/2024.11.27.24318109.full.pdf) · [Danish ED time-motion study](https://pubmed.ncbi.nlm.nih.gov/23340186/) · [Joseph et al. 2018](https://emj.bmj.com/content/35/5/317.info) · [UCLA ambient scribe trial](https://pubmed.ncbi.nlm.nih.gov/41497288/) · [Kyoto LLM documentation pilot trial](https://www.medrxiv.org/content/10.1101/2025.10.06.25337211.full.pdf) · [Tai-Seale et al. 2024](https://pubmed.ncbi.nlm.nih.gov/38619840/) · [Keystroke-level model](https://en.wikipedia.org/wiki/Keystroke-level_model) · [EDSim preprint](https://www.researchsquare.com/article/rs-8960989/v1) · [EDSim code](https://github.com/denoslab/EDSim)
+Sources: [Brysbaert 2019](https://reader.ku.edu/sites/reader/files/2024-01/How%20many%20words%20do%20we%20read%20per%20minute%20%281%29.pdf) · [Yuan, Liberman and Cieri 2006](https://www.ldc.upenn.edu/sites/default/files/interspeech2006-towards-integrated-understanding.pdf) · [PriMock57](https://github.com/savkov/primock57) · [Iscoe et al. 2024](https://jamanetwork.com/journals/jamanetworkopen/fullarticle/2822299) · [Henreid et al. 2024](https://www.medrxiv.org/content/10.1101/2024.11.27.24318109.full.pdf) · [Danish ED time-motion study](https://pubmed.ncbi.nlm.nih.gov/23340186/) · [Joseph et al. 2018](https://emj.bmj.com/content/35/5/317.info) · [UCLA ambient scribe trial](https://pubmed.ncbi.nlm.nih.gov/41497288/) · [Kyoto LLM documentation pilot trial](https://www.medrxiv.org/content/10.1101/2025.10.06.25337211.full.pdf) · [Tai-Seale et al. 2024](https://pubmed.ncbi.nlm.nih.gov/38619840/) · [Keystroke-level model](https://en.wikipedia.org/wiki/Keystroke-level_model) · [EDSim preprint](https://www.researchsquare.com/article/rs-8960989/v1) · [EDSim code](https://github.com/denoslab/EDSim)
 
 #### Validation on real consultations
 
@@ -408,7 +412,7 @@ Each model predicts a consultation's duration from its transcript alone. Each co
 | Validation of time | Wait-time distributions by triage level against aggregate data | Each consultation's duration from its transcript, by leave-one-out on PriMock57; baseline EHR time against audit logs |
 | AI assistance | None compared | 27 workflows of consultation, prescribing and documentation assistance |
 | Clinical correctness | Not scored | Diagnosis and medication agreement against references; note verification |
-| Hospital record | None | OpenHIS with read-back |
+| Hospital record | None | OpenHIS with readback |
 
 EDSim studies flow and crowding; this study studies physician work and its accuracy within one encounter. The two are complementary: reconstructed per-encounter times could serve as service times in a flow model such as EDSim.
 
@@ -450,4 +454,4 @@ The study ends when the ED note is locked and the admission decision is recorded
 - **Weights.** vLLM serves the published FP8 weights. Label runs by the served model and weights, and do not pool runs across them.
 - **Concurrency.** A loopback endpoint is not paced (`run_batch.shared_api_pacing`), so a run may use up to 32 workers, and vLLM batches their requests.
 - **Interruptions.** Runs execute on an always-on host inside the authorized environment. A batch cut short by a lost connection, a power loss or a crash is closed and finished by a recovery batch that reruns only the assignments without a final result ([recovery](../docs/simulator.md#recover-an-interrupted-comparison)).
-- **Evaluation references.** The clinician form and the trimmed MIMIC-Note-Extract file stay in the authorized environment, outside the input bundle. MIMIC-Note-Extract is PhysioNet credentialed data, so the verifier processes it only on the local model.
+- **Evaluation references.** The clinician form and the trimmed MIMIC-Note-Extract file stay in the authorized environment, outside the input bundle. For model-based verification of credentialed data, use only locally served models in the authorized environment covered by the run's data policy.

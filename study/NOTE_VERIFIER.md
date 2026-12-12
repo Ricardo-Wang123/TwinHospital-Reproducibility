@@ -1,6 +1,6 @@
 # Structured note verification
 
-The offline note verifier (`note_verifier.py`, policy `document_fact_verification`) checks each version of the ED note. It compares every itemized S and O statement with the sources its writer could see, matches the reviewed key-fact checklist against the note, and checks the Assessment and Plan against the recorded diagnoses, the approved order and the disposition. A bare module name such as `note_verifier.py` is in `src/twinhospital/linked/`. Paths that start with `handoff/` are under `src/twinhospital/`.
+The v3 offline note verifier (`note_verifier.py`, policy `document_fact_verification`) checks each version of the ED note. It compares every itemized S and O statement with the sources its writer could see, matches the reviewed key-fact checklist against the note, and checks the Assessment and Plan against the recorded diagnoses, the approved order and the disposition. A bare module name such as `note_verifier.py` is in `src/twinhospital/linked/`. Paths that start with `handoff/` are under `src/twinhospital/`.
 
 Visit design: [SOAP-ordered ED visit](SOAP_WORKFLOW.md). Factor letters below are the code letters: B is prescribing and C is documentation ([factor letters](EMERGENCY_V3.md#factor-letters)).
 
@@ -14,7 +14,7 @@ The verifier scores the draft against the writer’s inputs and the confirmed an
 | Measurements | Compare against all visible measurements of the same test and specimen. Compare recognized units at the precision of the written value. A value that a result shows only in its lab comment ("<0.01", "Estimated GFR = 48") is its visible value. A specimen word before a test name ("Blood Creatinine") is not a test, and a specimen named after it ("Glucose (Urine)") sets the specimen. A murmur ("grade 2/6 systolic murmur") is not a blood pressure. Ambiguous ranges, reporting limits and unit conversions go to the judge. |
 | Patient facts | Include reported and denied facts. Match the experiencer and the polarity of the relevant clause. Unknown status supplies no positive or negative symptom fact. |
 | Unanswered questions | A history statement that the patient did not know or could not report something ("unsure whether the cough is productive") is never a denial. It is supported when a question the patient answered with the fixed unknown reply, in the dialogue or among the intake report's unanswered questions, names at least half of its subject words (`unknown_answer_match`). Otherwise it goes to the judge (`knowledge_gap_unmatched`). |
-| Negation scope | A symptom denial ("denies", "negative for") governs its whole comma list. Another cue, such as "no" in an examination list, stops before a comma element that asserts its own finding: a measured value, a leading state word ("alert", "dry", "white", "palpable") or, unless a later element holds "or" or "nor", a general-appearance word ("cachectic appearing"), its own predicate ("present", "noted", "is") or its own cue after a word ("ostomy site no erythema"). A cue after a finding that is not an examination site or state reaches only its own comma element ("asthma without home oxygen, hearing loss"), unless a later element holds "or" or "nor"; after a site or state it opens a denial list ("lungs clear without wheezes, rales"). Every cue stops at the next examination section label ("Lungs:", "Chest/Pulmonary:", "ABDOMEN -", a capitalized label such as "Ext" in an examination list without a symptom denial), at a list bullet ("-HTN", "CKD - HLD") and before a "+" finding ("+BS", "2+ pulses"). A result word after a coordinator or subject governs what follows it ("endorsed chills and denied diarrhea"). "since" ends a scope ("has not worked since the diabetes diagnosis"). A body site, an examination system, the word "family" or a named relative shared alone never makes a contradiction, and matches as the topic in either polarity ("neurologic exam showed no focal deficits", "no other family history"). |
+| Negation scope | A symptom denial can extend across a list. An asserted finding, another examination heading or a list boundary can end the scope. See [Negation and restatements](#negation-and-restatements). |
 | Experiencer | Past Medical History attributes a statement to the patient unless it names a relative. Family and Social History attributes only a statement that names a relative. A relative named as informant, donor or companion ("brought in by family", "per daughter", "transplant from his sister", "family reports") and "familial" disease name no other experiencer. Only a source's sentences about the patient can contradict a statement about the patient. |
 | Unresolved prose | Record `needs_judge` when the rules cannot decide. A configured independent judge can adjudicate the item. A positive full-record match can identify a statement outside the writer’s view. An invention requires adjudicated absence from the supplied full record. |
 | Severity | Count established allergy conflicts, negation flips on key symptoms, mismatches against explicitly critical measurements, and adjudicated inventions of a named drug or allergy. The commit-drift report checks signed diagnoses separately. Other clinical importance requires review. |
@@ -23,7 +23,16 @@ Each version reports `statement_by_label`, `statement_by_detail_code`, `checklis
 
 Support and contradiction rates use resolved, checkable statements. The invention denominator also excludes statements still awaiting a full-record determination. Omission rates use resolved checklist items in each importance group. Report the total, resolved and unresolved counts alongside each rate. Reviewed key facts form the shared checklist across workflows. The additional HPI facts depend on what was released in the encounter. Each high-severity count sums statement and checklist verdicts; both directions can flag a single underlying error.
 
+The [v3 primary outcome](EMERGENCY_V3.md#primary-outcomes) uses a different denominator. It includes every non-placeholder S/O statement in the signed note, including unresolved and uncheckable statements. The [analysis code](../src/twinhospital/handoff/post_run_analysis.py) computes that rate from the verdicts.
+
 The CLI runs the rules on the supplied traces. The Python API accepts an optional case and independent judge for the full-record check. Missing a source match alone leaves an invention unconfirmed. Estimating sensitivity, specificity and severity agreement needs human review on representative notes. The five injected errors in the fictional fixture exercise the rule paths, including an invented murmur contradicted by an explicit negative examination finding.
+
+### Negation and restatements
+
+- A symptom denial such as "denies" or "negative for" covers its comma list. In an examination list, a cue such as "no" stops before a measured value or a leading state word such as "alert" or "dry". Unless a later element contains "or" or "nor", an appearance ("cachectic appearing"), a predicate ("present", "noted", "is") or a new cue ("ostomy site no erythema") can also start a finding.
+- A cue after a finding usually applies only to that element ("asthma without home oxygen, hearing loss"), unless "or" or "nor" joins later elements. A cue after a site or state can open a list ("lungs clear without wheezes, rales").
+- Examination headings ("Lungs:", "Chest/Pulmonary:", "ABDOMEN -" or a capitalized "Ext" in an examination list without a symptom denial), bullets ("-HTN", "CKD - HLD") and positive findings ("+BS", "2+ pulses") stop the scope. "Chest X-ray:" and "Nitrite: NEG" stay within one clause.
+- A new result word after a coordinator or subject governs what follows ("endorsed chills and denied diarrhea"). "Since" ends a scope ("has not worked since the diabetes diagnosis"). A shared site, system, family term or relative alone identifies the topic and cannot establish a contradiction.
 
 ## Goals
 
@@ -108,7 +117,7 @@ S and O claims come directly from the itemized `list[string]` fields of `content
 
 - **One list per case,** not one per note.
 - **Contents:** the S and O facts a complete ED note should contain: the complaint, key history, allergies, home medications, and abnormal vital signs and examination findings.
-- **Draft source:** MIMIC-Note-Extract 1.0, a PhysioNet credentialed dataset in which a language model structured each MIMIC-IV discharge summary into tables keyed by admission. `data/preparation/trim_note_extract.py` keeps the tables and rows that describe the patient on arrival ([data/README.md](../data/README.md#evaluation-references-for-emergency-v3)).
+- **Draft source:** MIMIC-Note-Extract 1.0, a PhysioNet credentialed dataset in which a language model structured each MIMIC-IV discharge summary into tables keyed by admission. `data/preparation/trim_note_extract.py` keeps the tables and rows that describe the patient on arrival ([data/README.md](../data/README.md#evaluation-references)).
 
   | Note-Extract table | Key-fact type | Section | Rows kept |
   | --- | --- | --- | --- |
@@ -150,9 +159,11 @@ Each claim is checked against up to three references.
 
 | Reference | Labels |
 | --- | --- |
-| Sources visible to the writer of that version | supported, contradicted, not found, uncheckable |
+| Sources visible to the writer of that version | `supported`, `contradicted`, `unsupported`, `uncheckable`, `needs_judge` |
 | Commits (Assessment and Plan claims only) | consistent, or drift: added, omitted, changed certainty, changed disposition |
-| Full MIMIC record (only claims not found in the visible sources) | present but not visible to the writer (check the visibility boundary); absent (invented; grade by clinical importance); contradicts the record |
+| Full record, when available | A match may identify evidence outside the writer's view. An invention requires adjudication. An unresolved search alone cannot establish absence. |
+
+`unsupported` means a rule found no support for a specific claim in the visible sources. `uncheckable` covers placeholders or statements with no checkable content. `needs_judge` means the rules could not decide. A [rule code](../src/twinhospital/linked/note_verifier.py) gives the reason for each label.
 
 **Coverage.** Each gold key fact is covered, omitted, contradicted or awaiting independent judgment.
 
@@ -187,19 +198,19 @@ Because every encounter is a closed-world simulation with a small, structured se
 1. **Checklist → Note (omission and contradiction).**
    - Match each reviewed gold key fact (plus released `patient_facts` for HPI) directly against the statements under the note's corresponding heading.
    - Rules handle numeric vitals and laboratories (unit conversion + tolerance), catalogued medications (`formulary_search.py`), allergies, recorded diagnoses (`diagnosis_codes.py`), orders and disposition.
-   - An independent local judge model (`temperature=0`, JSON Schema output) classifies prose headings (complaint, HPI, past/family history, examination findings) into `covered`, `contradicted` or `omitted`.
+   - The Python API accepts an independent judge for unresolved facts. It can return `covered`, `contradicted` or `omitted`. Without a judge, unresolved facts remain `needs_judge`.
    - Reviewed gold facts are shared across workflows. Report unresolved and additional released HPI facts separately when comparing coverage.
 2. **Note → Visible Sources (Invention / Hallucination).**
-   - Check each itemized statement from `content.sections` (excluding `"none recorded"`) against the writer's visible evidence for that heading, deduplicated across the case's 27 notes: `supported`, `contradicted` or `unsupported`.
-   - Check `unsupported` items against the full MIMIC record to separate visibility-boundary leaks from inventions.
+   - Check each itemized statement in `content.sections` against the evidence visible to that version's writer. Exclude "None recorded" from the study denominator. Keep the [five statement labels](#labels) separate.
+   - When a full record and an independent judge are available, investigate unsupported claims for visibility leaks or inventions.
 3. **Lightweight provenance.** For any omitted or contradicted gold fact, check its presence along `intake_report` → `dialogue` → `clinical_brief`/`addendum` → `draft` → `confirmed_note` → `order` to locate the step where it dropped or flipped.
-4. **Validation.**
-   - **Synthetic error injection:** inject the five error types (negation flip, changed numeric value, substituted drug, invented finding, deleted key fact) into 20–30 study notes and report precision and recall by error type. The harness detects all five types on the fictional fixture.
-   - **Human audit:** stratify 30–50 notes by workflow and report inter-rater agreement (Cohen's κ); apply prediction-powered inference (Angelopoulos et al., 2023) if the sample size warrants adjustment.
+4. **Validation.** The fictional fixture exercises five injected errors (negation flip, changed numeric value, substituted drug, invented finding and deleted key fact). It tests the rules on known examples.
+
+The proposed validation study would measure precision and recall by error type on 20–30 notes and clinician agreement (Cohen's κ) on 30–50 notes stratified by workflow. Any prediction-powered adjustment (Angelopoulos et al., 2023) would require adequate reviewed data.
 
 ## Measures
 
-Report each measure per note version and pooled by workflow, with its denominator.
+The table describes the offline verifier's own rates. The [v3 primary analysis](EMERGENCY_V3.md#primary-outcomes) uses the wider S/O denominator described in the [scoring policy](#offline-scoring-policy). Report each measure per note version and pooled by workflow, with its denominator.
 
 | Measure | Definition |
 | --- | --- |
@@ -219,13 +230,15 @@ A draft is scored against the writer's visible sources, and a signed note agains
 - **Key-fact drafting:** the rule-based drafter and its clinician review sheet (`data/preparation/draft_key_facts.py`, `tests/test_key_facts.py`).
 - **Scorer:** `note_verifier.py` (`tests/test_note_verifier.py`). It holds the checklist-to-note omission and contradiction rules with a pluggable independent judge and its deduplication cache, the item-level note-to-source check that separates boundary leaks from inventions, the commit drift check, lightweight provenance and the five-error injection harness.
 - **Reused:** the `intake.py` fact IDs, `soap_visit.physician_chart`, the drug-to-evidence binding in `medication_rationale.py`, name comparison in `handoff/prescription_reference.py`, `formulary_search.py` and `diagnosis_codes.py`.
-- **Restatements:** these rules keep a statement that restates visible evidence from being labelled a contradiction or left unresolved. A negation does not reach an asserted finding later in an examination list, past a section label or a list bullet, in either direction. Standard examination abbreviations ("MMM", "CTAB", "RRR", "NT/ND", "A&Ox3", "WWP", "PERRL", "EOMI", "c/c/e", "w/r/r", "PND") and their written-out forms match as one finding, and "JVP < 10 cm" matches "JVP not elevated". "Drug allergies" is one term, so seasonal allergies do not contradict "denies drug allergies". Only examination section words act as labels, so "Chest X-ray:" and "Nitrite: NEG" stay one clause. A restated history whose source itself says a detail was unknown keeps its prose support. A question asked in Chinese names its subject through a fixed term list. A family-history statement that names no relative is not held to an experiencer. A "No Known Allergies" row in an allergy record and the patient's fixed reply "就我知道的，没有" ("as far as I know, none") are an allergy status, not an allergen. A result row named by one or two letters, such as "L", is not read as a test name in a statement, where it would match the unit in "mmol/L". A sentence period after a unit ("mEq/L.") is not part of it. Record words in a medication statement ("per medication reconciliation") need no source. The reviewed key-fact list keeps each fact's polarity and subject, which the checklist rules read.
+- **Restatements.** The [negation rules](#negation-and-restatements) apply to note and checklist comparisons. The verifier matches standard abbreviations (including "MMM", "CTAB", "RRR", "NT/ND", "A&Ox3", "WWP", "PERRL", "EOMI", "c/c/e", "w/r/r" and "PND") to written-out equivalents. It matches "JVP < 10 cm" to "JVP not elevated". A source can also support a statement that a detail was unknown. Chinese questions use a fixed subject vocabulary.
+- **Allergy status.** "Drug allergies" is one term. Seasonal allergies alone do not contradict "denies drug allergies". "No Known Allergies" and the earlier Chinese reply "就我知道的，没有" ("as far as I know, none") describe status. [Current preparation](../data/preparation/prepare_fixed_allergies.py) uses "As far as I know, I have no allergies."
+- **Result and medication text.** One- or two-letter result names such as "L" cannot match a unit like "mmol/L". A sentence period after "mEq/L" falls outside the unit. Attribution phrases such as "per medication reconciliation" do not need separate evidence. Reviewed key facts retain polarity and subject.
 - **Run-time check:** with `--verify-document-facts`, `document_fact_verification.py` scores cited fact lines during the visit. Its fact coverage is not used to compare documentation conditions ([document fact verification](../results/README.md#document-fact-verification)).
 
 ## Data policy
 
 Notes, sources, claims and key facts are derived from MIMIC.
-- Run extraction and judging only on local models, or on endpoints covered by the run's data policy (`check_data_policy`).
+- For model-based extraction or judging of credentialed data, use only locally served models in the authorized environment covered by the run's data policy (`check_data_policy`).
 - MIMIC-Note-Extract is PhysioNet credentialed data under the same agreement. Its trimmed file and the key-fact lists are evaluator-only: no role or tool input may contain them.
 - Keep claims, verdicts, key-fact lists and audit sheets in the authorized environment.
 

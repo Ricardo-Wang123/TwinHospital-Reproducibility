@@ -1,6 +1,6 @@
 # TwinHospital
 
-The [emergency-v3 study](study/EMERGENCY_V3.md) reports a registered comparison of 27 emergency department workflows. [Emergency-v4](study/EMERGENCY_V4.md) adds cited note items and post-closure pharmacy operations in a separately registered comparison. The earlier laptop pilot served for discovery only.
+The [emergency-v3 study](study/EMERGENCY_V3.md) reports a registered comparison of 27 emergency department workflows. [Emergency-v4](study/EMERGENCY_V4.md) adds cited note items and post-closure pharmacy operations in a separately registered comparison. The earlier `emergency-v2` laptop pilot informed the v3 design. Its results are excluded from both comparisons.
 
 TwinHospital is a hospital simulation framework that combines virtual hospital modeling and multi-agent simulation with the data flows of a running hospital information system (HIS). The emergency department (ED) study follows each selected visit in linked MIMIC-IV and MIMIC-IV-ED records through prescribing, signed documentation and the recorded ED disposition. CAMEL coordinates the clinical roles and an isolated OpenHIS instance stores their signed outputs.
 
@@ -14,6 +14,7 @@ TwinHospital is a hospital simulation framework that combines virtual hospital m
 
 | Path | Contents |
 | --- | --- |
+| [docs/](docs/) | [Simulator guide](docs/simulator.md) and Chinese guides to the [v3 study](docs/emergency-v3-case-and-verifier.zh-CN.md), [v4 design](docs/emergency-v4-design.zh-CN.md), [timing methods](docs/emergency-v4-methods.zh-CN.md) and [OpenHIS roles](docs/emergency-v4-his-roles.zh-CN.md). |
 | [data/](data/) | Case preparation, input formats, and instructions for obtaining the source data. |
 | [src/twinhospital/](src/twinhospital/) | [CAMEL roles](src/twinhospital/agents/), AI tools, configuration templates, and experiment commands. |
 | [deploy/](deploy/) | OpenHIS deployment assets and the native stand-in. |
@@ -32,7 +33,7 @@ Both designs follow the same clinical decision order. The default is `emergency-
 4. The S, O and A sections of the note are written under the documentation condition, and the physician confirms them.
 5. The physician selects medication names for the recorded problems under the prescribing condition and signs them with the decision to admit or discharge. The pharmacist reviews them. A return goes to the same physician.
 6. After approval, the system writes the Plan from the approved order and the disposition, and the note is locked. Completion requires matching readbacks of the order, the locked note and the disposition for this encounter.
-7. In v4 the cashier can settle charges after clinical closure. The dispensing pharmacist names a separate preparer, submits preparation and dispenses. The report separates dispensing readback from account verification.
+7. In v4 the cashier settles charges by default after clinical closure. The dispensing pharmacist names a separate preparer, submits preparation and dispenses. The report separates dispensing readback from account verification.
 
 With `--verify-document-facts`, the report checks intake evidence and the locked note. V3 records run-time fact checks and uses a separate [offline verifier](study/NOTE_VERIFIER.md) for the study. V4 checks item structure and visible citations, flags selected field discrepancies for review and leaves clinical support unscored. The registered comparison reports clinical closure separately from agreement with the source diagnosis, disposition and clinician medication reference.
 
@@ -40,13 +41,13 @@ With `--verify-document-facts`, the report checks intake evidence and the locked
 
 ## Workflow comparison
 
-The ED design crosses three choices at each of the consultation, prescribing, and documentation stages. The full comparison assigns **27 encounters per source case**. For a given case, the encounters share its starting inputs and model settings. Each encounter has fresh agent contexts and separate OpenHIS records.
+The ED design crosses three choices at each stage. The table follows visit order. The [factor letters](study/EMERGENCY_V3.md#factor-letters) for documentation and prescribing differ between the study and the code. The full comparison assigns **27 encounters per source case**. For a given case, the encounters share its starting inputs and model settings. Each encounter has fresh agent contexts and separate OpenHIS records.
 
-| Stage | Conditions |
-| --- | --- |
-| Consultation | Direct physician interview, AI intake report read before consultation, or AI intake report read during consultation. |
-| Prescribing | Physician decision, AI proposal for physician review, or physician proposal with AI feedback. |
-| Documentation | Physician-written note, AI draft from physician dictation, or AI draft from the encounter dialogue and physician addendum. |
+| Stage | Study | Code and reports | Conditions |
+| --- | --- | --- | --- |
+| Consultation | A | A | Direct interview, intake report before the interview, or intake report during it. |
+| Documentation | B | C | Physician draft, AI draft from dictation, or AI draft from dialogue and a physician addendum. |
+| Prescribing | C | B | Physician alone, AI proposes first, or physician proposes first and receives AI feedback. |
 
 To compare a choice at one stage, pair encounters from the same case with the other two stages held fixed. The comparison examines recorded clinical artifacts, modeled workload, and verified encounter completion. The name-based report computes paired contrasts. The timeline reconstructs physician time from the trace. [Outcome measures](results/README.md)
 
@@ -65,7 +66,7 @@ The [case preparation guide](data/README.md#index-ed-encounter) describes the ho
 From the repository root on Linux or macOS with Python 3.12, install the editable package and run the development checks.
 
 ```sh
-uv sync
+uv sync --frozen
 uv run pytest -q tests
 uv run pytest -q -m "not slow and not camel" tests
 uv run ruff check
@@ -75,6 +76,6 @@ uv run pyright
 
 Use `uv run twinhospital-inputs` to pack and configure inputs and `uv run twinhospital-run --config RUN` to operate a batch. The registered server releases keep their own commands at their tags.
 
-The software archive contains the simulator, OpenHIS deployment assets, case preparation, reporting and review tooling. Use the fictional example for an initial installation check. For a credentialed study, obtain the source data through PhysioNet and prepare the cohort in the authorized environment. The source ED diagnosis and disposition serve as historical comparisons. The medication reference is a clinician form, answered for each case's principal disease before seeing the source prescriptions.
+This repository contains the simulator, OpenHIS deployment assets, case preparation, reporting and review tooling. Use the fictional example for an initial installation check. For a credentialed study, obtain the source data through PhysioNet and prepare the cohort in the authorized environment. The source ED diagnosis and disposition serve as historical comparisons. The medication reference is a clinician form, answered for each case's principal disease before seeing the source prescriptions.
 
 [Run the fictional example](docs/simulator.md#fictional-example) · [Review the implementation](study/SOAP_WORKFLOW.md#implementation) · [Data access](data/README.md)
