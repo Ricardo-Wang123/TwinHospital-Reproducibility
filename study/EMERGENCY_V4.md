@@ -31,7 +31,9 @@ The private call record stores the delivered table in `evidence_ledger.entries`,
 
 ## Note fields
 
-Every item carries one to four visible IDs in `cites`. Each heading holds one item per relevant fact the author records from the visible evidence. A single result panel, medication list or dictated sentence may support several distinct items. Empty Subjective and Objective headings render as “None recorded”. Each recorded problem needs at least one Assessment sentence. The limits on authored text are 400 characters per item, 1,800 across Assessment and 12,000 across the note. The physician can add items during review under the same rules. The first v4 pilot recorded fixed heading sizes in its call inputs and replays with those limits.
+Every item carries one to four visible IDs in `cites`. Each heading holds one item per relevant fact the author records from the visible evidence. A single result panel, medication list or dictated sentence may support several distinct items. Empty Subjective and Objective headings render as “None recorded”. Each recorded problem needs at least one Assessment sentence. The physician can add items during review under the same rules. The first v4 pilot recorded fixed heading sizes in its call inputs and replays with those limits.
+
+The limits on authored text are 1,800 characters across Assessment and 12,000 across the note. Each item has a 400-character limit. For Objective Results, `v4_result_fields_v1` applies the 400-character limit separately to the test, value, unit and finding. The full joined text counts toward the note limit. The earlier validator also applied the item limit to the joined text, so adding a test name to an allowed value could reject the whole draft. The amendment preserves the recorded fields and citations. [Recovery and technical repeats](../docs/simulator.md#recover-an-interrupted-comparison)
 
 | Section | Heading | Fields besides citations |
 | --- | --- | --- |

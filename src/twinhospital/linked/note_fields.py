@@ -202,7 +202,10 @@ def note_content(raw, problems, ids, limits=None):
                 isinstance(v, str) and (v != v.strip() or len(v.splitlines()) > 1) for v in row.values()
             ):
                 raise ValueError("Write each note item on one line with its recorded field values.")
-            if len(text) > LIMITS["characters_per_item"]:
+            # A structured result has four separately bounded fields. Joining them adds
+            # labels, units and spaces to a value that can already occupy its full limit.
+            # Count the whole rendered row below, without clipping the value or its cites.
+            if (section, heading) != ("Objective", "Results") and len(text) > LIMITS["characters_per_item"]:
                 raise ValueError("The note item exceeds the character limit.")
             if section == "Assessment":
                 row["id"] = f"A:{heading}:{n}"

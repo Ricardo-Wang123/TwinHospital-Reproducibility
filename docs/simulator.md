@@ -224,6 +224,10 @@ The release is hashed with this checkout’s fingerprint rule, which covers ever
 
 **Code amendments**
 
+For emergency-v4, `v4_result_fields_v1` continues only unfinished assignments. It checks the four fields of an Objective result independently and retains the full rendered text. The original release still determines the terminal outcomes recorded before the change. Record the release boundary when reporting the comparison.
+
+For a separate technical check, register `v4_result_fields_supplement_v1` against the same release. Use `plan-recovery --amendment v4_result_fields_supplement_v1` on the closed **pre-amendment** batch, with a separate batch name and output directory. It selects only final failures with a recorded rejection of an overlong joined result whose individual fields fit. Inspect the supplemental batch's own attempts. The chain controller and report merger reject this branch as a primary replacement.
+
 The `ed_continuation_journal_v1` amendment changes how new encounters persist. Each encounter appends its request intent before dispatch and records its response before continuing. The JSON Lines journal compresses large records independently when compression saves space. Replay validates each committed record. A partial final record leaves the preceding durable state in effect. Recovery reads the journal in order and refuses an unresolved business write under the existing reconciliation rules. Recover older snapshot batches with their original code release. The native and protocol adapters write their private state as one-line JSON. Recovery retains the existing final assignments across the switch.
 
 The encounter journal holds an exclusive directory lock through each dispatch and persists a successful response before releasing it. A second dispatcher that opens the encounter during the operation receives an error. The holder explicitly unlocks its completed operation so that an idle subprocess inheriting the descriptor during `fork` cannot prolong the lock. A process resuming after `fork` opens its own journal and follows the ordinary replay checks.
@@ -236,7 +240,7 @@ The encounter journal holds an exclusive directory lock through each dispatch an
 - Technical failures before the first altered attempt still count against the retry limit. The failures before a recovery batch count as that batch's plan recorded them, so a later amendment keeps an earlier amendment's count.
 - `plan-recovery` stops if an assignment outside the amendment completed only after more technical retries than the limit. A person decides how to count those assignments.
 - An amendment may change only how recorded attempts are classified, or which assignments are dispatched. It then alters no attempt, and its plan applies the current rules to every assignment's latest record in the chain.
-- In the registered server study, the amendment release is installed in its own directory. Its receipt and manifest go in `chains/TAG/amendments/NAME/`, and `python -m sandbox.experiments.linked.native_partition register-amendment --plan PLAN --amendment NAME`, run from that release, pins its record in the chain state. It refuses a release that differs from the registered one beyond the amendment's files, documentation and tests.
+- In the registered server study, the amendment release is installed in its own directory. Its receipt and manifest go in `chains/TAG/amendments/NAME/`, and `python -m twinhospital.linked.native_partition register-amendment --plan PLAN --amendment NAME`, run from that release, pins its record in the chain state. It refuses a release that differs from the registered one beyond the amendment's files, documentation and tests.
 - The recovery batch then runs its code from the amendment release on the registered OpenHIS deployment: the inherited `deploy` folder and the registered `docker` stand-in on `PATH`. Any other batch outside the registered release is refused.
 
 | Amendment | Change | Reruns |

@@ -141,12 +141,69 @@ def _continuation_lock_ended(batch, attempt):
     return _continuation_lock_refused(batch, attempt)
 
 
+RESULT_FIELDS = "v4_result_fields_v1"
+RESULT_SUPPLEMENT = "v4_result_fields_supplement_v1"
+RESULT_FILES = ("batch_recovery.py", "note_fields.py", "src/twinhospital/tools/batch_chains.py")
+RESULT_CHANGE = (
+    "For emergency-v4 Objective Results, enforce 400 characters on each typed field and count the full "
+    "rendered row toward the note limit. Preserve the stored fields and citations. A registered recovery "
+    "controller may run from the pinned amendment release."
+)
+
+
+def _result_overflow(batch, attempt):
+    """Recognize the historical rejection from the saved call, including a rejected format repair."""
+    if attempt.get("status") != "failed" or attempt.get("technical_failure_code") != "model_output_contract_invalid":
+        return False
+    if not attempt.get("result_path"):
+        raise ValueError("Missing trace for a possible result-field rejection.")
+    from twinhospital.linked import note_fields
+
+    path = (Path(batch) / attempt["result_path"]).resolve()
+    if not path.is_relative_to(Path(batch).resolve()):
+        raise ValueError("Result trace outside the source batch.")
+    run = _read(path)
+    if run.get("scenario_design") != "emergency-v4" or run.get("status") != "failed":
+        return False
+    for call in run["calls"]:
+        if (
+            call["status"] != "invalid_schema"
+            or call["observation"]["action"] != "document"
+            or "The note item exceeds the character limit." not in call["response_schema_errors"]
+        ):
+            continue
+        content = call["response"]["content"]
+        for _, heading, row in note_fields.iter_items(content, call["observation"]["recorded_problems"]):
+            item = {k: v.strip() if isinstance(v, str) else v for k, v in row.items()}
+            if len(note_fields.item_text(heading, item)) > 400:
+                # The original validator rejected the first overlong item in rendering order.
+                return heading == "Results" and all(len(item[k]) <= 400 for k in note_fields.FIELDS["Results"])
+    return False
+
+
 # Registered changes to code that ran earlier batches of a lineage. ``files`` are the code-hash
 # names that may differ. An attempt for which ``attempt_affected`` is true, in a profile whose
 # preconsultation workflow is listed (every profile when None), could have run differently under the
 # new code. An amendment that only changes how recorded attempts are classified, or which assignments
 # are dispatched, alters no attempt.
 AMENDMENTS = {
+    RESULT_FIELDS: {
+        "files": RESULT_FILES,
+        "change": RESULT_CHANGE,
+        "rerun": "Prospective recovery only. Retain all terminal outcomes and their historical retry counts.",
+        "preconsult_workflows": None,
+        "attempt_affected": None,
+    },
+    RESULT_SUPPLEMENT: {
+        "files": RESULT_FILES,
+        "change": RESULT_CHANGE,
+        "rerun": (
+            "Separate technical supplement only. Repeat terminal failures with a confirmed overlong joined "
+            "Results row. Exclude completed and unfinished assignments. Never use this branch as a study tip."
+        ),
+        "preconsult_workflows": None,
+        "attempt_affected": _result_overflow,
+    },
     "report_reading_fact_excerpt_v1": {
         "files": ("batch_recovery.py", "emergency.py"),
         "change": (
@@ -567,6 +624,8 @@ def _plan(batch: Path, amendment: str | None, *, allow_empty: bool, release: Pat
     if not summary_path.is_file():
         raise ValueError("The batch has no summary. If its runner exited, close it first.")
     spec, summary = _read(spec_path), _read(summary_path)
+    if amendment in (RESULT_FIELDS, RESULT_SUPPLEMENT) and spec.get("scenario_design") != "emergency-v4":
+        raise ValueError("The result-field amendments apply only to emergency-v4.")
     if spec.get("mode") != "linked-acceptance" or not spec.get("medication_names_only"):
         raise ValueError("Recovery batches apply to ED medication-name comparisons.")
     observation = summary.get("native_observation")
@@ -584,6 +643,9 @@ def _plan(batch: Path, amendment: str | None, *, allow_empty: bool, release: Pat
     else:
         declared, batches, history, affected = _amendment_scope(batch, spec, amendment, release)
         pairs = planned_pairs(_read(batches[0] / "specification.json"))
+    unfinished = set()
+    if amendment == RESULT_SUPPLEMENT:
+        unfinished = {(r["case_id"], r["profile"]) for r in preview_assignments(batch)}
     recorded = {}
 
     def failures_before(key: Assignment, entries: tuple[IndexedAttempt, ...], index: int) -> int:
@@ -606,6 +668,15 @@ def _plan(batch: Path, amendment: str | None, *, allow_empty: bool, release: Pat
             raise ValueError("The batch summary lacks a planned assignment.")
         latest, record = attempts.latest.batch, attempts.latest.record
         entries = (*attempts.prior, attempts.latest)
+        if amendment == RESULT_SUPPLEMENT and (
+            key in unfinished
+            or record["status"] != "failed"
+            or key not in affected
+            or not _result_overflow(latest, record)
+        ):
+            if key not in unfinished:
+                kept[record["status"]] += 1
+            continue
         if key in affected:
             # The new code reruns it from its first altered attempt; earlier failures still count.
             reason = "amendment_rerun"
@@ -657,6 +728,7 @@ def _plan(batch: Path, amendment: str | None, *, allow_empty: bool, release: Pat
         "source_case_count": len(spec["cases"]),
         "source_planned_assignments": len(pairs),
         "kept_final_statuses": dict(kept),
+        **({"supplement_only": True, "excluded_unfinished": len(unfinished)} if amendment == RESULT_SUPPLEMENT else {}),
         "rerun_reasons": dict(Counter(row["recovery_reason"] for row in rows)),
         "selected_case_count": len({row["case_id"] for row in rows}),
         "planned_assignments": len(rows),
@@ -772,6 +844,8 @@ def merge_rows(
     batch_name: str,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Replace each rerun assignment's source row with its row from the recovery batch."""
+    if plan.get("supplement_only") or (plan.get("code_amendment") or {}).get("id") == RESULT_SUPPLEMENT:
+        raise ValueError("Supplemental result-field repeats cannot replace primary study rows.")
     if len(current) != len(plan["assignments"]):
         raise ValueError("The recovery batch rows differ from its plan.")
     merged = dict(earlier)

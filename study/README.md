@@ -57,6 +57,8 @@ The physician's chart leaves out the rows that repeat the patient's story and th
 
 ## Emergency-v4
 
+In a comparison that adopts the result-field amendment, retain every terminal outcome from the original release. Record the release used for each batch. Report technical repeats of rejected result rows separately, outside the 27 conditions per case. [Result-field limits](EMERGENCY_V4.md)
+
 The same 27 conditions run with cited note items. Each heading grows with the relevant facts documented for that encounter. C1 uses the physician's visible dialogue and chart. C2 uses a cited brief and the chart. C3 uses the dialogue, a cited addendum and the chart. The physician reviews each item against its sources. Medication proposals, signatures and pharmacist concerns carry their own citations. The analysis plan is not yet written. [Design and execution checks](EMERGENCY_V4.md)
 
 The interview counts the physician's opening questions when checking for repeats. In MIMIC encounters the patient can report home medications once their reconciliation rows are released. A partially answered question remains unresolved when the patient also gives an allergy history. Opening-summary citations retain the source status and cutoff. In C2 the reviewing physician can cite the entire dictated brief. An edit that leaves the saved note identical retains its version and still needs explicit confirmation. In B3 the prescribing tool receives the physician's initial rationale with the proposed names and is asked to review that selection. Note review states that recorded diagnoses and codes are fixed at that step; a disagreement goes in the reason.

@@ -433,13 +433,31 @@ class Chains:
     def run_log(self, batch):
         return self.work / "logs" / f"{batch}_run.log"
 
-    def load_plan(self, *, executing=False):
+    def load_plan(self, *, executing=False, recovery=False, amendment=None):
         path = self.dir / "plan.json"
         if not path.is_file():
             raise ValueError(f"No chains {self.tag} under {self.work}; run prepare first.")
         plan = read_json(path)
         if executing and plan.get("release_root") and Path(plan["release_root"]).resolve() != REPOSITORY_ROOT:
-            raise ValueError("Run these chains from their prepared release directory.")
+            if not recovery:
+                raise ValueError("Run these chains from their prepared release directory.")
+            # The recovery CLI and its detached children must all use the same registered
+            # installation. The original deployment and per-part bindings stay in the plan.
+            from twinhospital.linked import study_registration as study
+            from twinhospital.linked.batch_recovery import AMENDMENTS, RESULT_SUPPLEMENT
+
+            pinned = read_json(self.dir / "state.json").get("study_amendments", {})
+            for name in pinned:
+                if name not in AMENDMENTS or name == RESULT_SUPPLEMENT or (amendment and name != amendment):
+                    continue
+                record, _ = study.pinned_amendment(path, name)
+                release = record["amendment_release"]
+                if release["release_root"] != str(REPOSITORY_ROOT):
+                    continue
+                actual = study.amendment_release_evidence(study.amendment_folder(path, name), record["plan_sha256"])
+                if release == actual:
+                    return plan
+            raise ValueError("Run recovery from the prepared release or its pinned amendment release.")
         return plan
 
     def environment(self, plan, spec=None, openhis=None):
@@ -630,7 +648,7 @@ class Chains:
 
     def tick(self):
         """Handle every part once, then reap finished children."""
-        plan = self.load_plan(executing=True)
+        plan = self.load_plan(executing=True, recovery=True)
         for spec in plan["parts"]:
             name = spec["part"]
             with self.locked_state() as state:
@@ -916,7 +934,7 @@ class Chains:
             self.deliver_pending()
 
     def watch(self, interval=60):
-        self.load_plan(executing=True)
+        self.load_plan(executing=True, recovery=True)
         try:
             self.seams.processes()
         except ValueError as error:
@@ -1243,10 +1261,12 @@ class Chains:
         return 0
 
     def release(self, names=(), everything=False, amendment=None):
-        self.load_plan(executing=True)
+        self.load_plan(executing=True, recovery=True, amendment=amendment)
         if amendment is not None:
-            from twinhospital.linked.batch_recovery import AMENDMENTS
+            from twinhospital.linked.batch_recovery import AMENDMENTS, RESULT_SUPPLEMENT
 
+            if amendment == RESULT_SUPPLEMENT:
+                raise ValueError("The result-field supplement cannot replace a primary study batch.")
             if amendment not in AMENDMENTS:
                 raise ValueError(f"Unknown amendment {amendment}; registered: " + ", ".join(sorted(AMENDMENTS)) + ".")
             if self.watcher_running():
@@ -1296,7 +1316,7 @@ class Chains:
         def note(message):
             print(f"{utc_now()} [{batch}] {message}".rstrip(), flush=True)
 
-        plan = self.load_plan(executing=True)
+        plan = self.load_plan(executing=True, recovery=bool(re.fullmatch(re.escape(self.tag) + r"_p\d+_r\d+", batch)))
         folder = self.work / batch
         config = folder / "run.local.json"
         if not re.fullmatch(re.escape(self.tag) + r"_p\d+(?:_r\d+)?", batch) or not config.is_file():

@@ -774,6 +774,14 @@ def test_amendment_release_only_runs_declared_recovery(server, tmp_path, monkeyp
     assert pinned == checksum and record["source_code_hashes"] == source
     assert sorted(record["changed_files"]) == sorted([*map(study.code_path, FILES), "docs/simulator.md"])
     assert study.read(s.plan.with_name("state.json"))["study_amendments"] == {AMENDMENT: checksum}
+    chain = batch_chains.Chains(s.plan.parent.name, s.work, echo=False)
+    monkeypatch.setattr(batch_chains, "REPOSITORY_ROOT", root)
+    assert chain.load_plan(executing=True, recovery=True, amendment=AMENDMENT) == study.read(s.plan)
+    assert chain.load_plan(executing=True, recovery=True) == study.read(s.plan)
+    with pytest.raises(ValueError, match="prepared release"):
+        chain.load_plan(executing=True)
+    with pytest.raises(ValueError, match="pinned amendment"):
+        chain.load_plan(executing=True, recovery=True, amendment="unregistered")
     amended = record["code_hashes"]
 
     def recovery(**declared):
