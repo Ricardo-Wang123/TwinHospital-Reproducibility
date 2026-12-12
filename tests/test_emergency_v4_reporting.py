@@ -8,7 +8,7 @@ from tests.support.cited_notes import CitedRole, run_cited
 from tests.support.encounters import RoleActors
 from twinhospital.handoff import ed_metrics, timeline
 from twinhospital.linked import document_fact_verification as audit
-from twinhospital.linked import v4_responses
+from twinhospital.linked import v4_field_audit, v4_responses
 
 
 class PartiallyAnswered(CitedRole):
@@ -44,7 +44,73 @@ def test_cited_receipt_survives_report_aggregation(encounter):
     summary = audit.batch_audit_summary([row, row], {run["config_id"]: profile})
     assert summary["intake"]["distinct_reports"] == 1
     assert summary["cited_notes"] == {"structurally_verified": 2, "clinical_support": "not_scored"}
+    assert summary["cited_field_review"] == {
+        "policy": v4_field_audit.POLICY,
+        "notes_reviewed": 2,
+        "notes_flagged": 0,
+        "measurement_items": 2,
+        "flag_counts": {},
+    }
     assert summary["soap_by_documentation"] == {}
+
+
+@pytest.mark.parametrize(
+    "change,code",
+    [
+        ("number", "measurement_value_review"),
+        ("unit", "measurement_unit_review"),
+        ("label", "measurement_label_review"),
+        ("omitted", "empty_vital_signs"),
+        ("unrelated", "no_direct_measurement_source"),
+        ("denial", "polarity_review"),
+    ],
+)
+def test_visible_citations_do_not_guarantee_faithful_fields(tmp_path, change, code):
+    class ChangedField(CitedRole):
+        def respond(self, observation):
+            reply = super().respond(observation)
+            if observation["action"] == "document":
+                content = reply["content"]
+                vitals = content["Objective"]["Vital Signs"]
+                if change == "omitted":
+                    vitals.clear()
+                elif change == "denial":
+                    content["Subjective"]["History of Present Illness"] = [
+                        {"kind": "denial", "text": "The patient reports a cough.", "cites": ["F1"]}
+                    ]
+                else:
+                    vitals[0].update(
+                        {
+                            "number": {"value": "140"},
+                            "unit": {"unit": "mmol/L"},
+                            "label": {"name": "Temperature"},
+                            "unrelated": {"cites": ["F1"]},
+                        }[change]
+                    )
+            return reply
+
+    run, _, _ = run_cited(tmp_path, actors=RoleActors(ChangedField))
+    audits = audit.verified_audits(run, policy=audit.POLICY, assisted=True)
+    assert audits["cited_note_verification"]["clinical_support"] == "not_scored"
+    review = audits["cited_field_review"]
+    assert [f["code"] for f in review["flags"]] == [code]
+    assert v4_field_audit.summary([review])["flag_counts"] == {code: 1}
+
+
+def test_result_matches_one_cited_record_and_numeric_formatting_is_ignored(encounter):
+    run = deepcopy(encounter[0])
+    items = run["artifacts"]["attested_note"]["content"]["items"]
+    items["Objective"]["Vital Signs"][0]["value"] = "104.00"
+    items["Subjective"]["History of Present Illness"] = [
+        {"id": "S2", "text": "The patient reports no cough.", "kind": "denial"}
+    ]
+    result = {"id": "O2", "test": "Lactate", "value": "1", "unit": "mmol/L", "finding": "", "cites": ["R1", "R3"]}
+    items["Objective"]["Results"] = [result]
+    assert v4_field_audit.review(run)["flags"] == []
+    result["value"] = "104"
+    assert v4_field_audit.review(run)["flags"] == [{"item_id": "O2", "code": "measurement_value_review"}]
+    result["value"] = ""
+    assert v4_field_audit.review(run)["flags"] == [{"item_id": "O2", "code": "empty_result"}]
 
 
 def test_typed_edits_reach_workload_and_report(encounter):

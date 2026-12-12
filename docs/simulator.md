@@ -283,7 +283,7 @@ uv run twinhospital-run --config "$RUN" run --execute
 uv run twinhospital-run --config "$RUN" status
 ```
 
-The private `run.json` holds each author's table beside its call, each note version and the signed medication and review records. Citations are part of the v4 contracts. The verification flag also retains the assisted intake receipt and checks the locked native note. The report counts distinct assisted intake receipts and labels completed cited-note checks `structurally_verified`. The clinical support score is pending. [V4 fields and checks](../study/EMERGENCY_V4.md)
+The private `run.json` holds each author's table beside its call, each note version and the signed medication and review records. Citations are part of the v4 contracts. The verification flag also retains the assisted intake receipt and checks the locked native note. The report counts distinct assisted intake receipts and labels completed cited-note checks `structurally_verified`. Inspect `cited_field_review` for measurement and narrative discrepancies. Clinical support remains unscored. [V4 fields and checks](../study/EMERGENCY_V4.md) · [Report denominators](../results/README.md)
 
 ### Registered emergency-v4 comparison
 
@@ -333,7 +333,9 @@ uv run python -m "$A" analyze --rows REPORT/assignments.private.json --summary R
 
 ### Ward replay
 
-`twinhospital.tools.ward_replay` animates one case through its 27 final runs on a schematic ED floor. It shows who acts at each step, what each hand-off carries and which OpenHIS writes were read back. Choose a case whose 27 final runs all completed.
+Open [page.html](../src/twinhospital/tools/ward_replay/page.html) directly from the checkout for an offline fictional walkthrough. It loads the adjacent assets and `demo.js`. The events, destinations, returns and pharmacy examples are illustrative. They are not study results.
+
+`twinhospital.tools.ward_replay` exports one case through its 27 final runs. Choose a case whose 27 clinical visits all completed.
 
 ```sh
 W=twinhospital.tools.ward_replay
@@ -343,7 +345,12 @@ uv run python -m "$W" render --events replay-events.private.json --output privat
 
 - `events` keeps role actions and decisions, OpenHIS operations with their readback flags, visit markers and the disposition category. For each pharmacist return, the event card compares the exact catalogue names in the returned version and the doctor's next signed version. It lists additions and removals or reports that the names match. Older event files without this comparison show a missing-data message. Regenerate them with `events` to include the changes.
 - `render` refuses a flow that misses or repeats a visit stage, runs its stages out of order or has an OpenHIS write that was not read back. `--record-page URL` links each step to `URL#flow/WORKFLOW/STAGE`.
-- The page is one self-contained file that makes no network requests. It is derived from the runs, so keep it in the authorized environment and never publish it.
+- The page opens on the full floor. Use **跟随** to follow the active room and **全部标注** to show more labels. Staff positions, equipment and paths illustrate the workflow. **推断账号** marks the expected session. **核验账号** requires v4 write evidence. Registration uses the cashier session. The dispensing pharmacist submits the preparation slip naming a separate preparer.
+- The OpenHIS ledger excludes the simulator queue and intake handoffs, including in older v3 exports. A v4 record claiming completed dispensing must pass both the account and two-person dispensing checks. It adds settlement, preparation, issue and a final read. A disabled or incomplete pharmacy stage is labelled at clinical closure. It does not change that outcome.
+- For v4, keep each run under the batch directory named in the selection. When that batch contains `fulfilment.private.sqlite`, extraction checks the signed closure before applying an eligible backfill and marks it **事后补做**. A copied run without its batch or database shows only the original visit.
+- The selectors use study order (A consultation, B documentation, C prescribing). Changing workflows first matches the same actor and action within the stage, up to the last available occurrence. If there is no match, it uses relative progress through the stage. The role timeline shows one mark per event in log order. Its spacing does not measure elapsed time.
+- Use **时间轨** to inspect the timeline without losing the current step. Click a mark to return to the floor. A fragment such as `#A3-B2-C1/return` opens the first pharmacist return, or step one if there is none. Numeric steps start at one.
+- The export embeds the assets and data, removes the fictional example and pins the script hash. It makes no network requests. Keep the exported file in the authorized environment and never publish it or copy it into the source directory.
 
 ### Run a comparison as recovery chains
 

@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 
-from twinhospital.linked import chart_projection, emergency
+from twinhospital.linked import chart_projection, emergency, v4_field_audit
 from twinhospital.linked.contracts import digest
 from twinhospital.linked.intake import _fact_text, intake_summary
 
@@ -355,6 +355,7 @@ def verified_audits(run, *, policy, assisted):
             raise ValueError("The cited note differs from its trace or locked readback.")
         return {
             **intake_audit,
+            "cited_field_review": v4_field_audit.review(run),
             "cited_note_verification": {
                 "locked_readback": "verified",
                 "citations": "structurally_verified",
@@ -400,6 +401,8 @@ def batch_audit_summary(rows, profiles):
     """Count each frozen intake report once; keep draft and signed SOAP evidence separate."""
     reports = {}
     notes = {}
+    cited = 0
+    reviews = []
     for row in rows:
         status = row.get("document_verification_status")
         if "intake_fact_verification" in row and (
@@ -410,6 +413,9 @@ def batch_audit_summary(rows, profiles):
         if status not in {"verified", "structurally_verified"}:
             continue
         if "cited_note_verification" in row:
+            cited += 1
+            if "cited_field_review" in row:
+                reviews.append(row["cited_field_review"])
             continue
         condition = profiles[row["config_id"]]["conditions"]["documentation"]["workflow"]
         notes.setdefault(condition, []).append(row["soap_fact_verification"])
@@ -417,8 +423,11 @@ def batch_audit_summary(rows, profiles):
         # Every planned assignment appears; a run that never reached the audit is 'not_audited'.
         "planned": len(rows),
         **(
-            {"cited_notes": {"structurally_verified": cited, "clinical_support": "not_scored"}}
-            if (cited := sum("cited_note_verification" in r for r in rows))
+            {
+                "cited_notes": {"structurally_verified": cited, "clinical_support": "not_scored"},
+                "cited_field_review": v4_field_audit.summary(reviews),
+            }
+            if cited
             else {}
         ),
         "status_counts": dict(Counter(row.get("document_verification_status", "not_audited") for row in rows)),

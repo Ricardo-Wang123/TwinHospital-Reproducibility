@@ -422,7 +422,12 @@ def fulfilment_table(rows):
             groups[result["design"], result["pharmacy_npc"]].append(result)
     table = []
     for (design, enabled), group in sorted(groups.items()):
-        completed = sum(r["status"] == "completed" for r in group)
+        completed_rows = [r for r in group if r["status"] == "completed"]
+        completed = len(completed_rows)
+        # A verified dispense can coexist with missing or mismatched login evidence.
+        accounts = [(r.get("checks") or {}).get("writes_use_designated_accounts") for r in completed_rows]
+        verified = sum(value is True for value in accounts)
+        failed = sum(value is False for value in accounts)
         table.append(
             {
                 "design": design,
@@ -430,6 +435,10 @@ def fulfilment_table(rows):
                 "closed_encounters": len(group),
                 "completed": completed,
                 "completed_share": completed / len(group),
+                "completed_with_verified_accounts": verified,
+                "completed_with_failed_account_check": failed,
+                "completed_without_account_check": completed - verified - failed,
+                "verified_account_share_among_completed": verified / completed if completed else None,
                 "disabled": sum(r["status"] == "disabled" for r in group),
                 "not_completed_reasons": dict(Counter(r["reason"] for r in group if r["status"] == "not_completed")),
                 "result_sources": dict(Counter(r["source"] for r in group)),

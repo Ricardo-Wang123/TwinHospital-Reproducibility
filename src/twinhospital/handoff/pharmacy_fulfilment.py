@@ -21,12 +21,14 @@ from twinhospital.linked.protocol_his import PaperProtocolPort
 FILENAME = "fulfilment.private.sqlite"
 
 
-def stored_results(batch):
+def stored_results(batch, *, run_id=None):
     path = Path(batch) / FILENAME
     if not path.is_file():
         return {}
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        return {key: json.loads(value) for key, value in db.execute("SELECT run_id, result FROM fulfilment")}
+        query = "SELECT run_id, result FROM fulfilment"
+        rows = db.execute(query) if run_id is None else db.execute(query + " WHERE run_id = ?", (run_id,))
+        return {key: json.loads(value) for key, value in rows}
 
 
 def effective(run, stored):
@@ -162,12 +164,19 @@ def fulfil_batch(cfg):
     return counts
 
 
-def report_result(run, spec, stored):
+def effective_trace(run, stored):
+    """Use the same closure-bound pharmacy attempt in reports and ward replays."""
     result, source = effective(run, stored)
-    trace = run
     if source == "after_the_fact":
         (closed,) = (i for i, e in enumerate(run["events"]) if e["event"] == "ed_encounter_closed")
-        trace = {**run, "fulfilment": result, "events": run["events"][: closed + 1] + stored[run["run_id"]]["events"]}
+        events = run["events"][: closed + 1] + stored[run["run_id"]]["events"]
+        return {**run, "fulfilment": result, "events": events}, source
+    return run, source
+
+
+def report_result(run, spec, stored):
+    trace, source = effective_trace(run, stored)
+    result = trace.get("fulfilment") or {"status": "disabled"}
     checks = v4_checks.pharmacy_checks(trace)
     status, reason = result["status"], result.get("reason")
     if status == "completed" and checks.get("pharmacy_two_person_dispense") is not True:

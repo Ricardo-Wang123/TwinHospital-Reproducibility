@@ -5,6 +5,7 @@ import hashlib
 import itertools
 import json
 import re
+from importlib import resources
 
 import pytest
 
@@ -105,6 +106,7 @@ def test_events_follow_one_case_through_the_27_workflows(tmp_path):
     flow = data["flows"]["A3-B2-C1"]
     acts = [event["act"] for event in flow]
     assert acts[:4] == ["registration.create", "queue.enter", "shared_intake_prepared", "encounter.begin_consultation"]
+    assert flow[1]["kind"] == "runtime" and flow[1]["verified"]
     assert acts.count("ask") == 1 and "chart.lookup" not in acts and "model_call_budget" not in acts
     assert [event["decision"] for event in flow if event["act"] == "review_medication_names"] == ["return", "approve"]
     assert {event["who"] for event in flow if event["act"] == "draft"} == {"scribe"}
@@ -137,6 +139,45 @@ def test_unlinked_signed_version_is_not_compared():
         ward_replay.run_events(run)
 
 
+def test_receipt_sources_and_legacy_extracts():
+    run, _ = run_record((2, 1, 1))
+    for i, op in enumerate(("handoff.save", "handoff.read"), 2):
+        run["events"].insert(i, {"event": "business_request_outcome", "operation": op, "readback_verified": True})
+    for i, event in enumerate(run["events"], 1):
+        event["sequence"] = i
+    flow = ward_replay.run_events(run)
+    assert [e["act"] for e in flow if e["kind"] == "runtime"] == ["queue.enter", "handoff.save", "handoff.read"]
+    for e in flow:
+        if e["kind"] == "runtime":
+            e.update(kind="his", who="his")
+    ward_replay.check_flow("A2-B1-C1", flow)
+    run["events"][0]["native_effect"] = False
+    with pytest.raises(ValueError, match="native effect"):
+        ward_replay.run_events(run)
+
+
+def test_dispensing_requires_both_pharmacy_checks_and_does_not_change_closure(tmp_path):
+    from tests.test_pharmacy_fulfilment import Pharmacy, visit
+
+    run, _, _ = visit(tmp_path, Pharmacy(tmp_path / "native"))
+    flow = ward_replay.run_events(run)
+    ward_replay.check_flow("A1-B1-C1", flow)
+    assert tuple(e["act"] for e in flow[-4:]) == ward_replay.PHARMACY
+    assert flow[0]["verified_account"] == "cashier"
+    assert flow[-3]["verified_account"] == "pharmacist"
+    assert "verified_account" not in flow[-1]
+    with pytest.raises(ValueError, match="does not close"):
+        ward_replay.check_flow("A1-B1-C1", flow[:-1])
+    run["fulfilment"]["write_accounts"] = {}
+    with pytest.raises(ValueError, match="account evidence"):
+        ward_replay.run_events(run)
+    run["fulfilment"]["status"] = "not_completed"
+    closed = ward_replay.run_events(run)
+    ward_replay.check_flow("A1-B1-C1", closed)
+    assert closed[-1]["act"] == "ed_encounter_closed"
+    assert closed[-1]["verified"] and closed[-1]["fulfilment"] == "not_completed"
+
+
 def test_events_need_27_completed_runs_of_the_case(tmp_path):
     chosen = selection(tmp_path)
     chosen["final"][0]["status"] = "failed"
@@ -163,6 +204,9 @@ def rename(flow, old, new):
         (lambda flow: swap(flow, "consultation.save", "soa_note_confirmed"), "out of order"),
         (lambda flow: rename(flow, "order.attest", "order.save"), "does not close"),
         (lambda flow: rename(flow, "draft", "ask"), "continues after the diagnosis"),
+        (lambda flow: next(e for e in flow if e["act"] == "queue.enter").pop("verified"), "runtime operation"),
+        (lambda flow: next(e for e in flow if e["act"] == "order.save").update(kind="marker"), "not read back"),
+        (lambda flow: next(e for e in flow if e["act"] == "review_medication_names").pop("decision"), "approval"),
         (lambda flow: next(event for event in flow if event["act"] == "note.save").pop("verified"), "not read back"),
     ],
 )
@@ -185,7 +229,14 @@ def test_page_embeds_the_events_under_its_script_hash(tmp_path):
     assert f"script-src 'sha256-{digest}'" in page
     assert json.loads(embedded.group(1)) == {**data, "recordPage": "record.html"}
     assert "Fictional B <5" not in page and r"Fictional B \u003c5" in embedded.group(1)
-    assert 'src="data:image/webp;base64,' in page and "connect-src 'none'" in page
+    assert "connect-src 'none'" in page
+    assert "demo.js" not in page and "<script src=" not in page and "<link " not in page
+    assert "'self'" not in page and "img-src data:" in page
+    embedded_art = re.findall(r'data:image/webp;base64,([^"]+)', page)
+    assets = resources.files(ward_replay)
+    assert {base64.b64decode(image, validate=True) for image in embedded_art} == {
+        assets.joinpath(name).read_bytes() for name in ("floor.webp", "floor_night.webp", "people.webp", "sprites.webp")
+    }
     assert not re.search(r"__[A-Z]+__", page)
     assert '"recordPage":null' in ward_replay.render(data)
 

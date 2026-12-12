@@ -21,7 +21,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from twinhospital.linked import scenario_design
+from twinhospital.linked import emergency, scenario_design
 
 # Plan letter and code task of each factor, in visit order.
 TASKS = (("A", "preconsult"), ("B", "documentation"), ("C", "prescription"))
@@ -37,10 +37,12 @@ ACTIONS = frozenset(
     """.split()
 )
 DECISIONS = frozenset("approve return accept revise reject edit correct finalize".split())
-# OpenHIS operations the page draws; each must have been read back.
+# Runtime receipts are verified separately and must never count as native writes.
+RUNTIME = frozenset({"queue.enter", "handoff.save", "handoff.read"})
+PHARMACY = ("charge.settle", "dispense.prepare", "dispense.issue", "dispense.read")
 WRITES = frozenset(
     """
-    registration.create queue.enter encounter.begin_consultation handoff.save handoff.read consultation.save
+    registration.create encounter.begin_consultation consultation.save
     note.save note.revise order.save order.attest encounter.record_disposition note.attest
     """.split()
 )
@@ -85,6 +87,19 @@ def prescription_change(version: int, before: list[str], after: list[str]) -> di
 
 def run_events(run: Mapping[str, Any]) -> list[Event]:
     """The replay events of one run record, in log order."""
+    pharmacy = (run.get("fulfilment") or {}).get("status")
+    accounts: Mapping[str, str] = {}
+    if pharmacy == "completed" or (run.get("fulfilment") or {}).get("write_accounts"):
+        from twinhospital.linked import v4_checks
+        from twinhospital.linked.native_accounts import WRITE_ACCOUNTS
+
+        checks = v4_checks.pharmacy_checks(run)
+        if pharmacy == "completed" and not (
+            checks.get("pharmacy_two_person_dispense") and checks.get("writes_use_designated_accounts")
+        ):
+            raise ValueError("Cannot replay completed dispensing without verified lines and account evidence.")
+        if checks.get("writes_use_designated_accounts"):
+            accounts = WRITE_ACCOUNTS
     calls = {call["sequence"]: call for call in run["calls"]}
     versions = (run.get("artifacts") or {}).get("medication_name_versions", ())
     changes = {}
@@ -122,14 +137,34 @@ def run_events(run: Mapping[str, Any]) -> list[Event]:
                 if (call["role"], action, decision) != ("pharmacist", "review_medication_names", "return"):
                     raise ValueError("The signed prescription does not match its pharmacist return event.")
                 event["prescription_change"] = changes[record["call_sequence"]]
-        elif name == "business_request_outcome" and record.get("operation") in WRITES:
-            event = {"seq": int(record["sequence"]), "who": "his", "act": record["operation"], "kind": "his"}
+        elif name == "business_request_outcome":
+            operation = record["operation"]
+            if operation in PHARMACY:
+                # Only the verified attempt is shown. The v4 check above reconciles transport retries.
+                if pharmacy != "completed" or record.get("readback_verified") is not True:
+                    continue
+            elif operation not in WRITES and operation not in RUNTIME:
+                continue
+            local = operation in RUNTIME
+            native_write = not local and operation != "dispense.read"
+            if native_write and "native_effect" in record and record["native_effect"] is not True:
+                raise ValueError(f"Unexpected native effect for {operation}.")
+            event = {
+                "seq": int(record["sequence"]),
+                "who": "system" if local else "his",
+                "act": operation,
+                "kind": "runtime" if local else "his",
+            }
+            if operation in accounts:
+                event["verified_account"] = accounts[operation]
             if record.get("readback_verified") is True:
                 event["verified"] = True
         elif name in MARKERS:
             event = {"seq": int(record["sequence"]), "who": MARKERS[name], "act": name, "kind": "marker"}
             if name == "ed_encounter_closed" and run.get("native_complete") is True:
                 event["verified"] = True
+                if pharmacy in ("disabled", "not_completed"):
+                    event["fulfilment"] = pharmacy
             if name == "ed_results_released":
                 event["wave"] = record.get("stage") if record.get("stage") in ("presentation", "reassessment") else ""
             if name == "shared_intake_prepared":
@@ -153,12 +188,26 @@ def check_flow(key: str, events: Sequence[Event]) -> None:
     reviews = [i for i, act in enumerate(acts) if act == "review_medication_names"]
     if not 0 < ends[0] < ends[1] < ends[2] < ends[3] or not reviews or reviews[0] < ends[2]:
         raise ValueError(f"{key}: the visit stages are out of order.")
-    if tuple(acts[reviews[-1] + 1 :]) != CLOSING:
+    tail = tuple(acts[reviews[-1] + 1 :])
+    if tail not in (CLOSING, CLOSING + PHARMACY):
         raise ValueError(f"{key}: the visit does not close after the last pharmacist review.")
+    if any(act in PHARMACY for act in acts[: reviews[-1]]):
+        raise ValueError(f"{key}: dispensing starts before closure.")
+    if events[reviews[-1]].get("decision") != "approve":
+        raise ValueError(f"{key}: no final pharmacist approval.")
     if {"ask", "answer"} & set(acts[ends[1] + 1 :]):
         raise ValueError(f"{key}: the interview continues after the diagnosis.")
-    if any(event["kind"] == "his" and event.get("verified") is not True for event in events):
-        raise ValueError(f"{key}: an OpenHIS operation was not read back.")
+    for event in events:
+        act, kind = event["act"], event["kind"]
+        # Legacy v3 extracts labelled gateway receipts as "his". The viewer normalizes them by operation.
+        if act in RUNTIME:
+            if kind not in ("his", "runtime") or event.get("verified") is not True:
+                raise ValueError(f"{key}: a runtime operation was not read back.")
+        elif act in WRITES or act in PHARMACY:
+            if kind != "his" or event.get("verified") is not True:
+                raise ValueError(f"{key}: an OpenHIS operation was not read back.")
+        elif kind in ("his", "runtime"):
+            raise ValueError(f"{key}: unknown operation {act}.")
 
 
 def check_flows(flows: Mapping[str, Sequence[Event]]) -> None:
@@ -166,6 +215,27 @@ def check_flows(flows: Mapping[str, Sequence[Event]]) -> None:
         raise ValueError("The replay needs one completed run under each of the 27 workflows.")
     for key in FLOWS:
         check_flow(key, flows[key])
+
+
+def selected_events(entry: Mapping[str, Any], run: dict[str, Any]) -> list[Event]:
+    """Consult only the selected v4 batch's own local pharmacy record, when available."""
+    if entry.get("run_id") and entry["run_id"] != run.get("run_id"):
+        raise ValueError("The run identifier differs from the selection.")
+    if run.get("scenario_design") != emergency.DESIGN_V4 or not entry.get("batch"):
+        return run_events(run)
+    batch = next((p for p in Path(entry["path"]).parents if p.name == entry["batch"]), None)
+    if batch is None:
+        return run_events(run)
+    from twinhospital.handoff import pharmacy_fulfilment
+
+    stored = pharmacy_fulfilment.stored_results(batch, run_id=run["run_id"])
+    trace, source = pharmacy_fulfilment.effective_trace(run, stored)
+    events = run_events(trace)
+    if source == "after_the_fact":
+        for event in events:
+            if event["act"] == "ed_encounter_closed" or event["act"] in PHARMACY:
+                event["fulfilment_source"] = source
+    return events
 
 
 def replay_events(selection: Mapping[str, Any], case_id: str) -> dict[str, Any]:
@@ -186,7 +256,7 @@ def replay_events(selection: Mapping[str, Any], case_id: str) -> dict[str, Any]:
             raise ValueError(f"{key}: the run record names other conditions than the selection.")
         if key in flows:
             raise ValueError(f"{key} appears twice for this case.")
-        flows[key] = run_events(run)
+        flows[key] = selected_events(entry, run)
         code = ((run.get("artifacts") or {}).get("ed_disposition") or {}).get("code")
         if code:
             disposition[key] = code
@@ -212,22 +282,29 @@ def render(data: Mapping[str, Any], record_page: str | None = None) -> str:
     script, style, page = _asset("page.js"), _asset("page.css"), _asset("page.html")
     if "</script" in script.lower() or "</style" in style.lower():
         raise ValueError("A page asset closes its own element.")
-    floor = base64.b64encode(resources.files(__name__).joinpath("floor.webp").read_bytes()).decode()
-    floor_night = base64.b64encode(resources.files(__name__).joinpath("floor_night.webp").read_bytes()).decode()
-    sprites = base64.b64encode(resources.files(__name__).joinpath("sprites.webp").read_bytes()).decode()
+
+    def image_url(name: str) -> str:
+        image = resources.files(__name__).joinpath(name).read_bytes()
+        return "data:image/webp;base64," + base64.b64encode(image).decode()
+
+    # The checked-in page is a runnable fictional example. Replace its local assets and demo
+    # in one pass so that neither user-supplied text nor the inlined script is templated again.
+    digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode()
+    data_tag = '<script type="application/json" id="data">'
     values = {
-        "SHA": base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode(),
-        "SPRITES": "data:image/webp;base64," + sprites,
-        "STYLE": style,
-        "FLOOR": "data:image/webp;base64," + floor,
-        "FLOORNIGHT": "data:image/webp;base64," + floor_night,
-        "DATA": payload,
-        "SCRIPT": script,
+        "script-src 'self'": f"script-src 'sha256-{digest}'",
+        "style-src 'self' 'unsafe-inline'": "style-src 'unsafe-inline'",
+        "img-src 'self'": "img-src data:",
+        '<link rel="stylesheet" href="page.css">': f"<style>{style}</style>",
+        data_tag + "</script>": data_tag + payload + "</script>",
+        '<script src="demo.js"></script>': "",
+        '<script src="page.js"></script>': f"<script>{script}</script>",
     }
-    tokens = re.findall(r"__([A-Z]+)__", page)
-    if sorted(tokens) != sorted(values):
-        raise ValueError("The page template needs each placeholder once.")
-    return re.sub(r"__([A-Z]+)__", lambda match: values[match.group(1)], page)
+    for name in ("floor.webp", "floor_night.webp", "sprites.webp", "people.webp"):
+        values[f'"{name}"'] = f'"{image_url(name)}"'
+    if any(page.count(token) != 1 for token in values):
+        raise ValueError("The page needs each local asset and policy directive once.")
+    return re.sub("|".join(map(re.escape, values)), lambda match: values[match.group()], page)
 
 
 def write_private(path: Path, text: str) -> None:

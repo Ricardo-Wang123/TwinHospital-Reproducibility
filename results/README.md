@@ -18,6 +18,8 @@ The closure denominator includes incomplete assignments. Historical agreement me
 
 The separate `fulfilment` table gives counts, completed share, failure reasons and the number of results taken in-run, after the fact or absent in an older record. The per-assignment report names the source. A verified backfill counts under the original switch setting. The 27 clinical workflow contrasts end at note lock.
 
+Within completed dispensing, the table counts verified accounts, failed account checks (including missing evidence) and absent check results separately. `verified_account_share_among_completed` divides the first count by completed dispensing and is undefined when none completed. Each assignment's `write_account_details` distinguishes authenticated sessions from exposed authorship and dispensing fields. An account check can fail even if all dispensed lines agree.
+
 With `--medication-names-only`, the configuration of the current ED study, `uv run twinhospital-run --config RUN report` writes the name-based report (`src/twinhospital/handoff/medication_name_results.py`). It covers closure, name and ingredient agreement, the initial diagnosis group, disposition agreement, pharmacy returns, process counts, action counts, elapsed intervals from registration through consultation, first signature and approval to note lock, and document verification.
 
 **`emergency-v3` runs.** The report uses the SOAP decision order.
@@ -71,6 +73,10 @@ uv run twinhospital-run --config "$RUN" report --reference "$ED_COHORT/reference
 ```
 
 The v4 report verifies assisted intake receipts by hash and counts a shared receipt once per case. A cited note that passes trace and locked-readback checks is labelled `structurally_verified`, with clinical support marked `not_scored`. The unchanged-draft indicator compares the typed items, including their citations, and the rendered text.
+
+The separate [v4 field review](../src/twinhospital/linked/v4_field_audit.py) runs at report time. It compares each nonempty measurement in the locked vital signs and results with directly cited structured records visible at final physician review. A match needs a label (full or suffix), unit and value from one record. Equivalent decimal spellings agree. Unit conversions, aliases and indirect sources can require review. Other flags cover an empty vital signs section with visible measurements, a result without a value or finding, and explicit English reports or denials inconsistent with the history item's type.
+
+`cited_field_review` reports notes reviewed, notes with at least one flag, measurement items and flag counts by reason. An item gets at most one measurement flag. Each flag identifies an item or heading in the private report. These counts screen for review. They do not measure clinical correctness, completeness, timing or entailment, and do not affect the run outcome or the registered v3 scores.
 
 Timeline v1.4 reads each typed note by its items and replays the physician's edits against the displayed version. The action records the number of requested edits and displayed citations. Citation inspection and deletion have no separately calibrated time cost. The evidence and review tables are additional views of the same clinical inputs. Its outcome analysis is pending. The scoring rules above describe the v3 study. [V4 trace fields](../study/EMERGENCY_V4.md)
 

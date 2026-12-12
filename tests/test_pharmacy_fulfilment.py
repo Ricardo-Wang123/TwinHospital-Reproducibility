@@ -199,6 +199,8 @@ def test_candidate_identity_and_native_business_gates(tmp_path):
 
 
 def test_backfill_preserves_original_record_and_reports_source(tmp_path, monkeypatch):
+    from twinhospital.tools import ward_replay
+
     batch = tmp_path / "fict"
     label = next(iter(profiles_v3()))
     root = batch / "example" / label
@@ -247,7 +249,39 @@ def test_backfill_preserves_original_record_and_reports_source(tmp_path, monkeyp
     [group] = fulfilment_table([{"fulfilment": row}])
     assert group["closed_encounters"] == 1 and group["completed_share"] == 1
     assert group["result_sources"] == {"after_the_fact": 1}
+    entry = {"run_id": run["run_id"], "batch": batch.name, "path": str(file)}
+    flow = ward_replay.selected_events(entry, run)
+    ward_replay.check_flow("A1-B1-C1", flow)
+    assert tuple(e["act"] for e in flow[-4:]) == ward_replay.PHARMACY
+    assert all(e["fulfilment_source"] == "after_the_fact" for e in flow[-5:])
+    assert ward_replay.selected_events({**entry, "batch": "other"}, run)[-1]["fulfilment"] == "disabled"
+    with pytest.raises(ValueError, match="identifier"):
+        ward_replay.selected_events({**entry, "run_id": "other"}, run)
+    altered = deepcopy(run)
+    altered["artifacts"]["ed_closure"]["order_id"] = "another"
+    with pytest.raises(ValueError, match="another signed closure"):
+        ward_replay.selected_events(entry, altered)
+    assert run["fulfilment"]["status"] == "disabled"
     assert json.loads(file.read_bytes())["fulfilment"]["status"] == "disabled"
+
+
+def test_dispense_completion_and_account_proof_are_separate(tmp_path):
+    pharmacy = Pharmacy(tmp_path / "native")
+    run, _, _ = visit(tmp_path, pharmacy)
+    original = backlog.report_result(run, {}, {})
+    changed = deepcopy(run)
+    changed["fulfilment"]["write_accounts"] = {}
+    missing = backlog.report_result(changed, {}, {})
+    assert missing["status"] == "completed" and missing["checks"]["writes_use_designated_accounts"] is False
+    changed["fulfilment"]["lines"] = []
+    incomplete = backlog.report_result(changed, {}, {})
+    [table] = fulfilment_table([{"fulfilment": r} for r in (original, missing, {**missing, "checks": {}}, incomplete)])
+    assert table["completed"] == 3 and table["closed_encounters"] == 4
+    assert table["completed_with_verified_accounts"] == 1
+    assert table["completed_with_failed_account_check"] == 1
+    assert table["completed_without_account_check"] == 1
+    assert table["verified_account_share_among_completed"] == 1 / 3
+    assert fulfilment_table([{"fulfilment": incomplete}])[0]["verified_account_share_among_completed"] is None
 
 
 def test_refusal_table_distinguishes_native_evidence_from_bridge_decisions(tmp_path, monkeypatch):
@@ -266,6 +300,7 @@ def test_refusal_table_distinguishes_native_evidence_from_bridge_decisions(tmp_p
         role = "doctor" if action == "edit_locked_note" else "pharmacy_npc"
         result = execution.perform("refusal.probe", {"action": action}, role)
         assert result["observed"] == result["expected"] == "refused" and result["layer"] == "openhis"
+        assert result["evidence_kind"] == "application_rejection"
         assert result["message"]
         assert execution.perform("refusal.probe", {"action": action}, role) == result
     assert not pharmacy.writes
@@ -286,12 +321,16 @@ def test_refusal_table_distinguishes_native_evidence_from_bridge_decisions(tmp_p
     }
     rows = refusals.observed_account_rows(source, project)
     assert rows["cashier_signs_order"]["expected"] == "unknown"
+    assert rows["cashier_signs_order"]["evidence_kind"] == "imported_observation"
+    source["observations"][0]["message"] = "HTTP 404 on /fixture"
+    assert refusals.observed_account_rows(source, project)[refusals.CROSS_ACCOUNT[0]]["observed"] == "inconclusive"
     source["observations"][1]["readback_verified"] = False
     with pytest.raises(ValueError, match="evidence"):
         refusals.observed_account_rows(source, project)
 
 
-def test_refusal_probe_records_an_http_400_refusal(tmp_path, monkeypatch):
+@pytest.mark.parametrize("code", [400, 403, 404, 429])
+def test_refusal_probe_separates_http_errors_from_business_decisions(tmp_path, monkeypatch, code):
     from tests.support import pharmacy as support
 
     original = support.Client.post
@@ -300,7 +339,7 @@ def test_refusal_probe_records_an_http_400_refusal(tmp_path, monkeypatch):
         try:
             return original(self, path, payload)
         except NativeRejected:
-            raise NativeError("HTTP 400 on " + path) from None
+            raise NativeError(f"HTTP {code} on " + path) from None
 
     monkeypatch.setattr(support.Client, "post", post)
     pharmacy = Pharmacy(tmp_path / "native")
@@ -308,7 +347,13 @@ def test_refusal_probe_records_an_http_400_refusal(tmp_path, monkeypatch):
     probe = refusals.BusinessProbes(pharmacy.native, run, emergency.receipt(run, "order.attest")["readback"], "admin")
     execution = _Execution.for_closed_pharmacy(run, probe)
     result = execution.perform("refusal.probe", {"action": "pharmacist_names_self"}, "pharmacy_npc")
-    assert result["observed"] == "refused" and result["message"].startswith("HTTP 400")
+    assert result["message"].startswith(f"HTTP {code}")
+    assert result["observed"] == ("refused" if code == 400 else "inconclusive")
+    assert result["evidence_kind"] == ("http_rejection" if code == 400 else "http_error")
+    assert refusals.native_refusal(NativeError(result["message"])) is (code == 400)
+    assert execution.perform("refusal.probe", {"action": "pharmacist_names_self"}, "pharmacy_npc") == result
+    legacy = {"data": {"observed": "refused", "message": result["message"]}}
+    assert refusals._cached_receipt(legacy)["data"]["observed"] == result["observed"]
     assert not pharmacy.writes
     assert not refusals.native_refusal(NativeError("HTTP 500 on /x"))
     assert not refusals.native_refusal(NativeUnauthorized("/x"))

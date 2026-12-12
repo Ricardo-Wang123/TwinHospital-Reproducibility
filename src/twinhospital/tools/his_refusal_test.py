@@ -50,14 +50,36 @@ def require_test_project(project):
 
 
 def native_refusal(exc):
-    """A definite OpenHIS refusal: a success=false body, or an HTTP 4xx status other than 401."""
-    return isinstance(exc, NativeRejected) or (
-        type(exc) is NativeError and re.match(r"HTTP 4\d\d on ", str(exc)) is not None
-    )
+    """Only an application rejection or the historical HTTP 400 observation counts as refused."""
+    return isinstance(exc, NativeRejected) or (type(exc) is NativeError and _http_observation(str(exc))[0] == "refused")
 
 
-def row(action, expected, observed, layer, message):
-    return {"action": action, "expected": expected, "observed": observed, "layer": layer, "message": message}
+def row(action, expected, observed, layer, message, evidence_kind="bridge_decision"):
+    return {
+        "action": action,
+        "expected": expected,
+        "observed": observed,
+        "layer": layer,
+        "message": message,
+        "evidence_kind": evidence_kind,
+    }
+
+
+def _http_observation(message):
+    if message.startswith("HTTP 400 on "):
+        return "refused", "http_rejection"
+    return "inconclusive", "http_error"
+
+
+def _cached_receipt(receipt):
+    """Read legacy receipts conservatively without repeating a write."""
+    data = receipt["data"]
+    if "evidence_kind" in data:
+        return receipt
+    decision, kind = data["observed"], "legacy_observation"
+    if decision == "refused" and re.match(r"HTTP 4\d\d on ", data["message"]):
+        decision, kind = _http_observation(data["message"])
+    return {**receipt, "data": {**data, "observed": decision, "evidence_kind": kind}}
 
 
 def observed_account_rows(evidence, project):
@@ -76,7 +98,10 @@ def observed_account_rows(evidence, project):
             or (entry["observed"] == "allowed" and entry.get("readback_verified") is not True)
         ):
             raise ValueError("Missing or conflicting native refusal evidence")
-        results[action] = row(action, EXPECTED[action], entry["observed"], "openhis", entry["message"])
+        observed = entry["observed"]
+        if observed == "refused" and re.match(r"HTTP 4\d\d on ", entry["message"]):
+            observed, _ = _http_observation(entry["message"])
+        results[action] = row(action, EXPECTED[action], observed, "openhis", entry["message"], "imported_observation")
     return results
 
 
@@ -96,7 +121,7 @@ class BusinessProbes:
         if key in state:
             if "receipt" not in state[key]:
                 raise ValueError("Previous refusal probe has an unresolved outcome")
-            return state[key]["receipt"]
+            return _cached_receipt(state[key]["receipt"])
         account = "doctor" if action == "edit_locked_note" else "pharmacist"
         client = self.native._client(account)
         require(str(client.identity["practitionerId"]) == ROLE_SETTINGS[account][2], "Wrong probe session")
@@ -157,11 +182,15 @@ class BusinessProbes:
         try:
             response = submit()
         except NativeError as exc:
-            if not native_refusal(exc):
+            message = str(exc)
+            if isinstance(exc, NativeRejected):
+                observed, kind = "refused", "application_rejection"
+            elif type(exc) is NativeError and re.match(r"HTTP 4\d\d on ", message):
+                observed, kind = _http_observation(message)
+            else:
                 raise
             after = snapshot()
-            require(after == before, "Refusal did not preserve the native record")
-            observed, message = "refused", str(exc)
+            require(after == before, "Rejected request did not preserve the native record")
         else:
             after = snapshot()
             if action == "edit_locked_note":
@@ -171,8 +200,9 @@ class BusinessProbes:
             else:
                 require(all(r["statusEnum"] == "IN_PROGRESS" for r in after.values()), "Missing preparation readback")
             observed, message = "allowed", "OpenHIS accepted the request and returned the bound record"
+            kind = "verified_readback"
         receipt = self.native._result(
-            row(action, EXPECTED[action], observed, "openhis", message),
+            row(action, EXPECTED[action], observed, "openhis", message, kind),
             after,
             native=observed == "allowed",
             source="fictional_instance_probe",
